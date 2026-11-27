@@ -66,6 +66,57 @@ const (
 	maxColumns  = 50
 )
 
+// ParseCSVHeaders reads a bounded CSV payload and returns only its header row.
+// It shares the delimiter, size, encoding and column limits with
+// ParseCSVImport, so a preview UI can read headers before choosing a field
+// mapping and then preview that mapping under the same rules. Nothing is
+// persisted and no row contents are logged.
+func ParseCSVHeaders(r io.Reader, delimiter rune) ([]string, error) {
+	if !validDelimiters[delimiter] {
+		return nil, errors.New("invalid delimiter: must be comma, semicolon, tab, or pipe")
+	}
+	_, header, err := readCSVHeader(r, delimiter)
+	if err != nil {
+		return nil, err
+	}
+	return header, nil
+}
+
+// readCSVHeader applies the shared bounds to the payload and returns a reader
+// positioned just after its header row. Callers validate the delimiter first.
+func readCSVHeader(r io.Reader, delimiter rune) (*csv.Reader, []string, error) {
+	// Bound the read so an oversized payload cannot allocate without limit.
+	data, err := io.ReadAll(io.LimitReader(r, maxCSVSize+1))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read CSV: %w", err)
+	}
+	if len(data) > maxCSVSize {
+		return nil, nil, errors.New("CSV size exceeds 1 MiB limit")
+	}
+	if !utf8.Valid(data) {
+		return nil, nil, errors.New("invalid UTF-8 encoding")
+	}
+	data = trimBOM(data)
+
+	reader := csv.NewReader(strings.NewReader(string(data)))
+	reader.Comma = delimiter
+	reader.FieldsPerRecord = -1 // widths are checked explicitly for a clear error
+	reader.LazyQuotes = false
+	reader.TrimLeadingSpace = false
+
+	header, err := reader.Read()
+	if err == io.EOF {
+		return nil, nil, errors.New("empty CSV: no header row")
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("malformed CSV header: %w", err)
+	}
+	if len(header) > maxColumns {
+		return nil, nil, errors.New("too many columns: maximum 50")
+	}
+	return reader, header, nil
+}
+
 // ParseCSVImport parses a CSV import according to the configured options.
 // Column-to-field mapping is supplied explicitly by the caller in
 // opts.FieldMapping; header names are never guessed or aliased. The returned
@@ -78,34 +129,9 @@ func ParseCSVImport(r io.Reader, opts CSVImportOptions) (CSVImportResult, error)
 		return CSVImportResult{}, err
 	}
 
-	// Bound the read so an oversized payload cannot allocate without limit.
-	data, err := io.ReadAll(io.LimitReader(r, maxCSVSize+1))
+	reader, header, err := readCSVHeader(r, opts.Delimiter)
 	if err != nil {
-		return CSVImportResult{}, fmt.Errorf("read CSV: %w", err)
-	}
-	if len(data) > maxCSVSize {
-		return CSVImportResult{}, errors.New("CSV size exceeds 1 MiB limit")
-	}
-	if !utf8.Valid(data) {
-		return CSVImportResult{}, errors.New("invalid UTF-8 encoding")
-	}
-	data = trimBOM(data)
-
-	reader := csv.NewReader(strings.NewReader(string(data)))
-	reader.Comma = opts.Delimiter
-	reader.FieldsPerRecord = -1 // widths are checked explicitly for a clear error
-	reader.LazyQuotes = false
-	reader.TrimLeadingSpace = false
-
-	header, err := reader.Read()
-	if err == io.EOF {
-		return CSVImportResult{}, errors.New("empty CSV: no header row")
-	}
-	if err != nil {
-		return CSVImportResult{}, fmt.Errorf("malformed CSV header: %w", err)
-	}
-	if len(header) > maxColumns {
-		return CSVImportResult{}, errors.New("too many columns: maximum 50")
+		return CSVImportResult{}, err
 	}
 	for target, idx := range opts.FieldMapping {
 		if idx >= len(header) {

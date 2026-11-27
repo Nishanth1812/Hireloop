@@ -177,6 +177,26 @@ func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(a)
 	})
+
+	// Read-only CSV preview. First the UI reads headers to choose an explicit
+	// column mapping, then previews the mapped rows (invalid ones included)
+	// using the same validation as application creation. These routes never
+	// touch the store or persist anything: requiring a verified token is the
+	// whole access boundary. Possible-match suggestions against the owner's
+	// existing applications are deliberately left to confirmation/integration.
+	mux.HandleFunc("POST /api/applications/csv/headers", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := authenticate(w, r); !ok {
+			return
+		}
+		writeCSVHeaders(w, r)
+	})
+	mux.HandleFunc("POST /api/applications/csv/preview", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := authenticate(w, r); !ok {
+			return
+		}
+		writeCSVPreview(w, r)
+	})
+
 	mux.HandleFunc("GET /api/applications", func(w http.ResponseWriter, r *http.Request) {
 		u, ok := authenticate(w, r)
 		if !ok {
