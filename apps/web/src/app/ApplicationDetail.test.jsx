@@ -33,7 +33,7 @@ function application(overrides = {}) {
   return {
     id: "app-1", company: "Acme", role: "Engineer", status: "saved",
     source: "LinkedIn", address: "", url: "", channel: "", job_id: "",
-    applied_on: "2026-11-01", notes: "", ...overrides,
+    applied_on: "2026-11-01", application_email: "", notes: "", ...overrides,
   };
 }
 function event(overrides = {}) {
@@ -80,6 +80,24 @@ afterEach(async () => {
 async function render() {
   await act(async () => { root.render(<ApplicationDetail id="app-1" session={session} />); });
 }
+
+// The detail view must name the unverified address honestly: it is a record of
+// which email was used to apply, never a verified identity or a delivery target.
+test("shows the application email as an unverified record, not a delivery address", async () => {
+  responder = (url, options) => {
+    if (url === "/api/applications/app-1" && !options.method) {
+      return Response.json(application({ application_email: "me@example.com" }));
+    }
+    if (url === "/api/applications/app-1/events") return Response.json({ items: [], page_size: 25, next_cursor: null });
+    if (url.startsWith("/api/tasks")) return Response.json(emptyPage());
+    return Response.json({});
+  };
+  await render();
+  const text = [...container.querySelectorAll(".detail-meta")].map((element) => element.textContent).join("\n");
+  expect(text).toContain("me@example.com");
+  expect(text).toMatch(/unverified/i);
+  expect(text).toMatch(/never.*notifications/i);
+});
 
 function historyEntries() {
   return [...container.querySelectorAll(".history-entry")];

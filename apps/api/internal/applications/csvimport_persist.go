@@ -285,11 +285,12 @@ func confirmCSVImport(ctx context.Context, db *sql.DB, userID, operationID strin
 			channel = row.Application.Channel
 		}
 		err := tx.QueryRowContext(ctx, `INSERT INTO applications
-			(user_id, company, role, status, source, address, url, channel, job_id, applied_on, notes)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+			(user_id, company, role, status, source, address, url, channel, job_id, applied_on, application_email, notes)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
 			userID, row.Application.Company, row.Application.Role, row.Application.Status,
 			row.Application.Source, row.Application.Address, row.Application.URL,
-			channel, row.Application.JobID, appliedOn, row.Application.Notes).Scan(&id)
+			channel, row.Application.JobID, appliedOn, row.Application.ApplicationEmail,
+			row.Application.Notes).Scan(&id)
 		if err != nil {
 			return CSVImportOutcome{}, fmt.Errorf("csv import: create application: %w", err)
 		}

@@ -33,11 +33,14 @@ export type Application = {
   // thin, literal view of the wire format. applied_on is date-only.
   job_id: string;
   applied_on: string;
+  // Optional, user-entered address used on the application. Unverified: it
+  // opens no inbox and is never used to deliver notifications.
+  application_email: string;
   notes: string;
 };
 
 export type ApplicationInput = Pick<Application, "company" | "role" | "status"> &
-  Partial<Pick<Application, "source" | "address" | "url" | "channel" | "job_id" | "applied_on" | "notes">> &
+  Partial<Pick<Application, "source" | "address" | "url" | "channel" | "job_id" | "applied_on" | "application_email" | "notes">> &
   // stage_note is optional and only meaningful with a status change: the API
   // rejects a note without one.
   { stage_note?: string };

@@ -291,7 +291,7 @@ test("the capture panel is hidden while an edit is open without unmounting the f
 
 test("capture form labels every field and marks company and role required", async () => {
   await render(<ApplicationCaptureForm saving={false} onSubmit={noop} />);
-  for (const id of ["company", "role", "status", "url", "source", "channel", "job_id", "applied_on", "address", "notes"]) {
+  for (const id of ["company", "role", "status", "url", "source", "channel", "job_id", "applied_on", "address", "application_email", "notes"]) {
     const field = container.querySelector(`#${id}`);
     expect(field).not.toBeNull();
     assertFocusableWithName(field);
@@ -301,13 +301,22 @@ test("capture form labels every field and marks company and role required", asyn
   }
   expect(container.querySelector("#company").hasAttribute("required")).toBe(true);
   expect(container.querySelector("#role").hasAttribute("required")).toBe(true);
-  for (const id of ["status", "url", "source", "channel", "job_id", "applied_on", "address", "notes"]) {
+  for (const id of ["status", "url", "source", "channel", "job_id", "applied_on", "address", "application_email", "notes"]) {
     expect(container.querySelector(`#${id}`).hasAttribute("required")).toBe(false);
   }
   expect(container.querySelector("#status").tagName).toBe("SELECT");
   expect(container.querySelector("#channel").tagName).toBe("SELECT");
   // The date field is date-only: no time can be recorded here.
   expect(container.querySelector("#applied_on").getAttribute("type")).toBe("date");
+  // The application email is explicitly unverified and described to assistive
+  // technology; it is never presented as a verified identity or inbox link.
+  const captureEmail = container.querySelector("#application_email");
+  expect(captureEmail.getAttribute("type")).toBe("email");
+  expect(captureEmail.getAttribute("aria-describedby")).toBe("application_email-help");
+  const captureHelp = container.querySelector("#application_email-help");
+  expect(captureHelp).not.toBeNull();
+  expect(captureHelp.textContent).toMatch(/unverified/i);
+  expect(captureHelp.textContent).toMatch(/does not.*notifications/i);
 });
 
 test("the submit button is a native button that reflects the saving state", async () => {
@@ -596,10 +605,11 @@ test("the edit form labels every field, pre-fills values, and offers save and ca
     channel: "campus",
     job_id: "REQ-42",
     applied_on: "2026-11-02",
+    application_email: "me@example.com",
     notes: "Placement cell notice.",
   };
   await render(<ApplicationEditForm application={application} saving={false} onSave={noop} onCancel={noop} />);
-  for (const id of ["edit-company", "edit-role", "edit-status", "edit-url", "edit-source", "edit-channel", "edit-job_id", "edit-applied_on", "edit-address", "edit-notes"]) {
+  for (const id of ["edit-company", "edit-role", "edit-status", "edit-url", "edit-source", "edit-channel", "edit-job_id", "edit-applied_on", "edit-address", "edit-application_email", "edit-notes"]) {
     const field = container.querySelector(`#${id}`);
     expect(field).not.toBeNull();
     assertFocusableWithName(field);
@@ -610,6 +620,14 @@ test("the edit form labels every field, pre-fills values, and offers save and ca
   expect(container.querySelector("#edit-company").value).toBe("Acme");
   expect(container.querySelector("#edit-source").value).toBe("Referral");
   expect(container.querySelector("#edit-address").value).toBe("me@example.com");
+  expect(container.querySelector("#edit-application_email").value).toBe("me@example.com");
+  const editEmail = container.querySelector("#edit-application_email");
+  expect(editEmail.getAttribute("type")).toBe("email");
+  expect(editEmail.getAttribute("aria-describedby")).toBe("edit-application_email-help");
+  const editHelp = container.querySelector("#edit-application_email-help");
+  expect(editHelp).not.toBeNull();
+  expect(editHelp.textContent).toMatch(/unverified/i);
+  expect(editHelp.textContent).toMatch(/does not.*notifications/i);
   expect(container.querySelector("#edit-url").value).toBe("https://jobs.example.com/42");
   expect(container.querySelector("#edit-channel").value).toBe("campus");
   expect(container.querySelector("#edit-job_id").value).toBe("REQ-42");

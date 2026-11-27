@@ -42,6 +42,20 @@ export function ApplicationEditForm({ application, saving, onSave, onCancel }: {
         <input id="edit-applied_on" name="applied_on" type="date" defaultValue={application.applied_on} />
         <label htmlFor="edit-address">Address used <span className="optional">optional</span></label>
         <input id="edit-address" name="address" maxLength={200} autoComplete="email" defaultValue={application.address} placeholder="e.g. me@example.com" />
+        <label htmlFor="edit-application_email">Application email <span className="optional">optional</span></label>
+        <input
+          id="edit-application_email"
+          name="application_email"
+          type="email"
+          maxLength={200}
+          autoComplete="email"
+          defaultValue={application.application_email}
+          placeholder="e.g. me@example.com"
+          aria-describedby="edit-application_email-help"
+        />
+        <p className="muted" id="edit-application_email-help">
+          The email you used to apply. Unverified — Hireloop does not check it, connect an inbox, or use it to send notifications.
+        </p>
         <label htmlFor="edit-notes">Notes <span className="optional">optional</span></label>
         <textarea id="edit-notes" name="notes" rows={3} maxLength={2000} defaultValue={application.notes} placeholder="Anything worth remembering about this application." />
         <button className="button primary" type="submit" disabled={saving}>

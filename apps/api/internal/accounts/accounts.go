@@ -23,8 +23,9 @@ import (
 
 // ExportSchemaVersion is incremented when the export shape changes. Consumers
 // can use it to decide how to read an older archive. Version 2 adds the
-// retained CSV import operation records.
-const ExportSchemaVersion = 2
+// retained CSV import operation records; version 3 adds the optional,
+// unverified application email on each application.
+const ExportSchemaVersion = 3
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -257,7 +258,8 @@ func ownersFor(subject, supabaseID string) []string {
 func exportApplications(ctx context.Context, tx *sql.Tx, owners []string) ([]applications.Application, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id, company, role, status,
 		COALESCE(source, ''), COALESCE(address, ''), COALESCE(url, ''),
-		COALESCE(channel, ''), COALESCE(job_id, ''), COALESCE(applied_on::text, ''), COALESCE(notes, '')
+		COALESCE(channel, ''), COALESCE(job_id, ''), COALESCE(applied_on::text, ''),
+		COALESCE(application_email, ''), COALESCE(notes, '')
 		FROM applications WHERE user_id = ANY($1::text[]) ORDER BY created_at DESC, id DESC`, owners)
 	if err != nil {
 		return nil, err
@@ -267,7 +269,7 @@ func exportApplications(ctx context.Context, tx *sql.Tx, owners []string) ([]app
 	for rows.Next() {
 		var a applications.Application
 		if err := rows.Scan(&a.ID, &a.Company, &a.Role, &a.Status, &a.Source, &a.Address,
-			&a.URL, &a.Channel, &a.JobID, &a.AppliedOn, &a.Notes); err != nil {
+			&a.URL, &a.Channel, &a.JobID, &a.AppliedOn, &a.ApplicationEmail, &a.Notes); err != nil {
 			return nil, err
 		}
 		result = append(result, a)

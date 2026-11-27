@@ -56,6 +56,7 @@ const csvFields: CSVImportField[] = [
   { key: "channel", label: "Channel" },
   { key: "job_id", label: "Job ID" },
   { key: "applied_on", label: "Applied on (YYYY-MM-DD)" },
+  { key: "application_email", label: "Application email (unverified)" },
   { key: "notes", label: "Notes" },
 ];
 
@@ -395,6 +396,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
         job_id: String(data.get("job_id") ?? "").trim(),
         applied_on: String(data.get("applied_on") ?? "").trim(),
         address: String(data.get("address") ?? "").trim(),
+        application_email: String(data.get("application_email") ?? "").trim(),
         notes: String(data.get("notes") ?? "").trim(),
       });
       // A successful write proves the API is reachable, so a stale load error
@@ -471,6 +473,8 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     if (appliedOn !== original.applied_on) patch.applied_on = appliedOn;
     const address = String(data.get("address") ?? "").trim();
     if (address !== original.address) patch.address = address;
+    const applicationEmail = String(data.get("application_email") ?? "").trim();
+    if (applicationEmail !== original.application_email) patch.application_email = applicationEmail;
     const notes = String(data.get("notes") ?? "").trim();
     if (notes !== original.notes) patch.notes = notes;
 
@@ -536,7 +540,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     const found = result.items.find((item) => item.id === task.application_id);
     return found ?? {
       id: task.application_id, company: "", role: "Linked application", status: "saved",
-      source: "", address: "", url: "", channel: "", job_id: "", applied_on: "", notes: "",
+      source: "", address: "", url: "", channel: "", job_id: "", applied_on: "", application_email: "", notes: "",
     };
   }
 

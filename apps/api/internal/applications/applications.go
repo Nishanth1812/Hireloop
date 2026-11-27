@@ -27,6 +27,9 @@ const (
 	maxURLLength          = 2048
 	maxNotesLength        = 2000
 	maxStageNoteLength    = 500
+	// maxApplicationEmailLength is the byte bound for the optional, unverified
+	// address the candidate used to apply. Migration 020 mirrors it in SQL.
+	maxApplicationEmailLength = 200
 
 	maxSearchLength = 100
 	// DefaultPageSize and MaxPageSize bound every list response: the tracker
@@ -78,38 +81,44 @@ type Input struct {
 	Channel   string `json:"channel"`
 	JobID     string `json:"job_id"`
 	AppliedOn string `json:"applied_on"`
-	Notes     string `json:"notes"`
+	// ApplicationEmail is the optional, user-entered address used on this
+	// application. It is unverified, opens no inbox, and is never a notification
+	// recipient; delivery always resolves the owner's Clerk-verified email.
+	ApplicationEmail string `json:"application_email"`
+	Notes            string `json:"notes"`
 }
 
 type Application struct {
-	ID        string `json:"id"`
-	Company   string `json:"company"`
-	Role      string `json:"role"`
-	Status    string `json:"status"`
-	Source    string `json:"source"`
-	Address   string `json:"address"`
-	URL       string `json:"url"`
-	Channel   string `json:"channel"`
-	JobID     string `json:"job_id"`
-	AppliedOn string `json:"applied_on"`
-	Notes     string `json:"notes"`
+	ID               string `json:"id"`
+	Company          string `json:"company"`
+	Role             string `json:"role"`
+	Status           string `json:"status"`
+	Source           string `json:"source"`
+	Address          string `json:"address"`
+	URL              string `json:"url"`
+	Channel          string `json:"channel"`
+	JobID            string `json:"job_id"`
+	AppliedOn        string `json:"applied_on"`
+	ApplicationEmail string `json:"application_email"`
+	Notes            string `json:"notes"`
 }
 
 // PatchInput mirrors Input with pointer fields so a missing key means
 // "unchanged" while an explicit empty string means "clear this optional
 // field".
 type PatchInput struct {
-	Company   *string `json:"company"`
-	Role      *string `json:"role"`
-	Status    *string `json:"status"`
-	Source    *string `json:"source"`
-	Address   *string `json:"address"`
-	URL       *string `json:"url"`
-	Channel   *string `json:"channel"`
-	JobID     *string `json:"job_id"`
-	AppliedOn *string `json:"applied_on"`
-	Notes     *string `json:"notes"`
-	StageNote *string `json:"stage_note"`
+	Company          *string `json:"company"`
+	Role             *string `json:"role"`
+	Status           *string `json:"status"`
+	Source           *string `json:"source"`
+	Address          *string `json:"address"`
+	URL              *string `json:"url"`
+	Channel          *string `json:"channel"`
+	JobID            *string `json:"job_id"`
+	AppliedOn        *string `json:"applied_on"`
+	ApplicationEmail *string `json:"application_email"`
+	Notes            *string `json:"notes"`
+	StageNote        *string `json:"stage_note"`
 }
 
 func (i *Input) Valid() bool {
@@ -121,16 +130,18 @@ func (i *Input) Valid() bool {
 	i.Channel = strings.TrimSpace(i.Channel)
 	i.JobID = strings.TrimSpace(i.JobID)
 	i.AppliedOn = strings.TrimSpace(i.AppliedOn)
+	i.ApplicationEmail = strings.TrimSpace(i.ApplicationEmail)
 	i.Notes = strings.TrimSpace(i.Notes)
 	return validText(i.Company) && validText(i.Role) && validStatus(i.Status) &&
 		validOptionalText(i.Source) && validOptionalText(i.Address) &&
 		validURL(i.URL) && validChannel(i.Channel) && validOptionalText(i.JobID) &&
-		validDate(i.AppliedOn) && validNotes(i.Notes)
+		validDate(i.AppliedOn) && validApplicationEmail(i.ApplicationEmail) && validNotes(i.Notes)
 }
 
 func (i *PatchInput) Valid() bool {
 	if i.Company == nil && i.Role == nil && i.Status == nil && i.Source == nil && i.Address == nil &&
-		i.URL == nil && i.Channel == nil && i.JobID == nil && i.AppliedOn == nil && i.Notes == nil {
+		i.URL == nil && i.Channel == nil && i.JobID == nil && i.AppliedOn == nil &&
+		i.ApplicationEmail == nil && i.Notes == nil {
 		return false
 	}
 	if i.Company != nil {
@@ -178,6 +189,12 @@ func (i *PatchInput) Valid() bool {
 	if i.AppliedOn != nil {
 		*i.AppliedOn = strings.TrimSpace(*i.AppliedOn)
 		if !validDate(*i.AppliedOn) {
+			return false
+		}
+	}
+	if i.ApplicationEmail != nil {
+		*i.ApplicationEmail = strings.TrimSpace(*i.ApplicationEmail)
+		if !validApplicationEmail(*i.ApplicationEmail) {
 			return false
 		}
 	}
@@ -242,6 +259,27 @@ func validDate(value string) bool {
 
 func validNotes(value string) bool {
 	return len(value) <= maxNotesLength && !strings.ContainsRune(value, 0)
+}
+
+// validApplicationEmail accepts a blank value (not recorded) or a plausibly
+// shaped address. It only checks shape and bounds: the address is deliberately
+// unverified, so no ownership, delivery or inbox claim is made here. Whitespace
+// and control characters (including NUL, which PostgreSQL cannot store) are
+// rejected, and a single @ must have a non-empty local and domain part.
+func validApplicationEmail(value string) bool {
+	if value == "" {
+		return true
+	}
+	if len(value) > maxApplicationEmailLength {
+		return false
+	}
+	for _, r := range value {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	at := strings.IndexByte(value, '@')
+	return at > 0 && at == strings.LastIndexByte(value, '@') && at < len(value)-1
 }
 
 func ValidID(id string) bool {
@@ -594,18 +632,19 @@ type PostgresStore struct {
 }
 
 // applicationColumns is the read projection used by every returning query. New
-// columns read with COALESCE(..., ”) so a row written before migration 005
-// still decodes as "not recorded" instead of failing a scan.
+// columns read with COALESCE(..., '') so a row written before migrations 005 or
+// 020 still decodes as "not recorded" instead of failing a scan.
 const applicationColumns = `id, company, role, status,
 	COALESCE(source, ''), COALESCE(address, ''), COALESCE(url, ''),
-	COALESCE(channel, ''), COALESCE(job_id, ''), COALESCE(applied_on::text, ''), COALESCE(notes, '')`
+	COALESCE(channel, ''), COALESCE(job_id, ''), COALESCE(applied_on::text, ''),
+	COALESCE(application_email, ''), COALESCE(notes, '')`
 
 // applicationScanDest returns the scan destinations for the applicationColumns
 // projection, in column order. database/sql requires one pointer per selected
 // column, so these cannot be a shared string.
 func applicationScanDest(a *Application) []any {
 	return []any{&a.ID, &a.Company, &a.Role, &a.Status, &a.Source, &a.Address,
-		&a.URL, &a.Channel, &a.JobID, &a.AppliedOn, &a.Notes}
+		&a.URL, &a.Channel, &a.JobID, &a.AppliedOn, &a.ApplicationEmail, &a.Notes}
 }
 
 func (s PostgresStore) Create(ctx context.Context, userID string, in Input) (Application, error) {
@@ -629,8 +668,8 @@ func (s PostgresStore) Create(ctx context.Context, userID string, in Input) (App
 		return a, err
 	}
 	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, `INSERT INTO applications (user_id, company, role, status, source, address, url, channel, job_id, applied_on, notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING `+applicationColumns,
-		userID, in.Company, in.Role, in.Status, in.Source, in.Address, in.URL, channel, in.JobID, appliedOn, in.Notes).Scan(applicationScanDest(&a)...)
+	err = tx.QueryRowContext(ctx, `INSERT INTO applications (user_id, company, role, status, source, address, url, channel, job_id, applied_on, application_email, notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+applicationColumns,
+		userID, in.Company, in.Role, in.Status, in.Source, in.Address, in.URL, channel, in.JobID, appliedOn, in.ApplicationEmail, in.Notes).Scan(applicationScanDest(&a)...)
 	if err != nil {
 		return a, err
 	}
@@ -836,6 +875,9 @@ func (s PostgresStore) Patch(ctx context.Context, userID, id string, input Patch
 		} else {
 			set("applied_on", *input.AppliedOn)
 		}
+	}
+	if input.ApplicationEmail != nil {
+		set("application_email", *input.ApplicationEmail)
 	}
 	err = tx.QueryRowContext(ctx, `UPDATE applications SET `+strings.Join(sets, ", ")+
 		` WHERE user_id = $1 AND id = $2 RETURNING `+applicationColumns, args...).Scan(applicationScanDest(&a)...)

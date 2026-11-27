@@ -836,3 +836,54 @@ func TestProviderEmailFingerprintRollbackRefusesHistoryAgainstDisposableDatabase
 		t.Fatalf("fingerprint after refused rollback = %d, %v; want 1", count, err)
 	}
 }
+
+// TestApplicationEmailMigrationIsAdditive pins migration 020: one nullable,
+// bounded column on applications, no rewrite of existing rows, and an explicit
+// down migration. The column records an unverified address used to apply, not
+// an inbox connection or a notification recipient.
+func TestApplicationEmailMigrationIsAdditive(t *testing.T) {
+	applied := migrationStatements(t, 20)
+	for _, fragment := range []string{
+		"ALTER TABLE public.applications",
+		"ADD COLUMN application_email text",
+		"application_email IS NULL OR length(trim(application_email)) <= 200",
+	} {
+		if !strings.Contains(applied, fragment) {
+			t.Errorf("migration 020 is missing %q", fragment)
+		}
+	}
+	if strings.Contains(applied, "NOT NULL") {
+		t.Error("application_email must stay nullable so existing rows remain valid")
+	}
+	if strings.Contains(applied, "DROP COLUMN") || strings.Contains(applied, "DELETE FROM") || strings.Contains(applied, "UPDATE public.") {
+		t.Error("migration 020 must not remove or rewrite existing data")
+	}
+	raw := rawMigration(t, 20)
+	if !strings.Contains(raw, "Rollback:") {
+		t.Error("migration 020 must document how to reverse it")
+	}
+	if !strings.Contains(strings.ToLower(raw), "unverified") {
+		t.Error("migration 020 must state that the address is unverified")
+	}
+
+	source, err := NewSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	reader, _, err := source.ReadDown(20)
+	if err != nil {
+		t.Fatalf("migration 020 must have a down migration: %v", err)
+	}
+	defer reader.Close()
+	down, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(down), "DROP COLUMN IF EXISTS application_email") {
+		t.Error("migration 020 down must drop the column idempotently")
+	}
+	if strings.Contains(string(down), "RAISE EXCEPTION") {
+		t.Error("an additive column has no history to protect on rollback")
+	}
+}

@@ -190,6 +190,41 @@ test("a successful create clears a stale load error so the new record is visible
   expect(calls).toBe(5);
 });
 
+test("application email is sent on create and only patched when it changes", async () => {
+  const requests = [];
+  const original = {
+    id: "app-1", company: "Acme", role: "Engineer", status: "saved", url: "", source: "",
+    channel: "", job_id: "", applied_on: "", address: "", application_email: "", notes: "",
+  };
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push({ url, method: options.method, body: options.body });
+    if (options.method === "POST") return Response.json({ ...original, company: "NewCo" }, { status: 201 });
+    if (options.method === "PATCH") return Response.json({ ...original, application_email: "new@example.com" });
+    return Response.json(page({ items: [original], total: 1, counts: { saved: 1, applied: 0 } }));
+  };
+  session = account("a");
+  await render();
+  await act(async () => {
+    await dashboardProps.onCreate({
+      preventDefault() {},
+      currentTarget: formWith({ company: "NewCo", role: "Engineer", status: "saved", application_email: "applied@example.com" }),
+    });
+  });
+  const created = JSON.parse(requests.find((item) => item.method === "POST").body);
+  expect(created.application_email).toBe("applied@example.com");
+
+  await act(async () => { dashboardProps.onEdit(original); });
+  await act(async () => {
+    await dashboardProps.onSaveEdit({
+      preventDefault() {},
+      currentTarget: formWith({ company: "Acme", role: "Engineer", status: "saved", application_email: "new@example.com" }),
+    }, "app-1");
+  });
+  // The partial patch leaves every untouched field alone, including the
+  // unverified address when it has not changed.
+  expect(JSON.parse(requests.find((item) => item.method === "PATCH").body)).toEqual({ application_email: "new@example.com" });
+});
+
 test("next requests the page after the current cursor", async () => {
   const urls = [];
   globalThis.fetch = async (url) => {
@@ -286,7 +321,7 @@ test("creating an application clears the filters and shows page one", async () =
 
 test("saving an edit patches only the changed fields and reloads the current page", async () => {
   const requests = [];
-  const original = { id: "app-1", company: "Acme", role: "Engineer", status: "saved", url: "", source: "", channel: "", job_id: "", applied_on: "", address: "", notes: "" };
+  const original = { id: "app-1", company: "Acme", role: "Engineer", status: "saved", url: "", source: "", channel: "", job_id: "", applied_on: "", address: "", application_email: "", notes: "" };
   globalThis.fetch = async (url, options) => {
     requests.push({ url, method: options.method, body: options.body });
     if (options.method === "PATCH") {
@@ -315,7 +350,7 @@ test("saving an edit patches only the changed fields and reloads the current pag
 
 test("saving an edit reloads the current cursor page", async () => {
   const requests = [];
-  const original = { id: "app-1", company: "Acme", role: "Engineer", status: "saved", url: "", source: "", channel: "", job_id: "", applied_on: "", address: "", notes: "" };
+  const original = { id: "app-1", company: "Acme", role: "Engineer", status: "saved", url: "", source: "", channel: "", job_id: "", applied_on: "", address: "", application_email: "", notes: "" };
   globalThis.fetch = async (url, options) => {
     requests.push({ url, method: options.method, body: options.body });
     if (options.method === "PATCH") {
@@ -339,7 +374,7 @@ test("saving an edit reloads the current cursor page", async () => {
 });
 
 test("a rejected edit keeps the form open and surfaces the API message", async () => {
-  const original = { id: "app-1", company: "Acme", role: "Engineer", status: "saved", url: "", source: "", channel: "", job_id: "", applied_on: "", address: "", notes: "" };
+  const original = { id: "app-1", company: "Acme", role: "Engineer", status: "saved", url: "", source: "", channel: "", job_id: "", applied_on: "", address: "", application_email: "", notes: "" };
   globalThis.fetch = async (url, options) => {
     if (options.method === "PATCH") return new Response("invalid application", { status: 400 });
     return Response.json(page({ items: [original], total: 1, counts: { saved: 1, applied: 0 } }));
@@ -360,7 +395,7 @@ test("a rejected edit keeps the form open and surfaces the API message", async (
 });
 
 test("paging or filtering keeps an open edit instead of discarding it", async () => {
-  const original = { id: "app-1", company: "Acme", role: "Engineer", status: "saved", url: "", source: "", channel: "", job_id: "", applied_on: "", address: "", notes: "" };
+  const original = { id: "app-1", company: "Acme", role: "Engineer", status: "saved", url: "", source: "", channel: "", job_id: "", applied_on: "", address: "", application_email: "", notes: "" };
   let calls = 0;
   globalThis.fetch = async () => {
     calls++;
@@ -416,7 +451,7 @@ test("switching accounts immediately hides the previous account's records", asyn
 test("creating a task posts the deadline shape and reloads Today", async () => {
   const requests = [];
   let posted = false;
-  const app = { id: "app-1", company: "Acme", role: "Engineer", status: "saved", url: "", source: "", channel: "", job_id: "", applied_on: "", address: "", notes: "" };
+  const app = { id: "app-1", company: "Acme", role: "Engineer", status: "saved", url: "", source: "", channel: "", job_id: "", applied_on: "", address: "", application_email: "", notes: "" };
   globalThis.fetch = async (url, options) => {
     requests.push({ url, method: options.method, body: options.body });
     if (options.method === "POST") {

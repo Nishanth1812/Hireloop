@@ -85,13 +85,14 @@ func (s *testStore) Create(_ context.Context, userID string, input applications.
 		Company:   input.Company,
 		Role:      input.Role,
 		Status:    input.Status,
-		Source:    input.Source,
-		Address:   input.Address,
-		URL:       input.URL,
-		Channel:   input.Channel,
-		JobID:     input.JobID,
-		AppliedOn: input.AppliedOn,
-		Notes:     input.Notes,
+		Source:           input.Source,
+		Address:          input.Address,
+		URL:              input.URL,
+		Channel:          input.Channel,
+		JobID:            input.JobID,
+		AppliedOn:        input.AppliedOn,
+		ApplicationEmail: input.ApplicationEmail,
+		Notes:            input.Notes,
 	}
 	s.records[userID] = append(s.records[userID], testRecord{
 		Application: a,
@@ -244,6 +245,9 @@ func (s *testStore) Patch(_ context.Context, userID, id string, input applicatio
 			}
 			if input.AppliedOn != nil {
 				app.AppliedOn = *input.AppliedOn
+			}
+			if input.ApplicationEmail != nil {
+				app.ApplicationEmail = *input.ApplicationEmail
 			}
 			if input.Notes != nil {
 				app.Notes = *input.Notes
@@ -643,6 +647,64 @@ func TestApplicationSourceAndAddressRoundTrip(t *testing.T) {
 	// Overlong optional input is rejected at the API boundary.
 	if w := request("PATCH", `{"source":"`+strings.Repeat("x", 201)+`"}`, path); w.Code != http.StatusBadRequest {
 		t.Fatalf("overlong source: %d, want 400", w.Code)
+	}
+}
+
+// TestApplicationEmailRoundTrip pins the API contract for the optional,
+// unverified application email: it survives create, list, get and patch, can
+// be cleared, is bounded, and is never accepted as a malformed address.
+func TestApplicationEmailRoundTrip(t *testing.T) {
+	_, handler, token, otherToken := clerkStoreTwoOwners(t)
+	request := func(method, body, path, bearer string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		r.Header.Set("Authorization", "Bearer "+bearer)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	const path = "/api/applications/00000000-0000-0000-0000-000000000001"
+	create := request("POST", `{"company":"Acme","role":"Engineer","status":"applied","application_email":"  me@example.com  "}`, "/api/applications", token)
+	if create.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", create.Code, create.Body.String())
+	}
+	var created applications.Application
+	if err := json.Unmarshal(create.Body.Bytes(), &created); err != nil || created.ApplicationEmail != "me@example.com" {
+		t.Fatalf("created application email = %q (%v)", created.ApplicationEmail, err)
+	}
+	for _, w := range []*httptest.ResponseRecorder{
+		request("GET", "", "/api/applications", token),
+		request("GET", "", path, token),
+	} {
+		if w.Code != http.StatusOK {
+			t.Fatalf("read: %d %s", w.Code, w.Body.String())
+		}
+		if !bytes.Contains(w.Body.Bytes(), []byte(`"application_email":"me@example.com"`)) {
+			t.Fatalf("application email missing from read: %s", w.Body.String())
+		}
+	}
+	// An explicit empty string clears the optional field.
+	cleared := request("PATCH", `{"application_email":""}`, path, token)
+	if cleared.Code != http.StatusOK {
+		t.Fatalf("clear: %d %s", cleared.Code, cleared.Body.String())
+	}
+	if bytes.Contains(cleared.Body.Bytes(), []byte("me@example.com")) {
+		t.Fatalf("clear did not remove the value: %s", cleared.Body.String())
+	}
+	for name, body := range map[string]string{
+		"malformed": `{"application_email":"not-an-email"}`,
+		"overlong":  `{"application_email":"` + strings.Repeat("x", 201) + `"}`,
+		"NUL":       `{"application_email":"me\u0000@example.com"}`,
+	} {
+		if w := request("PATCH", body, path, token); w.Code != http.StatusBadRequest {
+			t.Errorf("%s application email: %d, want 400", name, w.Code)
+		}
+	}
+	// The field is owner-scoped: another subject cannot read or patch this row.
+	if w := request("PATCH", `{"application_email":"stolen@example.com"}`, path, otherToken); w.Code != http.StatusNotFound {
+		t.Fatalf("cross-owner patch: %d, want 404", w.Code)
+	}
+	if w := request("GET", "", path, otherToken); w.Code != http.StatusNotFound {
+		t.Fatalf("cross-owner read: %d, want 404", w.Code)
 	}
 }
 

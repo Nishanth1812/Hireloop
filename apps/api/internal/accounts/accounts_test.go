@@ -250,6 +250,13 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 	defer cancel()
 	target := seedOwner(t, ctx, db, "export_target", true)
 	control := seedOwner(t, ctx, db, "export_control", true)
+	// The unverified "address used to apply" is stored per application and must
+	// be exported with it, for both owner-key variants.
+	const appliedWith = "applied-with@example.test"
+	if _, err := db.ExecContext(ctx, `UPDATE applications SET application_email = $1 WHERE user_id IN ($2, $3)`,
+		appliedWith, target.subject, target.supabaseID); err != nil {
+		t.Fatalf("seed application email: %v", err)
+	}
 
 	store := &Store{DB: db, VerifiedEmail: stubEmail("verified@example.test")}
 	export, err := store.Export(ctx, target.subject)
@@ -268,6 +275,9 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 	events := 0
 	for _, app := range export.Applications {
 		events += len(app.Events)
+		if app.ApplicationEmail != appliedWith {
+			t.Fatalf("application email missing from export: %+v", app.Application)
+		}
 	}
 	if events != 60 {
 		t.Fatalf("application events = %d, want 60", events)

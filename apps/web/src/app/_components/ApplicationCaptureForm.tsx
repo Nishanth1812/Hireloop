@@ -38,6 +38,19 @@ export function ApplicationCaptureForm({ saving, hidden, onSubmit }: {
         <input id="applied_on" name="applied_on" type="date" />
         <label htmlFor="address">Address used <span className="optional">optional</span></label>
         <input id="address" name="address" maxLength={200} autoComplete="email" placeholder="e.g. me@example.com" />
+        <label htmlFor="application_email">Application email <span className="optional">optional</span></label>
+        <input
+          id="application_email"
+          name="application_email"
+          type="email"
+          maxLength={200}
+          autoComplete="email"
+          placeholder="e.g. me@example.com"
+          aria-describedby="application_email-help"
+        />
+        <p className="muted" id="application_email-help">
+          The email you used to apply. Unverified — Hireloop does not check it, connect an inbox, or use it to send notifications.
+        </p>
         <label htmlFor="notes">Notes <span className="optional">optional</span></label>
         <textarea id="notes" name="notes" rows={3} maxLength={2000} placeholder="Anything worth remembering about this application." />
         <button className="button primary" type="submit" disabled={saving}>

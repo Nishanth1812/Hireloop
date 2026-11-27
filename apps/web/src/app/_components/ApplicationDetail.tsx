@@ -310,6 +310,11 @@ function ApplicationDetailView({ id, session }: { id: string; session: Session }
               {application.job_id && <p className="detail-meta">Job ID: {application.job_id}</p>}
               {application.source && <p className="detail-meta">Source: {application.source}</p>}
               {application.address && <p className="detail-meta">Address: {application.address}</p>}
+              {application.application_email && (
+                <p className="detail-meta">
+                  Applied with: {application.application_email} (unverified — never used for notifications)
+                </p>
+              )}
               {application.url && (
                 <p className="detail-meta">
                   <a className="application-link" href={application.url} target="_blank" rel="noreferrer noopener">Job posting</a>

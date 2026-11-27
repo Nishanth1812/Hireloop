@@ -43,9 +43,10 @@ var allowedTargets = map[string]bool{
 	"address":    true,
 	"url":        true,
 	"channel":    true,
-	"job_id":     true,
-	"applied_on": true,
-	"notes":      true,
+	"job_id":            true,
+	"applied_on":        true,
+	"application_email": true,
+	"notes":             true,
 }
 
 // requiredTargets are the mappings that must be supplied by the caller.
@@ -229,6 +230,7 @@ func mapRecordToInput(record []string, mapping map[string]int) Input {
 	input.Channel = getField("channel")
 	input.JobID = getField("job_id")
 	input.AppliedOn = getField("applied_on")
+	input.ApplicationEmail = getField("application_email")
 	input.Notes = getField("notes")
 	return input
 }

@@ -35,6 +35,52 @@ func TestPatchRejectsOptionalFieldsWithNUL(t *testing.T) {
 	}
 }
 
+// TestApplicationEmailValidation pins the optional, unverified "address used
+// to apply" contract: it is trimmed and format-checked on both create and
+// patch, blank clears it, and a plausible address is never a verified identity.
+func TestApplicationEmailValidation(t *testing.T) {
+	valid := Input{Company: "Acme", Role: "Engineer", Status: "saved", ApplicationEmail: "  me@example.com  "}
+	if !valid.Valid() || valid.ApplicationEmail != "me@example.com" {
+		t.Fatalf("valid application email rejected or not trimmed: %+v", valid)
+	}
+	blank := "   "
+	blankInput := Input{Company: "Acme", Role: "Engineer", Status: "saved", ApplicationEmail: blank}
+	if !blankInput.Valid() || blankInput.ApplicationEmail != "" {
+		t.Fatalf("blank application email must be accepted and trimmed to empty: %+v", blankInput)
+	}
+	unicode := Input{Company: "Acme", Role: "Engineer", Status: "saved", ApplicationEmail: "玩家@例子.test"}
+	if !unicode.Valid() {
+		t.Fatal("international application email address must be accepted")
+	}
+	for name, value := range map[string]string{
+		"overlong":     strings.Repeat("a", maxApplicationEmailLength) + "@example.com",
+		"NUL":          "me\x00@example.com",
+		"whitespace":   "me @example.com",
+		"newline":      "me@exa\nmple.com",
+		"no at":        "me.example.com",
+		"empty local":  "@example.com",
+		"empty domain": "me@",
+		"two ats":      "me@@example.com",
+	} {
+		in := Input{Company: "Acme", Role: "Engineer", Status: "saved", ApplicationEmail: value}
+		if in.Valid() {
+			t.Errorf("create accepted invalid application email (%s): %q", name, value)
+		}
+		patch := PatchInput{ApplicationEmail: &value}
+		if patch.Valid() {
+			t.Errorf("patch accepted invalid application email (%s): %q", name, value)
+		}
+	}
+	clear := ""
+	if patch := (PatchInput{ApplicationEmail: &clear}); !patch.Valid() {
+		t.Fatal("explicit empty application email must be a valid patch")
+	}
+	spaced := "  "
+	if patch := (PatchInput{ApplicationEmail: &spaced}); !patch.Valid() || *patch.ApplicationEmail != "" {
+		t.Fatal("blank application email patch must trim to empty")
+	}
+}
+
 func TestPatchRejectsNULWithoutRejectingUnicode(t *testing.T) {
 	for _, value := range []string{"Acme\x00", "\x00Engineer", "Eng\x00ineer"} {
 		for _, field := range []string{"company", "role"} {

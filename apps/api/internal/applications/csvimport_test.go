@@ -820,6 +820,34 @@ func TestValidCSVMatchKey(t *testing.T) {
 	}
 }
 
+// TestCSVImportMapsApplicationEmail pins the optional unverified address column
+// as a first-class mapping target, trimmed like every other mapped field.
+func TestCSVImportMapsApplicationEmail(t *testing.T) {
+	csv := "company,role,status,application_email\nAcme,Engineer,applied,  me@example.com  \n"
+	opts := CSVImportOptions{
+		Delimiter: ',',
+		FieldMapping: map[string]int{
+			"company":           0,
+			"role":              1,
+			"status":            2,
+			"application_email": 3,
+		},
+	}
+	result, err := ParseCSVImport(strings.NewReader(csv), opts)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(result.Rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(result.Rows))
+	}
+	if got := result.Rows[0].Application.ApplicationEmail; got != "me@example.com" {
+		t.Fatalf("mapped application email = %q, want %q", got, "me@example.com")
+	}
+	if !result.Rows[0].Application.Valid() {
+		t.Fatal("mapped application email made the row invalid")
+	}
+}
+
 // Helper to compare Input structs
 func inputsEqual(a, b Input) bool {
 	return a.Company == b.Company &&
@@ -831,5 +859,6 @@ func inputsEqual(a, b Input) bool {
 		a.Channel == b.Channel &&
 		a.JobID == b.JobID &&
 		a.AppliedOn == b.AppliedOn &&
+		a.ApplicationEmail == b.ApplicationEmail &&
 		a.Notes == b.Notes
 }
