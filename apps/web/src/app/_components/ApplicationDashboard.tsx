@@ -171,6 +171,8 @@ export function ApplicationDashboard({
 
       <TodayPanel
         tasks={taskPage.items}
+        reminderStatus={taskPage.reminder_status}
+        reminderStatusAvailable={taskPage.reminder_status !== undefined}
         applications={result.items}
         total={taskPage.total}
         page={taskPageIndex + 1}

@@ -401,6 +401,12 @@ export type Task = {
   created_at: string;
 };
 
+export type ReminderJobStatus = {
+  timing: "24h_before" | "2h_before" | "at_deadline" | "day_before_approx" | "morning_of_approx";
+  state: "scheduled" | "leased" | "accepted" | "delivered" | "uncertain" | "failed" | "exhausted" | "suppressed" | "permanent_failed";
+  suppress_reason?: "completed" | "cancelled" | "deleted" | "rescheduled" | "disabled";
+};
+
 export type TaskInput = {
   application_id: string;
   title: string;
@@ -421,6 +427,7 @@ export type TaskPage = {
   page_size: number;
   total: number;
   next_cursor: string | null;
+  reminder_status?: Record<string, ReminderJobStatus[]>;
 };
 
 // listTasks fetches one page. The cursor is the API's opaque next_cursor;

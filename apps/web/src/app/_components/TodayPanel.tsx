@@ -1,12 +1,48 @@
 "use client";
 
-import type { Application, Task } from "@/lib/api";
+import type { Application, ReminderJobStatus, Task } from "@/lib/api";
 import { deadlineText } from "@/lib/tasks";
 
-function TaskCard({ task, application, busy, onEdit, onComplete, onCancel, onExport }: {
+function reminderTimingLabel(timing: string): string {
+  switch (timing) {
+    case "24h_before": return "24h reminder";
+    case "2h_before": return "2h reminder";
+    case "at_deadline": return "At-deadline reminder";
+    case "day_before_approx": return "Approximate reminder (day before)";
+    case "morning_of_approx": return "Approximate reminder (morning of)";
+    default: return "Reminder";
+  }
+}
+
+function reminderDeliveryLabel(status: ReminderJobStatus): string {
+  switch (status.state) {
+    case "scheduled": return "scheduled";
+    case "leased": return "being sent";
+    case "accepted": return "provider accepted the request; delivery not confirmed";
+    case "delivered": return "delivered";
+    case "uncertain": return "delivery unconfirmed; it may or may not have been sent";
+    case "failed": return "send failed; retrying";
+    case "exhausted":
+    case "permanent_failed": return "not delivered";
+    case "suppressed": {
+      const reason = status.suppress_reason;
+      const reasonLabel = reason === "completed" ? "completed"
+        : reason === "cancelled" ? "cancelled"
+          : reason === "deleted" ? "deleted"
+            : reason === "rescheduled" ? "rescheduled"
+              : reason === "disabled" ? "reminders disabled" : "no longer needed";
+      return `not sent; ${reasonLabel}`;
+    }
+    default: return "delivery status unavailable";
+  }
+}
+
+function TaskCard({ task, application, busy, reminderStatusAvailable, reminderStatuses, onEdit, onComplete, onCancel, onExport }: {
   task: Task;
   application?: Application;
   busy: boolean;
+  reminderStatusAvailable: boolean;
+  reminderStatuses?: ReminderJobStatus[];
   onEdit: (task: Task, application?: Application) => void;
   onComplete: (task: Task) => void;
   onCancel: (task: Task) => void;
@@ -21,6 +57,12 @@ function TaskCard({ task, application, busy, onEdit, onComplete, onCancel, onExp
         <span className="task-deadline">{deadline.when}</span>
         <span className="task-detail">{deadline.detail}</span>
         {deadline.reminder && <span className="task-detail">{deadline.reminder}</span>}
+        <span className="task-detail" role="status">
+          {!reminderStatusAvailable ? "Reminder delivery status unavailable"
+            : reminderStatuses?.length
+              ? reminderStatuses.map((status) => `${reminderTimingLabel(status.timing)}: ${reminderDeliveryLabel(status)}`).join(" · ")
+              : "No reminder scheduled"}
+        </span>
         <button className="task-export-button" type="button" disabled={busy}
           onClick={() => onExport(task)} aria-label={`Export ${task.title} calendar entry`}>Export ICS</button>
         {task.status !== "open" && <span className="task-status">Status: {task.status}</span>}
@@ -39,7 +81,7 @@ function TaskCard({ task, application, busy, onEdit, onComplete, onCancel, onExp
   );
 }
 
-export function TodayPanel({ tasks, applications, total, page, hasPrevious, hasNext, loading, loadError, showAll, busyId, onToggleFinished, onPrevious, onNext, onEdit, onComplete, onCancel, onExport, onRetry }: {
+export function TodayPanel({ tasks, applications, total, page, hasPrevious, hasNext, loading, loadError, showAll, busyId, reminderStatus, reminderStatusAvailable, onToggleFinished, onPrevious, onNext, onEdit, onComplete, onCancel, onExport, onRetry }: {
   tasks: Task[];
   applications: Application[];
   total: number;
@@ -50,6 +92,8 @@ export function TodayPanel({ tasks, applications, total, page, hasPrevious, hasN
   loadError: boolean;
   showAll: boolean;
   busyId: string;
+  reminderStatus?: Record<string, ReminderJobStatus[]>;
+  reminderStatusAvailable: boolean;
   onToggleFinished: () => void;
   onPrevious: () => void;
   onNext: () => void;
@@ -95,6 +139,7 @@ export function TodayPanel({ tasks, applications, total, page, hasPrevious, hasN
         <ul className="task-list">
           {open.map((task) => (
             <TaskCard key={task.id} task={task} application={applicationsByID.get(task.application_id)}
+              reminderStatusAvailable={reminderStatusAvailable} reminderStatuses={reminderStatus?.[task.id]}
               busy={busyId === task.id} onEdit={onEdit} onComplete={onComplete} onCancel={onCancel} onExport={onExport} />
           ))}
         </ul>
@@ -108,6 +153,7 @@ export function TodayPanel({ tasks, applications, total, page, hasPrevious, hasN
             <ul className="task-list">
               {finished.map((task) => (
                 <TaskCard key={task.id} task={task} application={applicationsByID.get(task.application_id)}
+                  reminderStatusAvailable={reminderStatusAvailable} reminderStatuses={reminderStatus?.[task.id]}
                   busy={busyId === task.id} onEdit={onEdit} onComplete={onComplete} onCancel={onCancel} onExport={onExport} />
               ))}
             </ul>

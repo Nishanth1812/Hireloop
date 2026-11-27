@@ -356,6 +356,8 @@ function todayProps(overrides = {}) {
     loadError: false,
     showAll: false,
     busyId: "",
+    reminderStatusAvailable: false,
+    reminderStatus: undefined,
     onToggleFinished: noop,
     onPrevious: noop,
     onNext: noop,
@@ -445,6 +447,63 @@ test("Today cards name every action control and state the date-only precision", 
   const toggle = [...section.querySelectorAll("button")].find((b) => /Show finished/.test(b.textContent));
   assertFocusableWithName(toggle);
   expect(toggle.getAttribute("aria-pressed")).toBe("false");
+});
+
+test("Today keeps provider acceptance distinct from confirmed delivery", async () => {
+  await render(<TodayPanel {...todayProps({
+    reminderStatusAvailable: true,
+    reminderStatus: { t1: [{ timing: "24h_before", state: "accepted" }] },
+  })} />);
+  const statuses = [...container.querySelectorAll('.task-row [role="status"]')];
+  expect(statuses).toHaveLength(1);
+  expect(statuses[0].textContent).toMatch(/provider accepted the request/i);
+  expect(statuses[0].textContent).toMatch(/delivery not confirmed/i);
+  expect(statuses[0].textContent).not.toMatch(/delivered/i);
+});
+
+test("Today labels date-only reminder delivery as approximate without inventing a time", async () => {
+  await render(<TodayPanel {...todayProps({
+    reminderStatusAvailable: true,
+    reminderStatus: { t1: [{ timing: "morning_of_approx", state: "delivered" }] },
+  })} />);
+  const status = container.querySelector('.task-row [role="status"]');
+  expect(status.textContent).toMatch(/approximate reminder \(morning of\): delivered/i);
+  expect(status.textContent).not.toMatch(/\b09:00\b|\b9:00\b/);
+});
+
+test("Today distinguishes unavailable status from no scheduled reminders and explains suppression", async () => {
+  await render(<TodayPanel {...todayProps({ reminderStatusAvailable: false })} />);
+  expect(container.querySelector('.task-row [role="status"]').textContent).toMatch(/status unavailable/i);
+
+  await render(<TodayPanel {...todayProps({ reminderStatusAvailable: true, reminderStatus: { t1: [] } })} />);
+  expect(container.querySelector('.task-row [role="status"]').textContent).toMatch(/no reminder scheduled/i);
+
+  await render(<TodayPanel {...todayProps({
+    reminderStatusAvailable: true,
+    reminderStatus: { t1: [{ timing: "2h_before", state: "suppressed", suppress_reason: "completed" }] },
+  })} />);
+  expect(container.querySelector('.task-row [role="status"]').textContent).toMatch(/not sent.*completed/i);
+});
+
+test("Today uses cautious labels for every reminder state", async () => {
+  const states = [
+    ["scheduled", /scheduled/i],
+    ["leased", /being sent/i],
+    ["uncertain", /may or may not have been sent/i],
+    ["failed", /send failed; retrying/i],
+    ["exhausted", /not delivered/i],
+    ["permanent_failed", /not delivered/i],
+    ["future_state", /delivery status unavailable/i],
+  ];
+  for (const [state, expected] of states) {
+    await render(<TodayPanel {...todayProps({
+      reminderStatusAvailable: true,
+      reminderStatus: { t1: [{ timing: "2h_before", state }] },
+    })} />);
+    const status = container.querySelector('.task-row [role="status"]');
+    expect(status.textContent).toMatch(expected);
+    if (state !== "scheduled" && state !== "leased") expect(status.textContent).not.toBe("2h reminder: delivered");
+  }
 });
 
 test("Today cards show a focusable calendar export control", async () => {
