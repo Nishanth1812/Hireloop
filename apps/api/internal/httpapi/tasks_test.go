@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"hireloop/api/internal/clerk"
+	"hireloop/api/internal/reminders"
 	"hireloop/api/internal/tasks"
 )
 
@@ -203,6 +204,31 @@ type taskHarness struct {
 	handler http.Handler
 	token   string
 	tokenB  string
+}
+
+type fakeReminderStatusStore struct {
+	requestedOwner string
+	requestedIDs   []string
+	statuses       map[string][]reminders.TaskStatus
+	err            error
+}
+
+func (s *fakeReminderStatusStore) RemindersEnabled(context.Context, string) (bool, error) {
+	return true, nil
+}
+
+func (s *fakeReminderStatusStore) SetRemindersEnabled(context.Context, string, bool) error {
+	return nil
+}
+
+func (s *fakeReminderStatusStore) RecordWebhookEvent(context.Context, string, string, string, reminders.Transition) (bool, error) {
+	return false, nil
+}
+
+func (s *fakeReminderStatusStore) ListStatusForTasks(_ context.Context, owner string, taskIDs []string) (map[string][]reminders.TaskStatus, error) {
+	s.requestedOwner = owner
+	s.requestedIDs = append([]string(nil), taskIDs...)
+	return s.statuses, s.err
 }
 
 func newTaskHarness(t *testing.T) taskHarness {
@@ -636,6 +662,91 @@ func TestTaskListFiltersByApplicationWithOwnerValidation(t *testing.T) {
 	}
 	if w := h.request(h.token, http.MethodGet, "", "/api/tasks?application_id=not-a-uuid"); w.Code != http.StatusBadRequest {
 		t.Fatalf("malformed application id = %d, want 400", w.Code)
+	}
+}
+
+func TestTaskListReturnsOnlyCurrentOwnersReminderStatuses(t *testing.T) {
+	h := newTaskHarness(t)
+	ownerTask := tasks.Task{ID: "22222222-2222-4222-8222-000000000001", ApplicationID: taskAppID, Title: "Owner task", Status: tasks.StatusOpen}
+	otherTask := tasks.Task{ID: "22222222-2222-4222-8222-000000000002", ApplicationID: taskAppID, Title: "Other task", Status: tasks.StatusOpen}
+	h.store.records["owner-a"] = []tasks.Task{ownerTask}
+	h.store.records["owner-b"] = []tasks.Task{otherTask}
+	statusStore := &fakeReminderStatusStore{statuses: map[string][]reminders.TaskStatus{
+		ownerTask.ID: {{Timing: reminders.Timing24hBefore, State: reminders.StateAccepted}},
+		otherTask.ID: {{Timing: reminders.Timing2hBefore, State: reminders.StateDelivered}},
+	}}
+	now := time.Now()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenA := signTestRS256WithKey(t, key, now, map[string]any{"sub": "clerk-a"}, "kid")
+	tokenB := signTestRS256WithKey(t, key, now, map[string]any{"sub": "clerk-b"}, "kid")
+	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid": &key.PublicKey})
+	verifier.SetNow(func() time.Time { return now })
+	h.handler = NewHandlerWithTasks(verifier, testMapper{bindings: map[string]string{"clerk-a": "owner-a", "clerk-b": "owner-b"}}, nil, h.store, statusStore, nil)
+	h.token = tokenA
+	h.tokenB = tokenB
+
+	w := h.request(tokenA, http.MethodGet, "", "/api/tasks")
+	if w.Code != http.StatusOK {
+		t.Fatalf("list tasks: %d %s", w.Code, w.Body.String())
+	}
+	var response struct {
+		Items          []tasks.Task                      `json:"items"`
+		ReminderStatus map[string][]reminders.TaskStatus `json:"reminder_status"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.ReminderStatus) != 1 || len(response.ReminderStatus[ownerTask.ID]) != 1 {
+		t.Fatalf("reminder statuses leaked or missing: %#v", response.ReminderStatus)
+	}
+	if response.ReminderStatus[ownerTask.ID][0].State != reminders.StateAccepted {
+		t.Fatalf("status = %#v", response.ReminderStatus[ownerTask.ID])
+	}
+	if statusStore.requestedOwner != "owner-a" || len(statusStore.requestedIDs) != 1 || statusStore.requestedIDs[0] != ownerTask.ID {
+		t.Fatalf("status query scope owner=%q ids=%v", statusStore.requestedOwner, statusStore.requestedIDs)
+	}
+	for _, forbidden := range []string{"lease_token", "provider_email_id", "recipient", "delivery_note"} {
+		if strings.Contains(w.Body.String(), forbidden) {
+			t.Errorf("response contains private reminder field %q: %s", forbidden, w.Body.String())
+		}
+	}
+
+	// The status store sees the second verified owner and only its page IDs.
+	w = h.request(tokenB, http.MethodGet, "", "/api/tasks")
+	if w.Code != http.StatusOK || statusStore.requestedOwner != "owner-b" || len(statusStore.requestedIDs) != 1 || statusStore.requestedIDs[0] != otherTask.ID {
+		t.Fatalf("second-owner status scope: code=%d owner=%q ids=%v", w.Code, statusStore.requestedOwner, statusStore.requestedIDs)
+	}
+}
+
+func TestTaskListOmitsReminderStatusWhenStoreDoesNotProvideIt(t *testing.T) {
+	h := newTaskHarness(t)
+	w := h.request(h.token, http.MethodGet, "", "/api/tasks")
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "reminder_status") {
+		t.Fatalf("missing status store response: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTaskListDoesNotClaimNoRemindersWhenStatusReadFails(t *testing.T) {
+	h := newTaskHarness(t)
+	h.store.records["owner-a"] = []tasks.Task{{
+		ID: "22222222-2222-4222-8222-000000000001", ApplicationID: taskAppID, Title: "Owner task", Status: tasks.StatusOpen,
+	}}
+	statusStore := &fakeReminderStatusStore{err: errors.New("private database detail")}
+	now := time.Now()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.token = signTestRS256WithKey(t, key, now, map[string]any{"sub": "clerk-a"}, "kid")
+	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid": &key.PublicKey})
+	verifier.SetNow(func() time.Time { return now })
+	h.handler = NewHandlerWithTasks(verifier, testMapper{bindings: map[string]string{"clerk-a": "owner-a"}}, nil, h.store, statusStore, nil)
+	w := h.request(h.token, http.MethodGet, "", "/api/tasks")
+	if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "private") {
+		t.Fatalf("status read failure: %d %s", w.Code, w.Body.String())
 	}
 }
 

@@ -26,6 +26,10 @@ type notificationSettingsStore interface {
 	RecordWebhookEvent(ctx context.Context, eventID, eventEmailID, eventType string, tr reminders.Transition) (bool, error)
 }
 
+type taskReminderStatusStore interface {
+	ListStatusForTasks(ctx context.Context, userID string, taskIDs []string) (map[string][]reminders.TaskStatus, error)
+}
+
 type user struct {
 	ID string `json:"id"`
 	// Subject is the verified Clerk subject. It is the only owner id the
@@ -449,6 +453,27 @@ func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 		if items == nil {
 			items = []tasks.Task{}
 		}
+		var reminderStatus map[string][]reminders.TaskStatus
+		if statusStore, ok := reminderStore.(taskReminderStatusStore); ok {
+			taskIDs := make([]string, 0, len(items))
+			reminderStatus = make(map[string][]reminders.TaskStatus, len(items))
+			for _, task := range items {
+				taskIDs = append(taskIDs, task.ID)
+				reminderStatus[task.ID] = []reminders.TaskStatus{}
+			}
+			if len(taskIDs) > 0 {
+				statuses, err := statusStore.ListStatusForTasks(r.Context(), u.ID, taskIDs)
+				if err != nil {
+					http.Error(w, "tasks unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				for taskID, jobs := range statuses {
+					if _, onPage := reminderStatus[taskID]; onPage {
+						reminderStatus[taskID] = jobs
+					}
+				}
+			}
+		}
 		var nextCursor *string
 		if result.NextCursor != "" {
 			cursor := result.NextCursor
@@ -456,11 +481,12 @@ func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(struct {
-			Items      []tasks.Task `json:"items"`
-			PageSize   int          `json:"page_size"`
-			Total      int          `json:"total"`
-			NextCursor *string      `json:"next_cursor"`
-		}{Items: items, PageSize: result.PageSize, Total: result.Total, NextCursor: nextCursor})
+			Items          []tasks.Task                      `json:"items"`
+			PageSize       int                               `json:"page_size"`
+			Total          int                               `json:"total"`
+			NextCursor     *string                           `json:"next_cursor"`
+			ReminderStatus map[string][]reminders.TaskStatus `json:"reminder_status,omitempty"`
+		}{Items: items, PageSize: result.PageSize, Total: result.Total, NextCursor: nextCursor, ReminderStatus: reminderStatus})
 	})
 	mux.HandleFunc("GET /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
 		u, ok := authenticate(w, r)
