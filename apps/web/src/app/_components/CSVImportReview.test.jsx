@@ -10,10 +10,13 @@ globalThis.window = browser;
 globalThis.document = browser.document;
 globalThis.HTMLElement = browser.HTMLElement;
 globalThis.Event = browser.Event;
+globalThis.File = browser.File;
+globalThis.sessionStorage = browser.sessionStorage;
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { createRoot } = await import("react-dom/client");
-const { CSVImportStaleError } = await import("@/lib/api");
+const { CSVImportStaleError, CSVImportConflictError } = await import("@/lib/api");
+const { csvImportPendingKey, writePending } = await import("@/lib/csvImportPending");
 const { CSVImportReview } = await import("./CSVImportReview");
 
 let root;
@@ -37,13 +40,14 @@ function makePreview() {
   return {
     headers: serverHeaders,
     rows: [
-      { rowIndex: 1, values: { company: "Acme", role: "Engineer", status: "saved" }, validationErrors: [], possibleMatches: [] },
-      { rowIndex: 2, values: { company: "Globex", role: "Designer", status: "applied" }, validationErrors: ["Applied on is not a valid date"], possibleMatches: [] },
+      { rowIndex: 1, values: { company: "Acme", role: "Engineer", status: "saved" }, validationErrors: [], possibleMatches: [], matchKey: "" },
+      { rowIndex: 2, values: { company: "Globex", role: "Designer", status: "applied" }, validationErrors: ["Applied on is not a valid date"], possibleMatches: [], matchKey: "" },
       {
         rowIndex: 3,
         values: { company: "Acme", role: "Engineer", status: "saved" },
         validationErrors: [],
         possibleMatches: [{ id: "existing-1", label: "Acme — Engineer (existing)" }],
+        matchKey: "sha256:opaque-review-fingerprint",
       },
     ],
   };
@@ -77,6 +81,7 @@ async function flush() {
 async function render(props = {}) {
   const defaults = {
     fields,
+    storageScope: "session-alice/owner-alice",
     initialFile: csvFile,
     onHeaders: async () => serverHeaders,
     onPreview: async () => makePreview(),
@@ -84,6 +89,22 @@ async function render(props = {}) {
   };
   await act(async () => root.render(<CSVImportReview {...defaults} {...props} />));
   await flush();
+}
+
+// Unmount and mount a fresh tree over the same storage to emulate a reload or
+// a restored tab while keeping the session scope identical.
+async function remount(props = {}) {
+  await act(async () => root.unmount());
+  container.remove();
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await render(props);
+}
+
+function storedPending(scope = "session-alice/owner-alice") {
+  const raw = globalThis.sessionStorage.getItem(csvImportPendingKey(scope));
+  return raw ? JSON.parse(raw) : null;
 }
 
 async function mapRequiredFields() {
@@ -99,6 +120,7 @@ async function previewRows() {
 }
 
 beforeEach(() => {
+  globalThis.sessionStorage.clear();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -290,7 +312,7 @@ test("a flagged row needs explicit acknowledgement before it can be imported", a
   expect(confirmPayloads[0].selectedRows).toEqual([1, 3]);
   expect(confirmPayloads[0].mapping).toEqual({ company: 0, role: 1 });
   expect(confirmPayloads[0].duplicateAcknowledgements).toEqual({
-    3: { decision: "keep", matchKey: "existing-1" },
+    3: { decision: "keep", matchKey: "sha256:opaque-review-fingerprint" },
   });
   expect(confirmPayloads[0].operationId).toMatch(uuidPattern);
   expect(container.querySelector(".success-message").textContent).toMatch(/Import complete/);
@@ -402,7 +424,7 @@ test("loading states announce themselves and mark the region busy", async () => 
   expect(container.querySelectorAll(".csv-preview-table tbody tr").length).toBe(3);
 });
 
-test("changed matches invalidate an earlier acknowledgement", async () => {
+test("a changed server match key invalidates an earlier acknowledgement", async () => {
   const sharedPreview = makePreview();
   await render({ onPreview: async () => sharedPreview });
   await mapRequiredFields();
@@ -412,6 +434,7 @@ test("changed matches invalidate an earlier acknowledgement", async () => {
   await act(async () => container.querySelector("#csv-keep-3").click());
   expect(button("Import 2 selected rows").disabled).toBe(false);
 
+  sharedPreview.rows[2].matchKey = "sha256:a-different-fingerprint";
   sharedPreview.rows[2].possibleMatches = [{ id: "existing-2", label: "A different existing application" }];
   await act(async () => buttonMatching(/Review 1 possible match for row 3/).click());
   expect(button("Import 2 selected rows").disabled).toBe(true);
@@ -521,4 +544,199 @@ test("start over clears the preview so the next confirmation gets a fresh operat
   expect(payloads[0].operationId).toMatch(uuidPattern);
   expect(payloads[1].operationId).toMatch(uuidPattern);
   expect(payloads[1].operationId).not.toBe(payloads[0].operationId);
+});
+
+function assertSamePayload(actual, expected) {
+  expect(actual.operationId).toBe(expected.operationId);
+  expect(actual.delimiter).toBe(expected.delimiter);
+  expect(actual.mapping).toEqual(expected.mapping);
+  expect(actual.selectedRows).toEqual(expected.selectedRows);
+  expect(actual.duplicateAcknowledgements).toEqual(expected.duplicateAcknowledgements);
+}
+
+function makeRecord(scope, overrides = {}) {
+  return {
+    version: 1,
+    scope,
+    savedAt: Date.now(),
+    operationId: "op-saved",
+    delimiter: ",",
+    content: "company,role,status\nAcme,Engineer,saved\n",
+    fileName: "applications.csv",
+    fileType: "text/csv",
+    mapping: { company: 0, role: 1 },
+    selectedRows: [1],
+    acknowledgements: {},
+    ...overrides,
+  };
+}
+
+test("a pending confirm is saved before dispatch and resumes with the exact id and payload after a lost response", async () => {
+  const firstGate = deferred();
+  const confirmations = [];
+  await render({
+    onConfirm: async (payload) => { confirmations.push(payload); return firstGate.promise; },
+  });
+  await mapRequiredFields();
+  await previewRows();
+  await act(async () => button("Select all valid rows").click());
+  await act(async () => buttonMatching(/Review 1 possible match for row 3/).click());
+  await act(async () => container.querySelector("#csv-keep-3").click());
+  await act(async () => button("Import 2 selected rows").click());
+
+  expect(confirmations.length).toBe(1);
+  const saved = storedPending();
+  expect(saved).not.toBeNull();
+  expect(saved.operationId).toBe(confirmations[0].operationId);
+  expect(saved.operationId).toMatch(uuidPattern);
+  expect(saved.content).toBe(await csvFile.text());
+  expect(saved.mapping).toEqual({ company: 0, role: 1 });
+  expect(saved.selectedRows).toEqual([1, 3]);
+  expect(saved.acknowledgements).toEqual({ 3: { decision: "keep", matchKey: "sha256:opaque-review-fingerprint" } });
+
+  await act(async () => firstGate.reject(new Error("The network timed out")));
+  await flush();
+  expect(container.querySelector('[role="alert"]').textContent).toContain("timed out");
+  expect(storedPending()).not.toBeNull();
+
+  const resumeGate = deferred();
+  await remount({
+    initialFile: null,
+    onConfirm: async (payload) => { confirmations.push(payload); return resumeGate.promise; },
+  });
+  expect(button("Resume this import")).not.toBeNull();
+  expect(container.querySelector("#csv-file")).toBeNull();
+  await act(async () => button("Resume this import").click());
+  expect(confirmations.length).toBe(2);
+  assertSamePayload(confirmations[1], confirmations[0]);
+  expect(await confirmations[1].file.text()).toBe(await confirmations[0].file.text());
+  await act(async () => resumeGate.resolve({ createdRows: 2, skippedRows: 0 }));
+  await flush();
+  expect(container.querySelector(".success-message").textContent).toMatch(/Import complete/);
+  expect(storedPending()).toBeNull();
+});
+
+test("pending imports are isolated to the authenticated session scope", async () => {
+  const scopeA = "session-alice/owner-alice";
+  const scopeB = "session-bob/owner-bob";
+  const record = makeRecord(scopeA, { operationId: "alice-op", selectedRows: [2] });
+  expect(writePending(record)).toBe(true);
+
+  await render({ storageScope: scopeB, initialFile: null });
+  expect(button("Resume this import")).toBeUndefined();
+  expect(container.querySelector("#csv-file")).not.toBeNull();
+  expect(storedPending(scopeA)).toEqual(record);
+  expect(storedPending(scopeB)).toBeNull();
+});
+
+test("a storage quota failure refuses to submit instead of losing the operation", async () => {
+  const confirmations = [];
+  const originalSetItem = globalThis.sessionStorage.setItem;
+  Object.defineProperty(globalThis.sessionStorage, "setItem", {
+    value: () => { throw new Error("QuotaExceededError"); },
+    configurable: true,
+    writable: true,
+  });
+  try {
+    await render({ onConfirm: async (payload) => { confirmations.push(payload); return { createdRows: 1, skippedRows: 0 }; } });
+    await mapRequiredFields();
+    await previewRows();
+    await act(async () => container.querySelector("#csv-row-1").click());
+    await act(async () => button("Import 1 selected row").click());
+    await flush();
+
+    expect(confirmations.length).toBe(0);
+    expect(container.querySelector('[role="alert"]').textContent).toMatch(/could not save/i);
+    expect(storedPending()).toBeNull();
+  } finally {
+    Object.defineProperty(globalThis.sessionStorage, "setItem", {
+      value: originalSetItem, configurable: true, writable: true,
+    });
+  }
+});
+
+test("a saved import older than seven days is discarded instead of resumed", async () => {
+  const scope = "session-old/owner-old";
+  const record = makeRecord(scope, { savedAt: Date.now() - 8 * 24 * 60 * 60 * 1000 });
+  expect(writePending(record)).toBe(true);
+
+  await render({ storageScope: scope, initialFile: null });
+  expect(button("Resume this import")).toBeUndefined();
+  expect(storedPending(scope)).toBeNull();
+  expect(container.textContent).toMatch(/seven days/i);
+
+  const fresh = makeRecord(scope, { savedAt: Date.now() - 6 * 24 * 60 * 60 * 1000 });
+  expect(writePending(fresh)).toBe(true);
+  await remount({ storageScope: scope, initialFile: null });
+  expect(button("Resume this import")).not.toBeNull();
+});
+
+test("an operation_conflict clears the saved import and requires a fresh preview", async () => {
+  const confirmations = [];
+  let attempt = 0;
+  await render({
+    onConfirm: async (payload) => {
+      confirmations.push(payload);
+      attempt += 1;
+      if (attempt === 1) throw new CSVImportConflictError();
+      return { createdRows: 1, skippedRows: 0 };
+    },
+  });
+  await mapRequiredFields();
+  await previewRows();
+  await act(async () => container.querySelector("#csv-row-1").click());
+  await act(async () => button("Import 1 selected row").click());
+  await flush();
+
+  expect(container.querySelector('[role="alert"]').textContent).toMatch(/different data/i);
+  expect(storedPending()).toBeNull();
+  expect(button("Retry this import")).toBeUndefined();
+  expect(container.querySelector(".csv-preview-table")).toBeNull();
+  expect(button("Preview every row")).not.toBeUndefined();
+
+  await previewRows();
+  await act(async () => container.querySelector("#csv-row-1").click());
+  await act(async () => button("Import 1 selected row").click());
+  await flush();
+  expect(confirmations.length).toBe(2);
+  expect(confirmations[1].operationId).not.toBe(confirmations[0].operationId);
+  expect(container.querySelector(".success-message")).not.toBeNull();
+});
+
+test("an unknown outcome disables a second import until it is explicitly resolved", async () => {
+  const gate = deferred();
+  await render({ onConfirm: () => gate.promise });
+  await mapRequiredFields();
+  await previewRows();
+  await act(async () => container.querySelector("#csv-row-1").click());
+  await act(async () => button("Import 1 selected row").click());
+  await act(async () => gate.reject(new Error("Failed to fetch")));
+  await flush();
+
+  const importButton = buttonMatching(/Import 1 selected row/);
+  expect(importButton.disabled).toBe(true);
+  expect(importButton.hasAttribute("aria-pressed")).toBe(false);
+  const describedBy = importButton.getAttribute("aria-describedby");
+  expect(describedBy).toBeTruthy();
+  expect(document.getElementById(describedBy).textContent).toMatch(/still waiting/i);
+
+  await act(async () => button("Discard this import").click());
+  expect(storedPending()).toBeNull();
+  expect(buttonMatching(/Import 1 selected row/).disabled).toBe(false);
+});
+
+test("a restored import can be explicitly discarded without sending a request", async () => {
+  const confirmations = [];
+  const scope = "session-carol/owner-carol";
+  expect(writePending(makeRecord(scope))).toBe(true);
+  await render({
+    storageScope: scope,
+    initialFile: null,
+    onConfirm: async (payload) => { confirmations.push(payload); return { createdRows: 1, skippedRows: 0 }; },
+  });
+  expect(button("Resume this import")).not.toBeNull();
+  await act(async () => button("Discard this import").click());
+  expect(storedPending(scope)).toBeNull();
+  expect(container.querySelector("#csv-file")).not.toBeNull();
+  expect(confirmations.length).toBe(0);
 });

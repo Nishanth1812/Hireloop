@@ -1,8 +1,10 @@
 package applications
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -713,6 +715,109 @@ type errorReader struct {
 
 func (e *errorReader) Read(p []byte) (n int, err error) {
 	return 0, e.err
+}
+
+// TestCSVMatchKeyIsBoundedDeterministicAndUnambiguous pins the review
+// fingerprint contract. The old NUL-joined key grew with the match count;
+// 120 UUID-sized ids exceed the old 4096-byte client bound, so a bounded key
+// must be a fixed-size digest.
+func TestCSVMatchKeyIsBoundedDeterministicAndUnambiguous(t *testing.T) {
+	if got := CSVMatchKey(nil); got != CSVMatchKeyEmpty {
+		t.Fatalf("empty match key = %q, want %q", got, CSVMatchKeyEmpty)
+	}
+
+	many := make([]CSVPossibleMatch, 120)
+	for i := range many {
+		many[i] = CSVPossibleMatch{ID: fmt.Sprintf("%08x-0000-4000-8000-%012x", i, i)}
+	}
+	key := CSVMatchKey(many)
+	if len(key) != 64 || strings.ToLower(key) != key {
+		t.Fatalf("key is not lowercase hex SHA-256: %q", key)
+	}
+	if _, err := hex.DecodeString(key); err != nil {
+		t.Fatalf("key is not hex: %v", err)
+	}
+	// The previous representation would have been over 4096 bytes here.
+	joinedLen := 0
+	for _, match := range many {
+		joinedLen += len(match.ID) + 1
+	}
+	if joinedLen <= 4096 {
+		t.Fatalf("fixture does not exceed the old key bound: %d", joinedLen)
+	}
+
+	reversed := make([]CSVPossibleMatch, len(many))
+	for i, match := range many {
+		reversed[len(many)-1-i] = match
+	}
+	if got := CSVMatchKey(reversed); got != key {
+		t.Fatalf("match order changed the key: %q vs %q", got, key)
+	}
+
+	changed := append([]CSVPossibleMatch(nil), many...)
+	changed[0].ID = "ffffffff-0000-4000-8000-000000000000"
+	if CSVMatchKey(changed) == key {
+		t.Fatal("changing one match must change the key")
+	}
+	added := append(append([]CSVPossibleMatch(nil), many...), CSVPossibleMatch{ID: "new-match"})
+	if CSVMatchKey(added) == key {
+		t.Fatal("adding a match must change the key")
+	}
+
+	// Length-prefixed ids cannot collide across different id partitions.
+	if CSVMatchKey([]CSVPossibleMatch{{ID: "ab"}, {ID: "c"}}) == CSVMatchKey([]CSVPossibleMatch{{ID: "a"}, {ID: "bc"}}) {
+		t.Fatal("ambiguous id encoding produced the same key")
+	}
+}
+
+// TestCSVVerifyReviewMatches pins the recompute-and-compare invariants without
+// needing a database: a match that changes or appears after review is stale,
+// while a flagged row without an acknowledgement can never be imported.
+func TestCSVVerifyReviewMatches(t *testing.T) {
+	rows := []CSVImportSelectedRow{
+		{RowNumber: 2, Application: Input{Company: "Acme", Role: "Engineer"}},
+		{RowNumber: 3, Application: Input{Company: "Globex", Role: "Designer"}},
+	}
+	flagged := []CSVPossibleMatch{{ID: "existing-1"}}
+	key := CSVMatchKey(flagged)
+	for _, tc := range []struct {
+		name      string
+		matches   [][]CSVPossibleMatch
+		decisions []CSVImportDecision
+		want      error
+	}{
+		{"no matches no decisions", [][]CSVPossibleMatch{{}, {}}, nil, nil},
+		{"acknowledged keep", [][]CSVPossibleMatch{flagged, {}}, []CSVImportDecision{{RowNumber: 2, Decision: CSVDecisionKeep, MatchKey: key}}, nil},
+		{"changed match", [][]CSVPossibleMatch{{{ID: "existing-2"}}, {}}, []CSVImportDecision{{RowNumber: 2, Decision: CSVDecisionKeep, MatchKey: key}}, ErrCSVImportStaleReview},
+		{
+			"new match without acknowledgement",
+			[][]CSVPossibleMatch{{}, flagged},
+			[]CSVImportDecision{{RowNumber: 2, Decision: CSVDecisionKeep, MatchKey: CSVMatchKeyEmpty}},
+			ErrCSVImportStaleReview,
+		},
+		{"skip on flagged selected row", [][]CSVPossibleMatch{flagged, {}}, []CSVImportDecision{{RowNumber: 2, Decision: CSVDecisionSkip, MatchKey: key}}, ErrCSVImportInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := csvVerifyReviewMatches(rows, tc.matches, []int{2, 3}, tc.decisions)
+			if !errors.Is(err, tc.want) && !(tc.want == nil && err == nil) {
+				t.Fatalf("error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidCSVMatchKey(t *testing.T) {
+	key := CSVMatchKey([]CSVPossibleMatch{{ID: "match-1"}})
+	for _, good := range []string{CSVMatchKeyEmpty, key} {
+		if !ValidCSVMatchKey(good) {
+			t.Fatalf("valid key %q was rejected", good)
+		}
+	}
+	for _, bad := range []string{"short", strings.ToUpper(key), key + "x", strings.Repeat("a", CSVImportMaxMatchKeyLength+1)} {
+		if ValidCSVMatchKey(bad) {
+			t.Fatalf("invalid key %q was accepted", bad)
+		}
+	}
 }
 
 // Helper to compare Input structs

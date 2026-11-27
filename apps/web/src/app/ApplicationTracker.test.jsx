@@ -7,6 +7,8 @@ globalThis.window = browser;
 globalThis.document = browser.document;
 globalThis.HTMLElement = browser.HTMLElement;
 globalThis.FormData = browser.FormData;
+globalThis.File = browser.File;
+globalThis.sessionStorage = browser.sessionStorage;
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 let session;
@@ -54,7 +56,7 @@ const originalFetch = globalThis.fetch;
 let root, container;
 
 function account(id, getToken = async () => id) {
-  return { id, getToken, user: { emailAddresses: [{ emailAddress: `${id}@example.test` }] } };
+  return { id, getToken, user: { id: `owner-${id}`, emailAddresses: [{ emailAddress: `${id}@example.test` }] } };
 }
 function page(overrides = {}) {
   return {
@@ -97,6 +99,7 @@ function formWith(values) {
 
 beforeEach(() => {
   signOutOptions = null;
+  globalThis.sessionStorage.clear();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -934,7 +937,7 @@ function wirePreview(overrides = {}) {
       {
         raw_row_number: 3,
         application: { company: "Globex", role: "Designer", status: "saved", job_id: "", applied_on: "" },
-        valid: true, possible_matches: [{ id: "existing-1", label: "Globex — Designer" }], match_key: "existing-1",
+        valid: true, possible_matches: [{ id: "existing-1", label: "Globex — Designer" }], match_key: "sha256:opaque-review-fingerprint",
       },
     ],
     valid_count: 2,
@@ -1067,7 +1070,7 @@ test("a decision is sent with the operation and a successful import refreshes ap
   expect(body.operation_id).toMatch(uuidPattern);
   expect(body.field_mapping).toEqual({ company: 0, role: 1, status: 2 });
   expect(body.selected_rows).toEqual([2, 3]);
-  expect(body.acknowledgements).toEqual([{ row_number: 3, decision: "keep", match_key: "existing-1" }]);
+  expect(body.acknowledgements).toEqual([{ row_number: 3, decision: "keep", match_key: "sha256:opaque-review-fingerprint" }]);
   expect(requests.filter((request) => request.url === "/api/applications" && !request.options.method).length).toBeGreaterThan(1);
   expect(container.querySelector(".success-message").textContent).toMatch(/Import complete/);
   expect(container.textContent).toContain("Acme");
@@ -1146,6 +1149,26 @@ test("a stale 409 confirmation discards the review and requires a fresh preview 
   expect(bodies.length).toBe(2);
   expect(JSON.parse(bodies[1]).operation_id).not.toBe(JSON.parse(bodies[0]).operation_id);
   expect(container.querySelector(".success-message").textContent).toMatch(/Import complete/);
+});
+
+test("a definite 401 confirmation clears replay state instead of offering a retry", async () => {
+  globalThis.fetch = csvFetch({
+    confirm: () => new Response("unauthorized", { status: 401 }),
+  });
+  session = account("a");
+  await render();
+  await openCsvImport();
+  await selectCsvFile();
+  await mapCsvFields();
+  await previewCsv();
+  await act(async () => { container.querySelector("#csv-row-2").click(); });
+  await act(async () => { csvButton("Import 1 selected row").click(); });
+  await act(async () => {});
+
+  expect(container.querySelector('[role="alert"]').textContent).toMatch(/session has expired/i);
+  expect(csvButton("Retry this import")).toBeUndefined();
+  expect(csvButton("Preview every row")).not.toBeUndefined();
+  expect(globalThis.sessionStorage.length).toBe(0);
 });
 
 test("switching accounts closes the CSV review and cannot show the previous account's file", async () => {

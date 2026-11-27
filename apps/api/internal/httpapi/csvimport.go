@@ -12,10 +12,31 @@ import (
 	"hireloop/api/internal/applications"
 )
 
-// The decoded CSV is bounded to 1 MiB by the applications parser. JSON
-// escaping can expand that payload, so the HTTP envelope gets a little headroom
-// before the parser applies the authoritative limit.
-const csvPreviewBodyLimit = 4 << 20
+// The decoded CSV is bounded to 1 MiB by the applications parser. Worst-case
+// JSON escaping expands each byte to a six-byte \u00XX escape, so the envelope
+// must admit roughly 6 MiB of content plus the bounded review arrays before
+// the parser applies its authoritative 1 MiB limit. 8 MiB leaves reasonable
+// headroom without allowing unbounded allocation.
+const csvJSONBodyLimit = 8 << 20
+
+// csvJSONError is the machine-readable error envelope returned for CSV
+// conflicts. The status alone cannot distinguish a stale review from an
+// operation-ID conflict: both are 409 but need different client behavior.
+type csvJSONError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+const (
+	csvErrorCodeStaleReview       = "stale_review"
+	csvErrorCodeOperationConflict = "operation_conflict"
+)
+
+func writeCSVJSONError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(csvJSONError{Code: code, Message: message})
+}
 
 // csvImportStore is the CSV-specific slice of applications.PostgresStore. It
 // is resolved from the handler's Store by type assertion: read-only previews
@@ -85,7 +106,7 @@ type csvConfirmResponse struct {
 }
 
 func decodeCSVRequest(w http.ResponseWriter, r *http.Request, target any) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, csvPreviewBodyLimit))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, csvJSONBodyLimit))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(target) != nil || decoder.Decode(&struct{}{}) != io.EOF {
 		http.Error(w, "invalid CSV request", http.StatusBadRequest)
@@ -190,7 +211,7 @@ func writeCSVPreview(w http.ResponseWriter, r *http.Request, csvStore csvImportS
 			Valid:           valid,
 			PossibleMatches: []applications.CSVPossibleMatch{},
 		}
-		if i < len(matches) {
+		if i < len(matches) && matches[i] != nil {
 			row.PossibleMatches = matches[i]
 			row.MatchKey = applications.CSVMatchKey(matches[i])
 		}
@@ -274,7 +295,7 @@ func writeCSVConfirm(w http.ResponseWriter, r *http.Request, csvStore csvImportS
 			http.Error(w, "invalid acknowledgement", http.StatusBadRequest)
 			return
 		}
-		if len(decision.MatchKey) > applications.CSVImportMaxMatchKeyLength {
+		if !applications.ValidCSVMatchKey(decision.MatchKey) {
 			http.Error(w, "invalid acknowledgement", http.StatusBadRequest)
 			return
 		}
@@ -285,9 +306,11 @@ func writeCSVConfirm(w http.ResponseWriter, r *http.Request, csvStore csvImportS
 	if err != nil {
 		switch {
 		case errors.Is(err, applications.ErrCSVImportStaleReview):
-			http.Error(w, "possible matches changed; review the file again", http.StatusConflict)
+			writeCSVJSONError(w, http.StatusConflict, csvErrorCodeStaleReview,
+				"Possible matches changed since review. Preview the file again before importing.")
 		case errors.Is(err, applications.ErrCSVImportConflict):
-			http.Error(w, "operation ID was already used with different data", http.StatusConflict)
+			writeCSVJSONError(w, http.StatusConflict, csvErrorCodeOperationConflict,
+				"The operation ID was already used with different data. Retry only with the original payload, or preview again with a new operation ID.")
 		case errors.Is(err, applications.ErrCSVImportInvalid), errors.Is(err, applications.ErrCSVImportInvalidOperation):
 			http.Error(w, "invalid CSV confirmation", http.StatusBadRequest)
 		default:

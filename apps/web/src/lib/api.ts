@@ -203,18 +203,69 @@ export type CSVImportConfirmClientPayload = {
 // strictly: invalid UTF-8 is rejected before any network request.
 export const CSV_IMPORT_MAX_BYTES = 1 << 20;
 
-export class CSVImportStaleError extends Error {
-  csvStaleReview: boolean;
+// A definite rejection means the operation can never be replayed successfully:
+// the server either refused it for good (400/401) or has permanently claimed
+// the operation id (409). Transport failures, 503 and other 5xx are *not*
+// definite: the batch may have committed even though the response was lost.
+export class CSVImportRejectedError extends Error {
+  readonly csvImportRejected = true;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "CSVImportRejectedError";
+  }
+}
+
+export class CSVImportStaleError extends CSVImportRejectedError {
+  readonly csvStaleReview = true;
+  readonly csvImportCode = "stale_review";
 
   constructor(message = "Possible matches changed since this review. Preview this file again before importing.") {
     super(message);
     this.name = "CSVImportStaleError";
-    this.csvStaleReview = true;
   }
+}
+
+export class CSVImportConflictError extends CSVImportRejectedError {
+  readonly csvImportConflict = true;
+  readonly csvImportCode = "operation_conflict";
+
+  constructor(message = "This import id was already used with different data. Nothing was changed; preview the file again to start a new import.") {
+    super(message);
+    this.name = "CSVImportConflictError";
+  }
+}
+
+export function isCSVImportRejectedError(error: unknown): boolean {
+  return error instanceof Error && (error as Error & { csvImportRejected?: boolean }).csvImportRejected === true;
 }
 
 export function isCSVImportStaleError(error: unknown): boolean {
   return error instanceof Error && (error as Error & { csvStaleReview?: boolean }).csvStaleReview === true;
+}
+
+export function isCSVImportConflictError(error: unknown): boolean {
+  return error instanceof Error && (error as Error & { csvImportConflict?: boolean }).csvImportConflict === true;
+}
+
+async function confirmRejection(response: Response): Promise<CSVImportRejectedError> {
+  let body = "";
+  try {
+    body = await response.text();
+  } catch {
+    // An unread body still tells us the operation id is burnt.
+  }
+  let code = body.trim();
+  try {
+    const parsed = JSON.parse(body) as { code?: unknown; error?: unknown };
+    code = String(parsed.code ?? parsed.error ?? "");
+  } catch {
+    // Older servers answered 409 with plain text.
+  }
+  const normalised = code.toLowerCase();
+  if (normalised.includes("stale") || /possible matches changed/i.test(body)) return new CSVImportStaleError();
+  if (normalised.includes("conflict") || /different data/i.test(body)) return new CSVImportConflictError();
+  return new CSVImportRejectedError("This import was rejected and cannot be retried. Preview the file again to start a new import.");
 }
 
 async function csvFileContent(file: File): Promise<string> {
@@ -274,10 +325,19 @@ export async function csvConfirm(token: string, payload: CSVImportConfirmClientP
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  // A 409 means the review is no longer valid (matches changed, or the
-  // operation id was reused with different data). Replaying the same payload
-  // cannot succeed: the caller must preview again and mint a new operation id.
-  if (response.status === 409) throw new CSVImportStaleError();
+  // A 409 means the operation id is permanently claimed: either the possible
+  // matches changed (fresh preview required) or the id was reused with a
+  // different payload. Replaying the same bytes cannot succeed in either case.
+  if (response.status === 409) throw await confirmRejection(response);
+  if (response.status === 400 || response.status === 401) {
+    // Neither response can hide a committed batch, so the saved replay state
+    // must be cleared rather than offered to the reviewer again.
+    throw new CSVImportRejectedError(
+      response.status === 401
+        ? "Your session has expired. Sign in again to import."
+        : "The API rejected this import. Nothing was created. Check the file and preview it again.",
+    );
+  }
   throwRequestError(response);
   return response.json();
 }

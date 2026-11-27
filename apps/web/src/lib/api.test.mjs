@@ -659,23 +659,66 @@ test("no CSV request is sent without a session token", async () => {
   }
 });
 
-test("a 409 confirmation raises a stale review error the UI can detect", async () => {
+async function confirmWith(body, status) {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response("possible matches changed; review the file again", { status: 409 });
+  globalThis.fetch = async () => new Response(body, { status });
   const file = new File(["company,role\nAcme,Engineer\n"], "applications.csv", { type: "text/csv" });
   try {
-    let caught;
-    try {
-      await api.csvConfirm("access-token", {
-        operationId: "op-1", file, delimiter: ",", mapping: { company: 0, role: 1 }, selectedRows: [2], duplicateAcknowledgements: {},
-      });
-    } catch (error) {
-      caught = error;
-    }
-    assert.ok(caught);
-    assert.equal(api.isCSVImportStaleError(caught), true);
-    assert.match(caught.message, /Preview this file again/);
+    await api.csvConfirm("access-token", {
+      operationId: "op-1", file, delimiter: ",", mapping: { company: 0, role: 1 }, selectedRows: [2], duplicateAcknowledgements: {},
+    });
+    return null;
+  } catch (error) {
+    return error;
   } finally {
     globalThis.fetch = originalFetch;
   }
+}
+
+test("a stale_review 409 is a definite rejection that requires a fresh preview", async () => {
+  const caught = await confirmWith(JSON.stringify({ code: "stale_review" }), 409);
+  assert.ok(caught);
+  assert.equal(api.isCSVImportStaleError(caught), true);
+  assert.equal(api.isCSVImportRejectedError(caught), true);
+  assert.equal(api.isCSVImportConflictError(caught), false);
+  assert.match(caught.message, /Preview this file again/);
+});
+
+test("an operation_conflict 409 is distinct from a stale review", async () => {
+  const caught = await confirmWith(JSON.stringify({ code: "operation_conflict" }), 409);
+  assert.ok(caught);
+  assert.equal(api.isCSVImportConflictError(caught), true);
+  assert.equal(api.isCSVImportStaleError(caught), false);
+  assert.equal(api.isCSVImportRejectedError(caught), true);
+  assert.match(caught.message, /different data/i);
+});
+
+test("a plain-text 409 still maps to a stale review for older servers", async () => {
+  const caught = await confirmWith("possible matches changed; review the file again", 409);
+  assert.ok(caught);
+  assert.equal(api.isCSVImportStaleError(caught), true);
+  assert.equal(api.isCSVImportRejectedError(caught), true);
+});
+
+test("an unrecognised 409 is a definite rejection, not a retryable failure", async () => {
+  const caught = await confirmWith("conflict", 409);
+  assert.ok(caught);
+  assert.equal(api.isCSVImportRejectedError(caught), true);
+  assert.equal(api.isCSVImportStaleError(caught), false);
+});
+
+test("400 and 401 confirmations are definite rejections but 503 is retryable", async () => {
+  const badRequest = await confirmWith("invalid confirmation", 400);
+  assert.ok(badRequest);
+  assert.equal(api.isCSVImportRejectedError(badRequest), true);
+  assert.match(badRequest.message, /rejected/i);
+
+  const unauthorized = await confirmWith("unauthorized", 401);
+  assert.ok(unauthorized);
+  assert.equal(api.isCSVImportRejectedError(unauthorized), true);
+
+  const unavailable = await confirmWith("unavailable", 503);
+  assert.ok(unavailable);
+  assert.equal(api.isCSVImportRejectedError(unavailable), false);
+  assert.match(unavailable.message, /unavailable/i);
 });

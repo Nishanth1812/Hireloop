@@ -131,7 +131,8 @@ func canonicalCSVIDecisions(decisions []CSVImportDecision) []CSVImportDecision {
 // The claim, possible-match recheck, all selected rows, their normal `created`
 // events and the operation record commit in ONE transaction. The claim's
 // deletion guard takes the owner advisory lock on the same statement, so a
-// recheck cannot race another write or an account erasure. Changed matches
+// recheck cannot race another write or an account erasure. Changed matches,
+// including a match that newly appears on a row with no acknowledgement,
 // return ErrCSVImportStaleReview and roll the transaction back with no writes.
 func (s PostgresStore) ConfirmCSVImport(ctx context.Context, userID, operationID string, review CSVImportReview) (CSVImportOutcome, error) {
 	if s.DB == nil {
@@ -198,11 +199,11 @@ func confirmCSVImport(ctx context.Context, db *sql.DB, userID, operationID strin
 		if decision.Decision != CSVDecisionKeep && decision.Decision != CSVDecisionSkip {
 			return CSVImportOutcome{}, fmt.Errorf("%w: unknown decision %q", ErrCSVImportInvalid, decision.Decision)
 		}
-		// A match key is deliberately NUL-joined, so NUL is valid inside it.
-		// Only its size is bounded; the fingerprint itself is compared, never
-		// interpreted as data.
-		if len(decision.MatchKey) > CSVImportMaxMatchKeyLength {
-			return CSVImportOutcome{}, fmt.Errorf("%w: oversized match key for row %d", ErrCSVImportInvalid, decision.RowNumber)
+		// Fingerprints are opaque, fixed-size server-issued values. Reject
+		// invented encodings before they enter the request digest; the exact
+		// comparison below remains authoritative.
+		if !ValidCSVMatchKey(decision.MatchKey) {
+			return CSVImportOutcome{}, fmt.Errorf("%w: malformed match key for row %d", ErrCSVImportInvalid, decision.RowNumber)
 		}
 		if selectedNumbers[decision.RowNumber] && decision.Decision != CSVDecisionKeep {
 			return CSVImportOutcome{}, fmt.Errorf("%w: selected row %d was skipped", ErrCSVImportInvalid, decision.RowNumber)
@@ -267,26 +268,8 @@ func confirmCSVImport(ctx context.Context, db *sql.DB, userID, operationID strin
 	if err != nil {
 		return CSVImportOutcome{}, err
 	}
-	indexByNumber := make(map[int]int, len(rows))
-	for i, row := range rows {
-		indexByNumber[row.RowNumber] = i
-	}
-	decisionByNumber := make(map[int]CSVImportDecision, len(decisions))
-	for _, decision := range decisions {
-		currentKey := CSVMatchKey(matches[indexByNumber[decision.RowNumber]])
-		if decision.MatchKey != currentKey {
-			return CSVImportOutcome{}, fmt.Errorf("%w: row %d", ErrCSVImportStaleReview, decision.RowNumber)
-		}
-		decisionByNumber[decision.RowNumber] = decision
-	}
-	for _, rowNumber := range review.Selected {
-		if len(matches[indexByNumber[rowNumber]]) == 0 {
-			continue
-		}
-		decision, ok := decisionByNumber[rowNumber]
-		if !ok || decision.Decision != CSVDecisionKeep {
-			return CSVImportOutcome{}, fmt.Errorf("%w: row %d needs an explicit keep decision", ErrCSVImportInvalid, rowNumber)
-		}
+	if err := csvVerifyReviewMatches(rows, matches, review.Selected, decisions); err != nil {
+		return CSVImportOutcome{}, err
 	}
 
 	ids := make([]string, 0, len(selected))
@@ -327,6 +310,48 @@ func confirmCSVImport(ctx context.Context, db *sql.DB, userID, operationID strin
 		return CSVImportOutcome{}, err
 	}
 	return CSVImportOutcome{OperationID: operationID, IDs: ids, Replayed: false}, nil
+}
+
+// csvVerifyReviewMatches recomputes every acknowledgement from the current
+// matches and demands an explicit keep for rows flagged now. It has no database
+// dependency so the stale-review invariants stay directly testable. Callers
+// must have validated the row numbers before invoking it.
+func csvVerifyReviewMatches(rows []CSVImportSelectedRow, matches [][]CSVPossibleMatch, selected []int, decisions []CSVImportDecision) error {
+	indexByNumber := make(map[int]int, len(rows))
+	for i, row := range rows {
+		indexByNumber[row.RowNumber] = i
+	}
+	decisionByNumber := make(map[int]CSVImportDecision, len(decisions))
+	for _, decision := range decisions {
+		i, ok := indexByNumber[decision.RowNumber]
+		if !ok || i >= len(matches) {
+			return fmt.Errorf("%w: decision for unknown row %d", ErrCSVImportInvalid, decision.RowNumber)
+		}
+		if decision.MatchKey != CSVMatchKey(matches[i]) {
+			return fmt.Errorf("%w: row %d", ErrCSVImportStaleReview, decision.RowNumber)
+		}
+		decisionByNumber[decision.RowNumber] = decision
+	}
+	for _, rowNumber := range selected {
+		i, ok := indexByNumber[rowNumber]
+		if !ok || i >= len(matches) {
+			return fmt.Errorf("%w: unknown selected row %d", ErrCSVImportInvalid, rowNumber)
+		}
+		if len(matches[i]) == 0 {
+			continue
+		}
+		decision, ok := decisionByNumber[rowNumber]
+		if !ok {
+			// The reviewer acknowledged no matches for this row. It is flagged
+			// now, so matches appeared after review: a fresh review and a fresh
+			// operation ID are required. Never import it silently.
+			return fmt.Errorf("%w: row %d has a new match without an acknowledgement", ErrCSVImportStaleReview, rowNumber)
+		}
+		if decision.Decision != CSVDecisionKeep {
+			return fmt.Errorf("%w: row %d needs an explicit keep decision", ErrCSVImportInvalid, rowNumber)
+		}
+	}
+	return nil
 }
 
 // CleanupCSVImportOperations deletes operation records older than the replay

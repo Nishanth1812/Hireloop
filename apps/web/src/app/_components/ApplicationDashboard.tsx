@@ -138,12 +138,19 @@ export function ApplicationDashboard({
           className="button quiet csv-import-cta"
           type="button"
           disabled={captureUnavailable}
-          aria-pressed={csvImportOpen}
+          aria-expanded={csvImportOpen}
+          aria-controls="csv-import-panel"
+          aria-describedby={captureUnavailable ? "csv-import-disabled" : undefined}
           onClick={onOpenCsvImport}
         >
           Import CSV
         </button>
-        {captureUnavailable && <span id="add-application-disabled" className="visually-hidden">Close the current form before adding an application.</span>}
+        {captureUnavailable && (
+          <>
+            <span id="add-application-disabled" className="visually-hidden">Close the current form before adding an application.</span>
+            <span id="csv-import-disabled" className="visually-hidden">Close the current form before importing a CSV.</span>
+          </>
+        )}
       </section>
 
       <NotificationControl
@@ -157,7 +164,7 @@ export function ApplicationDashboard({
 
       <AccountDataControls getToken={accountGetToken} onDeletionAccepted={onAccountDeletionAccepted} />
 
-      {csvImportOpen && csvImportPanel}
+      {csvImportOpen && <div id="csv-import-panel">{csvImportPanel}</div>}
 
       {error && <p className="message error-message" role="alert">{error}</p>}
       {notice && <p className="message success-message" role="status">{notice}</p>}

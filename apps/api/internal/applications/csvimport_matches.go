@@ -2,7 +2,10 @@ package applications
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
@@ -47,21 +50,58 @@ const (
 	CSVDecisionKeep = "keep"
 	CSVDecisionSkip = "skip"
 
+	// CSVMatchKeyEmpty is the stable, documented fingerprint for a row with no
+	// possible matches. A reviewer acknowledges such a row with exactly this
+	// value; the client never invents a fingerprint.
+	CSVMatchKeyEmpty = ""
+
 	// CSVImportMaxMatchKeyLength bounds an opaque review fingerprint sent by a
-	// client. A real key is one NUL-joined list of UUIDs / row ids.
-	CSVImportMaxMatchKeyLength = 4096
+	// client. A real key is CSVMatchKeyEmpty or 64 lowercase hex characters.
+	CSVImportMaxMatchKeyLength = sha256.Size * 2
 )
 
-// CSVMatchKey returns the canonical fingerprint of a set of possible matches.
-// IDs are sorted so preview and confirm produce the same key regardless of the
-// order in which matches were discovered. An empty set has an empty key.
+// CSVMatchKey returns the canonical, bounded fingerprint of a set of possible
+// matches. IDs are sorted, then hashed as an unambiguous sequence of 8-byte
+// big-endian length prefixes followed by raw ID bytes. The result is always 64
+// lowercase hex characters, however many matches a file produces, so a
+// duplicate-heavy file cannot create an unbounded acknowledgement. Preview
+// exposes this value as match_key and confirm recomputes it; clients must copy
+// it verbatim rather than reconstructing it from match IDs.
 func CSVMatchKey(matches []CSVPossibleMatch) string {
+	if len(matches) == 0 {
+		return CSVMatchKeyEmpty
+	}
 	ids := make([]string, 0, len(matches))
 	for _, match := range matches {
 		ids = append(ids, match.ID)
 	}
 	sort.Strings(ids)
-	return strings.Join(ids, "\x00")
+	h := sha256.New()
+	var prefix [8]byte
+	for _, id := range ids {
+		binary.BigEndian.PutUint64(prefix[:], uint64(len(id)))
+		_, _ = h.Write(prefix[:])
+		_, _ = h.Write([]byte(id))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// ValidCSVMatchKey reports whether key is a well-formed server-issued
+// fingerprint. It rejects client-invented encodings before they enter the
+// request digest; correctness is still enforced by recomputation at confirm.
+func ValidCSVMatchKey(key string) bool {
+	if key == CSVMatchKeyEmpty {
+		return true
+	}
+	if len(key) != CSVImportMaxMatchKeyLength {
+		return false
+	}
+	for _, char := range key {
+		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // csvBusinessKey is the documented possible-match rule: exact company, role,

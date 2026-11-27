@@ -521,7 +521,12 @@ func TestCSVImportConfirmRejectsStaleReviewInTransaction(t *testing.T) {
 	defer cancel()
 
 	review, matchKey := seedCSVMatch(t, ctx, store, owner)
-	review.Decisions = []CSVImportDecision{{RowNumber: 2, Decision: CSVDecisionKeep, MatchKey: "stale-key"}}
+	// A well-formed but different key: a stale review, not a malformed request.
+	staleKey := CSVMatchKey([]CSVPossibleMatch{{ID: "match-from-earlier-review"}})
+	if staleKey == matchKey {
+		t.Fatalf("stale key equals the current key: %q", matchKey)
+	}
+	review.Decisions = []CSVImportDecision{{RowNumber: 2, Decision: CSVDecisionKeep, MatchKey: staleKey}}
 	const opID = "00000000-0000-0000-0000-00000000000c"
 	if _, err := store.ConfirmCSVImport(ctx, owner, opID, review); !errors.Is(err, ErrCSVImportStaleReview) {
 		t.Fatalf("stale review error = %v, want ErrCSVImportStaleReview", err)
@@ -549,24 +554,69 @@ func TestCSVImportConfirmRejectsStaleReviewInTransaction(t *testing.T) {
 	}
 }
 
-// TestCSVImportConfirmRequiresExplicitDecision shows that a flagged row cannot
-// be imported silently just because it was selected.
-func TestCSVImportConfirmRequiresExplicitDecision(t *testing.T) {
+// TestCSVImportConfirmRejectsNewMatchWithoutAcknowledgement shows that a
+// possible match appearing after review is stale review (409), not an invalid
+// confirmation. The reviewer never saw it, so a fresh review is required.
+func TestCSVImportConfirmRejectsNewMatchWithoutAcknowledgement(t *testing.T) {
 	store, db, owner := openCSVImportStore(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	review, _ := seedCSVMatch(t, ctx, store, owner)
-	const opID = "00000000-0000-0000-0000-00000000000e"
-	if _, err := store.ConfirmCSVImport(ctx, owner, opID, review); !errors.Is(err, ErrCSVImportInvalid) {
-		t.Fatalf("missing decision error = %v, want ErrCSVImportInvalid", err)
+	review := csvReview(csvImportRows())
+	matches, err := store.CSVImportMatches(ctx, owner, review.Rows)
+	if err != nil {
+		t.Fatalf("matches: %v", err)
+	}
+	if len(matches[0]) != 0 || len(matches[1]) != 0 {
+		t.Fatalf("fixture should start with no matches: %+v", matches)
+	}
+
+	// A matching application appears after the review. No acknowledgement
+	// exists for it because the reviewer never saw a possible match.
+	row := csvImportRows()[0]
+	if _, err := store.Create(ctx, owner, Input{
+		Company: row.Company, Role: row.Role, Status: StatusSaved, AppliedOn: row.AppliedOn,
+	}); err != nil {
+		t.Fatalf("seed matching application: %v", err)
+	}
+	const opID = "00000000-0000-0000-0000-000000000011"
+	if _, err := store.ConfirmCSVImport(ctx, owner, opID, review); !errors.Is(err, ErrCSVImportStaleReview) {
+		t.Fatalf("new match error = %v, want ErrCSVImportStaleReview", err)
 	}
 	if got := countCSVApplications(t, ctx, db, owner); got != 1 {
-		t.Fatalf("%d applications survived a missing decision, want only the seeded one", got)
+		t.Fatalf("%d applications survived a new match, want only the seeded one", got)
 	}
 	var operations int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM csv_import_operations WHERE user_id = $1 AND id = $2`, owner, opID).Scan(&operations); err != nil || operations != 0 {
-		t.Fatalf("operation record survived missing decision: %d, %v", operations, err)
+		t.Fatalf("operation record survived a new match: %d, %v", operations, err)
+	}
+}
+
+// TestCSVImportConfirmRejectsChangedMatch pins the other stale-review path:
+// an acknowledged row whose current fingerprint no longer matches.
+func TestCSVImportConfirmRejectsChangedMatch(t *testing.T) {
+	store, db, owner := openCSVImportStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	review, matchKey := seedCSVMatch(t, ctx, store, owner)
+	review.Decisions = []CSVImportDecision{{RowNumber: 2, Decision: CSVDecisionKeep, MatchKey: matchKey}}
+	row := csvImportRows()[0]
+	if _, err := store.Create(ctx, owner, Input{
+		Company: row.Company, Role: row.Role, Status: StatusSaved, AppliedOn: row.AppliedOn,
+	}); err != nil {
+		t.Fatalf("seed second matching application: %v", err)
+	}
+	const opID = "00000000-0000-0000-0000-000000000012"
+	if _, err := store.ConfirmCSVImport(ctx, owner, opID, review); !errors.Is(err, ErrCSVImportStaleReview) {
+		t.Fatalf("changed match error = %v, want ErrCSVImportStaleReview", err)
+	}
+	if got := countCSVApplications(t, ctx, db, owner); got != 2 {
+		t.Fatalf("%d applications survived a changed match, want only the two seeded ones", got)
+	}
+	var operations int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM csv_import_operations WHERE user_id = $1 AND id = $2`, owner, opID).Scan(&operations); err != nil || operations != 0 {
+		t.Fatalf("operation record survived a changed match: %d, %v", operations, err)
 	}
 }
 
@@ -645,8 +695,8 @@ func TestCSVImportDifferentOperationsRecheckConcurrently(t *testing.T) {
 	if first.err == nil {
 		failed = second
 	}
-	if !errors.Is(failed.err, ErrCSVImportStaleReview) && !errors.Is(failed.err, ErrCSVImportInvalid) {
-		t.Fatalf("loser error = %v, want a changed-match or missing-decision error", failed.err)
+	if !errors.Is(failed.err, ErrCSVImportStaleReview) {
+		t.Fatalf("loser error = %v, want ErrCSVImportStaleReview", failed.err)
 	}
 	if got := countCSVApplications(t, ctx, db, owner); got != len(csvImportRows()) {
 		t.Fatalf("concurrent different imports created %d applications, want %d", got, len(csvImportRows()))

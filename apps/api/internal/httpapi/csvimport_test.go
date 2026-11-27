@@ -147,6 +147,26 @@ func TestCSVHeadersRejectsUnknownFields(t *testing.T) {
 	}
 }
 
+// TestCSVHeadersAcceptsWorstCaseJSONEscaping proves the HTTP envelope admits
+// a 1 MiB CSV whose content JSON-escapes to roughly 6 MiB. The parser still
+// enforces the authoritative 1 MiB decoded limit.
+func TestCSVHeadersAcceptsWorstCaseJSONEscaping(t *testing.T) {
+	handler, _, token := clerkHandler(t, "subject-a", "owner-a")
+	field := strings.Repeat("\x01", (1<<20)-15)
+	content := "company,role\n\"" + field + "\""
+	if len(content) > 1<<20 {
+		t.Fatalf("fixture exceeds the parser limit: %d", len(content))
+	}
+	body := csvJSON(t, map[string]any{"delimiter": ",", "content": content})
+	if len(body) <= 4<<20 {
+		t.Fatalf("fixture does not exercise the old envelope bound: %d bytes", len(body))
+	}
+	res := requireAuth(t, handler, http.MethodPost, headersPath, token, body)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", res.Code, res.Body.String())
+	}
+}
+
 func TestCSVPreviewRequiresAuth(t *testing.T) {
 	handler, _, _ := clerkHandler(t, "subject-a", "owner-a")
 	body := csvJSON(t, map[string]any{
@@ -446,6 +466,22 @@ type previewMatchResponse struct {
 	Rows []previewMatchRow `json:"rows"`
 }
 
+func TestCSVPreviewInvalidRowHasEmptyMatchArray(t *testing.T) {
+	handler, token, _ := csvFakeHandler(t, "user_a", "owner-a", &fakeCSVStore{
+		isolationStore: &isolationStore{owner: "owner-a"},
+		matches: [][]applications.CSVPossibleMatch{nil},
+	})
+	body := csvJSON(t, map[string]any{
+		"delimiter": ",", "content": "company,role,status\n,Engineer,applied",
+		"field_mapping": map[string]int{"company": 0, "role": 1, "status": 2},
+	})
+	res := requireAuth(t, handler, http.MethodPost, previewPath, token, body)
+	var parsed previewMatchResponse
+	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &parsed) != nil || len(parsed.Rows) != 1 || parsed.Rows[0].PossibleMatches == nil {
+		t.Fatalf("invalid row must have an empty matches array: status %d body %s", res.Code, res.Body.String())
+	}
+}
+
 // clerkVerifierForTest is a thin wrapper so the CSV tests share the same
 // static RS256 verifier setup as the other HTTP tests.
 func clerkVerifierForTest(t *testing.T, now time.Time, key *rsa.PrivateKey) *clerk.Verifier {
@@ -482,8 +518,13 @@ func TestCSVPreviewIncludesOwnerScopedMatches(t *testing.T) {
 	if parsed.Rows[0].PossibleMatches[0].ID != "00000000-0000-0000-0000-000000000009" {
 		t.Fatalf("existing match id = %q", parsed.Rows[0].PossibleMatches[0].ID)
 	}
-	if parsed.Rows[0].MatchKey != "00000000-0000-0000-0000-000000000009" || parsed.Rows[1].MatchKey != "row:2" {
-		t.Fatalf("match keys = %q, %q", parsed.Rows[0].MatchKey, parsed.Rows[1].MatchKey)
+	wantFirst := applications.CSVMatchKey(parsed.Rows[0].PossibleMatches)
+	wantSecond := applications.CSVMatchKey(parsed.Rows[1].PossibleMatches)
+	if parsed.Rows[0].MatchKey != wantFirst || parsed.Rows[1].MatchKey != wantSecond {
+		t.Fatalf("match keys = %q, %q, want %q, %q", parsed.Rows[0].MatchKey, parsed.Rows[1].MatchKey, wantFirst, wantSecond)
+	}
+	if len(parsed.Rows[0].MatchKey) != 64 || len(parsed.Rows[1].MatchKey) != 64 {
+		t.Fatalf("preview match keys must be bounded digests: %q, %q", parsed.Rows[0].MatchKey, parsed.Rows[1].MatchKey)
 	}
 	if fake.matchOwner != "owner-a" || len(fake.matchRows) != 2 {
 		t.Fatalf("match lookup owner = %q rows = %d", fake.matchOwner, len(fake.matchRows))
@@ -522,7 +563,8 @@ func TestCSVConfirmRequiresAuth(t *testing.T) {
 func TestCSVConfirmPassesExactReviewAndVerifiedOwner(t *testing.T) {
 	handler, token, fake := csvFakeHandler(t, "user_clerk_a", "owner-a", nil)
 	const opID = "00000000-0000-0000-0000-000000000001"
-	acks := []applications.CSVImportDecision{{RowNumber: 2, Decision: applications.CSVDecisionKeep, MatchKey: "match-key"}}
+	ackKey := applications.CSVMatchKey([]applications.CSVPossibleMatch{{ID: "match-1"}})
+	acks := []applications.CSVImportDecision{{RowNumber: 2, Decision: applications.CSVDecisionKeep, MatchKey: ackKey}}
 	body := confirmBody(t, opID, "company,role,status\nAcme,Engineer,applied\nGlobex,Designer,saved", ",", []int{2}, acks, nil)
 	res := requireAuth(t, handler, http.MethodPost, confirmPath, token, body)
 	if res.Code != http.StatusOK {
@@ -544,14 +586,17 @@ func TestCSVConfirmPassesExactReviewAndVerifiedOwner(t *testing.T) {
 	if len(fake.review.Rows) != 2 || len(fake.review.Selected) != 1 || fake.review.Selected[0] != 2 || len(fake.review.Decisions) != 1 {
 		t.Fatalf("review forwarded = %+v", fake.review)
 	}
-	if fake.review.Decisions[0].MatchKey != "match-key" {
+	if fake.review.Decisions[0].MatchKey != ackKey {
 		t.Fatalf("decision forwarded = %+v", fake.review.Decisions[0])
 	}
 }
 
-func TestCSVConfirmAcceptsNULJoinedMatchKey(t *testing.T) {
+func TestCSVConfirmAcceptsBoundedMatchKey(t *testing.T) {
 	handler, token, fake := csvFakeHandler(t, "user_clerk_a", "owner-a", nil)
-	const key = "first\u0000second"
+	key := applications.CSVMatchKey([]applications.CSVPossibleMatch{{ID: "first"}, {ID: "second"}})
+	if len(key) != 64 {
+		t.Fatalf("match key is not a bounded digest: %q", key)
+	}
 	res := requireAuth(t, handler, http.MethodPost, confirmPath, token, confirmBody(
 		t, "00000000-0000-0000-0000-000000000007", "company,role,status\nAcme,Engineer,applied", ",", []int{2},
 		[]applications.CSVImportDecision{{RowNumber: 2, Decision: applications.CSVDecisionKeep, MatchKey: key}}, nil,
@@ -560,7 +605,77 @@ func TestCSVConfirmAcceptsNULJoinedMatchKey(t *testing.T) {
 		t.Fatalf("status = %d, want 200: %s", res.Code, res.Body.String())
 	}
 	if fake.review.Decisions[0].MatchKey != key {
-		t.Fatalf("NUL-joined key was altered: %q", fake.review.Decisions[0].MatchKey)
+		t.Fatalf("bounded key was altered: %q", fake.review.Decisions[0].MatchKey)
+	}
+}
+
+func TestCSVConfirmRejectsMalformedMatchKey(t *testing.T) {
+	valid := applications.CSVMatchKey([]applications.CSVPossibleMatch{{ID: "match-1"}})
+	for _, tc := range []struct {
+		name string
+		key  string
+	}{
+		{"legacy NUL joined", "first\u0000second"},
+		{"short", "match-key"},
+		{"uppercase hex", strings.ToUpper(valid)},
+		{"oversized", valid + "x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, token, fake := csvFakeHandler(t, "user_clerk_a", "owner-a", nil)
+			res := requireAuth(t, handler, http.MethodPost, confirmPath, token, confirmBody(
+				t, "00000000-0000-0000-0000-000000000008", "company,role,status\nAcme,Engineer,applied", ",", []int{2},
+				[]applications.CSVImportDecision{{RowNumber: 2, Decision: applications.CSVDecisionKeep, MatchKey: tc.key}}, nil,
+			))
+			if res.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", res.Code, res.Body.String())
+			}
+			if fake.confirmCalls != 0 {
+				t.Fatal("malformed match key reached the store")
+			}
+		})
+	}
+}
+
+func TestCSVConfirmReturnsDistinctJSONConflictErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"stale review", applications.ErrCSVImportStaleReview, "stale_review"},
+		{"operation conflict", applications.ErrCSVImportConflict, "operation_conflict"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, token, fake := csvFakeHandler(t, "user_clerk_a", "owner-a", &fakeCSVStore{
+				isolationStore: &isolationStore{owner: "owner-a"},
+				confirmErr:     tc.err,
+			})
+			res := requireAuth(t, handler, http.MethodPost, confirmPath, token, confirmBody(
+				t, "00000000-0000-0000-0000-000000000009", "company,role,status\nAcme,Engineer,applied", ",", []int{2}, nil, nil,
+			))
+			if res.Code != http.StatusConflict {
+				t.Fatalf("status = %d, want 409: %s", res.Code, res.Body.String())
+			}
+			if got := res.Header().Get("Content-Type"); got != "application/json" {
+				t.Fatalf("content type = %q, want application/json", got)
+			}
+			var body struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode error body: %v (%s)", err, res.Body.String())
+			}
+			if body.Code != tc.code {
+				t.Fatalf("error code = %q, want %q", body.Code, tc.code)
+			}
+			if body.Message == "" {
+				t.Fatal("error message is empty")
+			}
+			if fake.confirmCalls != 1 {
+				t.Fatalf("confirm calls = %d, want 1", fake.confirmCalls)
+			}
+		})
 	}
 }
 

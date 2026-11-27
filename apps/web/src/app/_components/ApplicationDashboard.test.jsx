@@ -146,7 +146,10 @@ test("the CSV import button is a named control that opens the supplied review pa
   const button = [...container.querySelectorAll("button")].find((item) => item.textContent.trim() === "Import CSV");
   expect(button).not.toBeNull();
   expect(button.disabled).toBe(false);
-  expect(button.getAttribute("aria-pressed")).toBe("false");
+  // It opens a panel; it is not a toggle button, so aria-pressed would lie.
+  expect(button.hasAttribute("aria-pressed")).toBe(false);
+  expect(button.getAttribute("aria-expanded")).toBe("false");
+  expect(button.getAttribute("aria-controls")).toBe("csv-import-panel");
   expect(container.querySelector('[data-testid="csv-panel"]')).toBeNull();
   await act(async () => button.click());
   expect(opens).toBe(1);
@@ -154,5 +157,16 @@ test("the CSV import button is a named control that opens the supplied review pa
   await render({ csvImportOpen: true, csvImportPanel: <p data-testid="csv-panel">Review panel</p> });
   expect(container.querySelector('[data-testid="csv-panel"]')).not.toBeNull();
   const open = [...container.querySelectorAll("button")].find((item) => item.textContent.trim() === "Import CSV");
-  expect(open.getAttribute("aria-pressed")).toBe("true");
+  expect(open.hasAttribute("aria-pressed")).toBe(false);
+  expect(open.getAttribute("aria-expanded")).toBe("true");
+  expect(open.getAttribute("aria-controls")).toBe("csv-import-panel");
+});
+
+test("the disabled CSV import button explains why it cannot be used", async () => {
+  await render({ editingApplication: { id: "a1" } });
+  const button = container.querySelector(".csv-import-cta");
+  expect(button.disabled).toBe(true);
+  const describedBy = button.getAttribute("aria-describedby");
+  expect(describedBy).toBeTruthy();
+  expect(document.getElementById(describedBy).textContent).toMatch(/close the current form/i);
 });

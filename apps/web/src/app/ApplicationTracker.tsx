@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useClerk, useSession } from "@clerk/nextjs";
 import {
+  CSVImportRejectedError,
   createApplication,
   createTask,
   csvConfirm,
@@ -298,15 +299,23 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
         rowIndex: row.raw_row_number,
         values: { ...row.application },
         validationErrors: row.valid ? [] : [invalidCSVRowMessage],
-        // Preserve server order: the component derives the decision match key
-        // from this list, and the server returns matches sorted by id.
+        // Preserve server order for display only. The decision fingerprint is
+        // the server's opaque match_key, never recomputed from these ids.
         possibleMatches: row.possible_matches.map((match) => ({ id: match.id, label: match.label })),
+        matchKey: row.match_key,
       })),
     };
   }
 
   async function csvImportConfirm(payload: CSVImportConfirmPayload): Promise<CSVImportResult> {
-    const token = await sessionToken();
+    let token: string;
+    try {
+      token = await sessionToken();
+    } catch (caught) {
+      // No request was sent, so this operation id was never claimed. Treat it
+      // as definite and let the review clear its saved replay state.
+      throw new CSVImportRejectedError(messageFrom(caught));
+    }
     const outcome = await csvConfirm(token, payload);
     // A written batch is confirmed by a fresh list read, not by local state.
     // Newest-first plus cleared filters puts the imported rows on page one.
@@ -663,6 +672,9 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
   const csvImportPanel = csvImportOpen ? (
     <CSVImportReview
       fields={csvFields}
+      // SessionTracker is keyed by session id, so a sign-out or account switch
+      // remounts the review and a different scope can never read this replay state.
+      storageScope={`${session.user.id}:${session.id}`}
       onHeaders={csvImportHeaders}
       onPreview={csvImportPreview}
       onConfirm={csvImportConfirm}
