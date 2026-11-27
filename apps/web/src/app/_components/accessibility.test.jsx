@@ -458,6 +458,20 @@ test("Today cards name every action control and state the date-only precision", 
   expect(toggle.getAttribute("aria-pressed")).toBe("false");
 });
 
+test("Today cards show the linked application source and unverified address details", async () => {
+  const application = {
+    ...taskApplication,
+    source: "Campus career portal",
+    address: "recruiting@example.com",
+    application_email: "apply@example.com",
+  };
+  await render(<TodayPanel {...todayProps({ applications: [application] })} />);
+  const row = container.querySelector(".task-row");
+  expect(row.textContent).toContain("Source: Campus career portal");
+  expect(row.textContent).toContain("Address used: recruiting@example.com");
+  expect(row.textContent).toContain("Application email: apply@example.com (unverified; never used for notifications)");
+});
+
 test("Today keeps provider acceptance distinct from confirmed delivery", async () => {
   await render(<TodayPanel {...todayProps({
     reminderStatusAvailable: true,

@@ -54,6 +54,13 @@ function TaskCard({ task, application, busy, reminderStatusAvailable, reminderSt
       <div className="task-copy">
         <strong>{task.title}</strong>
         <span>{application ? `${application.role} at ${application.company}` : "Linked application"}</span>
+        {application?.source && <span className="task-detail">Source: {application.source}</span>}
+        {application?.address && <span className="task-detail">Address used: {application.address}</span>}
+        {application?.application_email && (
+          <span className="task-detail">
+            Application email: {application.application_email} (unverified; never used for notifications)
+          </span>
+        )}
         <span className="task-deadline">{deadline.when}</span>
         <span className="task-detail">{deadline.detail}</span>
         {deadline.reminder && <span className="task-detail">{deadline.reminder}</span>}
