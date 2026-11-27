@@ -77,6 +77,10 @@ func NewHandlerWithAccount(clerkVerifier *clerk.Verifier, identityMapper identit
 }
 
 func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter) http.Handler {
+	// The CSV slice needs the concrete match/confirm methods. Read-only
+	// preview degrades to no matches when a simple test store is supplied;
+	// confirmation fails closed with 503.
+	csvStore, _ := store.(csvImportStore)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -178,12 +182,11 @@ func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 		_ = json.NewEncoder(w).Encode(a)
 	})
 
-	// Read-only CSV preview. First the UI reads headers to choose an explicit
-	// column mapping, then previews the mapped rows (invalid ones included)
-	// using the same validation as application creation. These routes never
-	// touch the store or persist anything: requiring a verified token is the
-	// whole access boundary. Possible-match suggestions against the owner's
-	// existing applications are deliberately left to confirmation/integration.
+	// CSV review flow. Headers and preview are read-only; preview additionally
+	// reports owner-scoped possible matches (existing records and other rows in
+	// the same file) as suggestions. Confirmation rechecks those matches inside
+	// the same transaction and owner lock as the batch creation. The owner is
+	// always the verified session identity, never a request field.
 	mux.HandleFunc("POST /api/applications/csv/headers", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := authenticate(w, r); !ok {
 			return
@@ -191,10 +194,18 @@ func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 		writeCSVHeaders(w, r)
 	})
 	mux.HandleFunc("POST /api/applications/csv/preview", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := authenticate(w, r); !ok {
+		u, ok := authenticate(w, r)
+		if !ok {
 			return
 		}
-		writeCSVPreview(w, r)
+		writeCSVPreview(w, r, csvStore, u.ID)
+	})
+	mux.HandleFunc("POST /api/applications/csv/confirm", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeCSVConfirm(w, r, csvStore, u.ID)
 	})
 
 	mux.HandleFunc("GET /api/applications", func(w http.ResponseWriter, r *http.Request) {

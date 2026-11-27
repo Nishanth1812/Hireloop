@@ -143,7 +143,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 
-// runCleanup executes the retention cleanup function. It runs regardless of
+// runCleanup executes the retention cleanup functions. It runs regardless of
 // whether a dispatcher is configured, so PII retention bounds are enforced
 // even in no-send deployments. Errors are logged but do not stop the worker;
 // transient cleanup failures (e.g., deadlock, lock timeout) are retried on the
@@ -161,6 +161,18 @@ func (w *Worker) runCleanup(ctx context.Context) {
 	}
 	if deletedPayloads > 0 || deletedEvents > 0 {
 		log.Printf("retention cleanup: deleted %d payloads, %d pending events", deletedPayloads, deletedEvents)
+	}
+
+	// CSV import operation records are retained only for the bounded replay
+	// window. A failure here is harmless to delivery work and retried next
+	// interval; it must never stop the worker.
+	var deletedOperations int
+	if err := w.store.DB.QueryRowContext(ctx, `SELECT cleanup_csv_import_operations()`).Scan(&deletedOperations); err != nil {
+		log.Printf("csv import retention cleanup failed (will retry next interval): %v", err)
+		return
+	}
+	if deletedOperations > 0 {
+		log.Printf("csv import retention cleanup: deleted %d operation records", deletedOperations)
 	}
 }
 

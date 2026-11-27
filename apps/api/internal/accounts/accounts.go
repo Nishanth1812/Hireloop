@@ -15,13 +15,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lib/pq"
+
 	"hireloop/api/internal/applications"
 	"hireloop/api/internal/tasks"
 )
 
 // ExportSchemaVersion is incremented when the export shape changes. Consumers
-// can use it to decide how to read an older archive.
-const ExportSchemaVersion = 1
+// can use it to decide how to read an older archive. Version 2 adds the
+// retained CSV import operation records.
+const ExportSchemaVersion = 2
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -48,15 +51,27 @@ type NotificationSetting struct {
 	RemindersEnabled bool `json:"reminders_enabled"`
 }
 
+// CSVImportOperationExport accounts for a retained CSV import idempotency
+// record. It deliberately omits the internal owner key, raw payload and any
+// email or task content: only the operation ID, its payload digest, the
+// resulting application IDs and the creation time leave the database.
+type CSVImportOperationExport struct {
+	OperationID   string   `json:"operation_id"`
+	RequestDigest string   `json:"request_digest"`
+	ResultIDs     []string `json:"result_ids"`
+	CreatedAt     string   `json:"created_at"`
+}
+
 // Export is the complete account archive. Slices are always present, even for
 // an empty account, and each array holds every row (never a page).
 type Export struct {
-	SchemaVersion        int                   `json:"schema_version"`
-	ExportedAt           string                `json:"exported_at"`
-	Identity             ExportIdentity        `json:"identity"`
-	Applications         []ExportApplication   `json:"applications"`
-	Tasks                []tasks.Task          `json:"tasks"`
-	NotificationSettings []NotificationSetting `json:"notification_settings"`
+	SchemaVersion        int                        `json:"schema_version"`
+	ExportedAt           string                     `json:"exported_at"`
+	Identity             ExportIdentity             `json:"identity"`
+	Applications         []ExportApplication        `json:"applications"`
+	Tasks                []tasks.Task               `json:"tasks"`
+	NotificationSettings []NotificationSetting      `json:"notification_settings"`
+	CSVImportOperations  []CSVImportOperationExport `json:"csv_import_operations"`
 }
 
 // ExportApplication embeds the application's fields and adds its full stage
@@ -159,6 +174,7 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		Applications:         []ExportApplication{},
 		Tasks:                []tasks.Task{},
 		NotificationSettings: []NotificationSetting{},
+		CSVImportOperations:  []CSVImportOperationExport{},
 	}
 
 	apps, err := exportApplications(ctx, tx, owners)
@@ -186,6 +202,10 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		return Export{}, err
 	}
 	export.NotificationSettings, err = exportSettings(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.CSVImportOperations, err = exportCSVImportOperations(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}
@@ -338,6 +358,31 @@ func exportSettings(ctx context.Context, tx *sql.Tx, owners []string) ([]Notific
 			return nil, err
 		}
 		result = append(result, s)
+	}
+	return result, rows.Err()
+}
+
+// exportCSVImportOperations accounts for the retained idempotency records in
+// the archive. They hold no raw CSV: only a one-way digest and the application
+// IDs already present in the applications array.
+func exportCSVImportOperations(ctx context.Context, tx *sql.Tx, owners []string) ([]CSVImportOperationExport, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id::text, request_digest, result_ids::text[], created_at
+		FROM csv_import_operations WHERE user_id = ANY($1::text[])
+		ORDER BY created_at, id`, owners)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []CSVImportOperationExport{}
+	for rows.Next() {
+		var op CSVImportOperationExport
+		var createdAt time.Time
+		if err := rows.Scan(&op.OperationID, &op.RequestDigest, pq.Array(&op.ResultIDs), &createdAt); err != nil {
+			return nil, err
+		}
+		op.CreatedAt = createdAt.UTC().Format(time.RFC3339)
+		result = append(result, op)
 	}
 	return result, rows.Err()
 }

@@ -1,10 +1,13 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"hireloop/api/internal/applications"
 )
@@ -13,6 +16,15 @@ import (
 // escaping can expand that payload, so the HTTP envelope gets a little headroom
 // before the parser applies the authoritative limit.
 const csvPreviewBodyLimit = 4 << 20
+
+// csvImportStore is the CSV-specific slice of applications.PostgresStore. It
+// is resolved from the handler's Store by type assertion: read-only previews
+// remain available with the older in-memory test stores, while confirmation
+// requires a real store.
+type csvImportStore interface {
+	CSVImportMatches(context.Context, string, []applications.CSVImportSelectedRow) ([][]applications.CSVPossibleMatch, error)
+	ConfirmCSVImport(context.Context, string, string, applications.CSVImportReview) (applications.CSVImportOutcome, error)
+}
 
 // csvHeadersRequest is step one of the preview flow: the UI supplies the raw
 // file and an explicit delimiter to learn the column headers before choosing a
@@ -37,9 +49,11 @@ type csvPreviewRequest struct {
 // csvPreviewRow keeps the physical row number and the parsed application
 // values even when they are invalid, so the UI can show them for review.
 type csvPreviewRow struct {
-	RawRowNumber int                `json:"raw_row_number"`
-	Application  applications.Input `json:"application"`
-	Valid        bool               `json:"valid"`
+	RawRowNumber    int                             `json:"raw_row_number"`
+	Application     applications.Input              `json:"application"`
+	Valid           bool                            `json:"valid"`
+	PossibleMatches []applications.CSVPossibleMatch `json:"possible_matches"`
+	MatchKey        string                          `json:"match_key"`
 }
 
 type csvPreviewResponse struct {
@@ -48,11 +62,33 @@ type csvPreviewResponse struct {
 	InvalidCount int             `json:"invalid_count"`
 }
 
-func decodeCSVPreviewRequest(w http.ResponseWriter, r *http.Request, target any) bool {
+// csvConfirmRequest carries the complete review snapshot back to the server.
+// The content is re-parsed under the same bounds and mapping as preview, so
+// in-file matches are recomputed from the file rather than trusted from the
+// client. The owner is always the verified session subject.
+type csvConfirmRequest struct {
+	OperationID      string                           `json:"operation_id"`
+	Delimiter        string                           `json:"delimiter"`
+	Content          string                           `json:"content"`
+	FieldMapping     map[string]int                   `json:"field_mapping"`
+	SelectedRows     []int                            `json:"selected_rows"`
+	Acknowledgements []applications.CSVImportDecision `json:"acknowledgements"`
+}
+
+type csvConfirmResponse struct {
+	OperationID        string   `json:"operation_id"`
+	CreatedRows        int      `json:"created_rows"`
+	SkippedRows        int      `json:"skipped_rows"`
+	Replayed           bool     `json:"replayed"`
+	IDs                []string `json:"ids"`
+	RetryWindowSeconds int      `json:"retry_window_seconds"`
+}
+
+func decodeCSVRequest(w http.ResponseWriter, r *http.Request, target any) bool {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, csvPreviewBodyLimit))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(target) != nil || decoder.Decode(&struct{}{}) != io.EOF {
-		http.Error(w, "invalid CSV preview request", http.StatusBadRequest)
+		http.Error(w, "invalid CSV request", http.StatusBadRequest)
 		return false
 	}
 	return true
@@ -78,7 +114,7 @@ func csvDelimiter(value string) (rune, bool) {
 
 func writeCSVHeaders(w http.ResponseWriter, r *http.Request) {
 	var req csvHeadersRequest
-	if !decodeCSVPreviewRequest(w, r, &req) {
+	if !decodeCSVRequest(w, r, &req) {
 		return
 	}
 	delimiter, ok := csvDelimiter(req.Delimiter)
@@ -99,9 +135,9 @@ func writeCSVHeaders(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(csvHeadersResponse{Headers: headers})
 }
 
-func writeCSVPreview(w http.ResponseWriter, r *http.Request) {
+func writeCSVPreview(w http.ResponseWriter, r *http.Request, csvStore csvImportStore, owner string) {
 	var req csvPreviewRequest
-	if !decodeCSVPreviewRequest(w, r, &req) {
+	if !decodeCSVRequest(w, r, &req) {
 		return
 	}
 	delimiter, ok := csvDelimiter(req.Delimiter)
@@ -118,9 +154,29 @@ func writeCSVPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Possible matches are computed from normalized values, while the preview
+	// still returns the exact parsed values so invalid rows stay reviewable.
+	matchRows := make([]applications.CSVImportSelectedRow, 0, len(result.Rows))
+	for _, parsed := range result.Rows {
+		normalized := parsed.Application
+		_ = normalized.Valid()
+		matchRows = append(matchRows, applications.CSVImportSelectedRow{
+			RowNumber:   parsed.RawRowNumber,
+			Application: normalized,
+		})
+	}
+	var matches [][]applications.CSVPossibleMatch
+	if csvStore != nil {
+		matches, err = csvStore.CSVImportMatches(r.Context(), owner, matchRows)
+		if err != nil {
+			http.Error(w, "CSV matches unavailable", http.StatusServiceUnavailable)
+			return
+		}
+	}
+
 	rows := make([]csvPreviewRow, 0, len(result.Rows))
 	validCount := 0
-	for _, parsed := range result.Rows {
+	for i, parsed := range result.Rows {
 		// Validate a copy so the preview keeps the exact parsed values while
 		// still using the authoritative application validation rules.
 		candidate := parsed.Application
@@ -128,11 +184,17 @@ func writeCSVPreview(w http.ResponseWriter, r *http.Request) {
 		if valid {
 			validCount++
 		}
-		rows = append(rows, csvPreviewRow{
-			RawRowNumber: parsed.RawRowNumber,
-			Application:  parsed.Application,
-			Valid:        valid,
-		})
+		row := csvPreviewRow{
+			RawRowNumber:    parsed.RawRowNumber,
+			Application:     parsed.Application,
+			Valid:           valid,
+			PossibleMatches: []applications.CSVPossibleMatch{},
+		}
+		if i < len(matches) {
+			row.PossibleMatches = matches[i]
+			row.MatchKey = applications.CSVMatchKey(matches[i])
+		}
+		rows = append(rows, row)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -140,5 +202,111 @@ func writeCSVPreview(w http.ResponseWriter, r *http.Request) {
 		Rows:         rows,
 		ValidCount:   validCount,
 		InvalidCount: len(rows) - validCount,
+	})
+}
+
+func writeCSVConfirm(w http.ResponseWriter, r *http.Request, csvStore csvImportStore, owner string) {
+	if csvStore == nil {
+		http.Error(w, "CSV confirmation unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var req csvConfirmRequest
+	if !decodeCSVRequest(w, r, &req) {
+		return
+	}
+	if !applications.ValidID(strings.TrimSpace(req.OperationID)) {
+		http.Error(w, "invalid operation ID", http.StatusBadRequest)
+		return
+	}
+	delimiter, ok := csvDelimiter(req.Delimiter)
+	if !ok {
+		http.Error(w, "invalid delimiter", http.StatusBadRequest)
+		return
+	}
+	if len(req.SelectedRows) == 0 || len(req.SelectedRows) > applications.CSVImportMaxRows ||
+		len(req.Acknowledgements) > applications.CSVImportMaxRows {
+		http.Error(w, "invalid CSV selection", http.StatusBadRequest)
+		return
+	}
+	result, err := applications.ParseCSVImport(strings.NewReader(req.Content), applications.CSVImportOptions{
+		Delimiter:    delimiter,
+		FieldMapping: req.FieldMapping,
+	})
+	if err != nil {
+		http.Error(w, "invalid CSV", http.StatusBadRequest)
+		return
+	}
+
+	rows := make([]applications.CSVImportSelectedRow, 0, len(result.Rows))
+	byNumber := make(map[int]applications.Input, len(result.Rows))
+	for _, parsed := range result.Rows {
+		candidate := parsed.Application
+		_ = candidate.Valid()
+		rows = append(rows, applications.CSVImportSelectedRow{RowNumber: parsed.RawRowNumber, Application: candidate})
+		byNumber[parsed.RawRowNumber] = candidate
+	}
+
+	review := applications.CSVImportReview{
+		Rows:      rows,
+		Selected:  req.SelectedRows,
+		Decisions: req.Acknowledgements,
+	}
+	selectedNumbers := make(map[int]bool, len(review.Selected))
+	for _, rowNumber := range review.Selected {
+		if selectedNumbers[rowNumber] {
+			http.Error(w, "duplicate selected row", http.StatusBadRequest)
+			return
+		}
+		selectedNumbers[rowNumber] = true
+		in, exists := byNumber[rowNumber]
+		if !exists || !in.Valid() {
+			http.Error(w, "invalid selected row", http.StatusBadRequest)
+			return
+		}
+	}
+	seenDecisions := make(map[int]bool, len(review.Decisions))
+	for _, decision := range review.Decisions {
+		if _, exists := byNumber[decision.RowNumber]; !exists || seenDecisions[decision.RowNumber] {
+			http.Error(w, "invalid acknowledgement", http.StatusBadRequest)
+			return
+		}
+		if decision.Decision != applications.CSVDecisionKeep && decision.Decision != applications.CSVDecisionSkip {
+			http.Error(w, "invalid acknowledgement", http.StatusBadRequest)
+			return
+		}
+		if len(decision.MatchKey) > applications.CSVImportMaxMatchKeyLength {
+			http.Error(w, "invalid acknowledgement", http.StatusBadRequest)
+			return
+		}
+		seenDecisions[decision.RowNumber] = true
+	}
+
+	outcome, err := csvStore.ConfirmCSVImport(r.Context(), owner, strings.TrimSpace(req.OperationID), review)
+	if err != nil {
+		switch {
+		case errors.Is(err, applications.ErrCSVImportStaleReview):
+			http.Error(w, "possible matches changed; review the file again", http.StatusConflict)
+		case errors.Is(err, applications.ErrCSVImportConflict):
+			http.Error(w, "operation ID was already used with different data", http.StatusConflict)
+		case errors.Is(err, applications.ErrCSVImportInvalid), errors.Is(err, applications.ErrCSVImportInvalidOperation):
+			http.Error(w, "invalid CSV confirmation", http.StatusBadRequest)
+		default:
+			http.Error(w, "CSV confirmation unavailable", http.StatusServiceUnavailable)
+		}
+		return
+	}
+
+	ids := outcome.IDs
+	if ids == nil {
+		ids = []string{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(csvConfirmResponse{
+		OperationID:        outcome.OperationID,
+		CreatedRows:        len(outcome.IDs),
+		SkippedRows:        len(rows) - len(outcome.IDs),
+		Replayed:           outcome.Replayed,
+		IDs:                ids,
+		RetryWindowSeconds: int(applications.CSVImportRetentionWindow / time.Second),
 	})
 }

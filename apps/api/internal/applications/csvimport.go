@@ -61,9 +61,13 @@ var validDelimiters = map[rune]bool{
 
 // Limits for CSV imports.
 const (
-	maxCSVSize  = 1 << 20 // 1 MiB
-	maxDataRows = 500
-	maxColumns  = 50
+	maxCSVSize = 1 << 20 // 1 MiB
+	// CSVImportMaxRows is the shared bound for parsed rows, selected rows and
+	// reviewer decisions. The HTTP layer uses it to reject oversized requests
+	// before they reach the parser or the store.
+	CSVImportMaxRows = 500
+	maxDataRows      = CSVImportMaxRows
+	maxColumns       = 50
 )
 
 // ParseCSVHeaders reads a bounded CSV payload and returns only its header row.

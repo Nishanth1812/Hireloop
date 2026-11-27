@@ -1,15 +1,23 @@
 package httpapi
 
 import (
+	"context"
+	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	"hireloop/api/internal/applications"
+	"hireloop/api/internal/clerk"
 )
 
 const (
 	headersPath = "/api/applications/csv/headers"
 	previewPath = "/api/applications/csv/preview"
+	confirmPath = "/api/applications/csv/confirm"
 )
 
 func csvJSON(t *testing.T, v any) string {
@@ -357,5 +365,317 @@ func TestCSVPreviewDoesNotPersist(t *testing.T) {
 	}
 	if store.create != "" || store.getUser != "" || store.eventsUser != "" {
 		t.Fatalf("preview touched the store: %+v", store)
+	}
+}
+
+// fakeCSVStore adds the CSV slice to the shared isolationStore fake so HTTP
+// tests can observe the verified owner and the exact review snapshot sent to
+// the store without a database.
+type fakeCSVStore struct {
+	*isolationStore
+	matchOwner   string
+	matchRows    []applications.CSVImportSelectedRow
+	matches      [][]applications.CSVPossibleMatch
+	matchErr     error
+	confirmErr   error
+	confirmCalls int
+	confirmOwner string
+	operationID  string
+	review       applications.CSVImportReview
+	outcome      applications.CSVImportOutcome
+}
+
+func (f *fakeCSVStore) CSVImportMatches(_ context.Context, userID string, rows []applications.CSVImportSelectedRow) ([][]applications.CSVPossibleMatch, error) {
+	f.matchOwner = userID
+	f.matchRows = rows
+	return f.matches, f.matchErr
+}
+
+func (f *fakeCSVStore) ConfirmCSVImport(_ context.Context, userID, operationID string, review applications.CSVImportReview) (applications.CSVImportOutcome, error) {
+	f.confirmCalls++
+	f.confirmOwner = userID
+	f.operationID = operationID
+	f.review = review
+	if f.confirmErr != nil {
+		return applications.CSVImportOutcome{}, f.confirmErr
+	}
+	if f.outcome.IDs != nil {
+		return f.outcome, nil
+	}
+	return applications.CSVImportOutcome{
+		OperationID: operationID,
+		IDs:         []string{"00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"},
+	}, nil
+}
+
+func csvFakeHandler(t *testing.T, subject, owner string, csvStore *fakeCSVStore) (http.Handler, string, *fakeCSVStore) {
+	t.Helper()
+	now := time.Now()
+	token, key := signTestRS256(t, now, map[string]any{"sub": subject}, "kid-1")
+	verifier := clerkVerifierForTest(t, now, key)
+	if csvStore == nil {
+		csvStore = &fakeCSVStore{isolationStore: &isolationStore{owner: owner}}
+	}
+	mapper := testMapper{bindings: map[string]string{subject: owner}}
+	return NewHandler(verifier, mapper, csvStore), token, csvStore
+}
+
+func confirmBody(t *testing.T, opID, content, delimiter string, selected []int, acks []applications.CSVImportDecision, extra map[string]any) string {
+	t.Helper()
+	body := map[string]any{
+		"operation_id":     opID,
+		"content":          content,
+		"delimiter":        delimiter,
+		"field_mapping":    map[string]int{"company": 0, "role": 1, "status": 2},
+		"selected_rows":    selected,
+		"acknowledgements": acks,
+	}
+	for key, value := range extra {
+		body[key] = value
+	}
+	return csvJSON(t, body)
+}
+
+type previewMatchRow struct {
+	RawRowNumber    int                             `json:"raw_row_number"`
+	PossibleMatches []applications.CSVPossibleMatch `json:"possible_matches"`
+	MatchKey        string                          `json:"match_key"`
+}
+
+type previewMatchResponse struct {
+	Rows []previewMatchRow `json:"rows"`
+}
+
+// clerkVerifierForTest is a thin wrapper so the CSV tests share the same
+// static RS256 verifier setup as the other HTTP tests.
+func clerkVerifierForTest(t *testing.T, now time.Time, key *rsa.PrivateKey) *clerk.Verifier {
+	t.Helper()
+	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid-1": &key.PublicKey})
+	verifier.SetNow(func() time.Time { return now })
+	return verifier
+}
+
+func TestCSVPreviewIncludesOwnerScopedMatches(t *testing.T) {
+	handler, token, fake := csvFakeHandler(t, "user_clerk_a", "owner-a", &fakeCSVStore{
+		isolationStore: &isolationStore{owner: "owner-a"},
+		matches: [][]applications.CSVPossibleMatch{
+			{{ID: "00000000-0000-0000-0000-000000000009", Label: "Acme — Engineer"}},
+			{{ID: "row:2", Label: "Row 2 in this file: Acme — Engineer"}},
+		},
+	})
+	body := csvJSON(t, map[string]any{
+		"delimiter":     ",",
+		"content":       "company,role,status\nAcme,Engineer,applied\nAcme,Engineer,saved",
+		"field_mapping": map[string]int{"company": 0, "role": 1, "status": 2},
+	})
+	res := requireAuth(t, handler, http.MethodPost, previewPath, token, body)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", res.Code, res.Body.String())
+	}
+	var parsed previewMatchResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Rows) != 2 || len(parsed.Rows[0].PossibleMatches) != 1 || len(parsed.Rows[1].PossibleMatches) != 1 {
+		t.Fatalf("preview matches = %+v", parsed.Rows)
+	}
+	if parsed.Rows[0].PossibleMatches[0].ID != "00000000-0000-0000-0000-000000000009" {
+		t.Fatalf("existing match id = %q", parsed.Rows[0].PossibleMatches[0].ID)
+	}
+	if parsed.Rows[0].MatchKey != "00000000-0000-0000-0000-000000000009" || parsed.Rows[1].MatchKey != "row:2" {
+		t.Fatalf("match keys = %q, %q", parsed.Rows[0].MatchKey, parsed.Rows[1].MatchKey)
+	}
+	if fake.matchOwner != "owner-a" || len(fake.matchRows) != 2 {
+		t.Fatalf("match lookup owner = %q rows = %d", fake.matchOwner, len(fake.matchRows))
+	}
+	if fake.matchRows[0].Application.Company != "Acme" {
+		t.Fatalf("match lookup did not use normalized rows: %+v", fake.matchRows[0])
+	}
+}
+
+func TestCSVPreviewMatchFailureReturns503(t *testing.T) {
+	handler, token, _ := csvFakeHandler(t, "user_clerk_a", "owner-a", &fakeCSVStore{
+		isolationStore: &isolationStore{owner: "owner-a"},
+		matchErr:       errors.New("database down"),
+	})
+	body := csvJSON(t, map[string]any{
+		"delimiter":     ",",
+		"content":       "company,role\nAcme,Engineer",
+		"field_mapping": map[string]int{"company": 0, "role": 1},
+	})
+	res := requireAuth(t, handler, http.MethodPost, previewPath, token, body)
+	if res.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503: %s", res.Code, res.Body.String())
+	}
+}
+
+func TestCSVConfirmRequiresAuth(t *testing.T) {
+	handler, _, _ := csvFakeHandler(t, "user_clerk_a", "owner-a", nil)
+	res := requireAuth(t, handler, http.MethodPost, confirmPath, "", confirmBody(
+		t, "00000000-0000-0000-0000-000000000001", "company,role,status\nAcme,Engineer,applied", ",", []int{2}, nil, nil,
+	))
+	if res.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", res.Code)
+	}
+}
+
+func TestCSVConfirmPassesExactReviewAndVerifiedOwner(t *testing.T) {
+	handler, token, fake := csvFakeHandler(t, "user_clerk_a", "owner-a", nil)
+	const opID = "00000000-0000-0000-0000-000000000001"
+	acks := []applications.CSVImportDecision{{RowNumber: 2, Decision: applications.CSVDecisionKeep, MatchKey: "match-key"}}
+	body := confirmBody(t, opID, "company,role,status\nAcme,Engineer,applied\nGlobex,Designer,saved", ",", []int{2}, acks, nil)
+	res := requireAuth(t, handler, http.MethodPost, confirmPath, token, body)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", res.Code, res.Body.String())
+	}
+	var parsed csvConfirmResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.OperationID != opID || parsed.CreatedRows != 2 || parsed.SkippedRows != 0 || parsed.Replayed {
+		t.Fatalf("confirm response = %+v", parsed)
+	}
+	if parsed.RetryWindowSeconds != int(applications.CSVImportRetentionWindow/time.Second) {
+		t.Fatalf("retry window = %d", parsed.RetryWindowSeconds)
+	}
+	if fake.confirmCalls != 1 || fake.confirmOwner != "owner-a" || fake.operationID != opID {
+		t.Fatalf("store call = %d, owner = %q, op = %q", fake.confirmCalls, fake.confirmOwner, fake.operationID)
+	}
+	if len(fake.review.Rows) != 2 || len(fake.review.Selected) != 1 || fake.review.Selected[0] != 2 || len(fake.review.Decisions) != 1 {
+		t.Fatalf("review forwarded = %+v", fake.review)
+	}
+	if fake.review.Decisions[0].MatchKey != "match-key" {
+		t.Fatalf("decision forwarded = %+v", fake.review.Decisions[0])
+	}
+}
+
+func TestCSVConfirmAcceptsNULJoinedMatchKey(t *testing.T) {
+	handler, token, fake := csvFakeHandler(t, "user_clerk_a", "owner-a", nil)
+	const key = "first\u0000second"
+	res := requireAuth(t, handler, http.MethodPost, confirmPath, token, confirmBody(
+		t, "00000000-0000-0000-0000-000000000007", "company,role,status\nAcme,Engineer,applied", ",", []int{2},
+		[]applications.CSVImportDecision{{RowNumber: 2, Decision: applications.CSVDecisionKeep, MatchKey: key}}, nil,
+	))
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", res.Code, res.Body.String())
+	}
+	if fake.review.Decisions[0].MatchKey != key {
+		t.Fatalf("NUL-joined key was altered: %q", fake.review.Decisions[0].MatchKey)
+	}
+}
+
+func TestCSVConfirmLostResponseReplays(t *testing.T) {
+	handler, token, _ := csvFakeHandler(t, "user_clerk_a", "owner-a", &fakeCSVStore{
+		isolationStore: &isolationStore{owner: "owner-a"},
+		outcome: applications.CSVImportOutcome{
+			OperationID: "00000000-0000-0000-0000-000000000002",
+			IDs:         []string{"00000000-0000-0000-0000-000000000003"},
+			Replayed:    true,
+		},
+	})
+	res := requireAuth(t, handler, http.MethodPost, confirmPath, token, confirmBody(
+		t, "00000000-0000-0000-0000-000000000002", "company,role,status\nAcme,Engineer,applied", ",", []int{2}, nil, nil,
+	))
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", res.Code, res.Body.String())
+	}
+	var parsed csvConfirmResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if !parsed.Replayed || parsed.CreatedRows != 1 || parsed.IDs[0] != "00000000-0000-0000-0000-000000000003" {
+		t.Fatalf("replay response = %+v", parsed)
+	}
+}
+
+func TestCSVConfirmMapsStoreErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"stale review", applications.ErrCSVImportStaleReview, http.StatusConflict},
+		{"conflicting operation", applications.ErrCSVImportConflict, http.StatusConflict},
+		{"missing decision", applications.ErrCSVImportInvalid, http.StatusBadRequest},
+		{"invalid operation id", applications.ErrCSVImportInvalidOperation, http.StatusBadRequest},
+		{"store failure", errors.New("database down"), http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, token, _ := csvFakeHandler(t, "user_clerk_a", "owner-a", &fakeCSVStore{
+				isolationStore: &isolationStore{owner: "owner-a"},
+				confirmErr:     tc.err,
+			})
+			res := requireAuth(t, handler, http.MethodPost, confirmPath, token, confirmBody(
+				t, "00000000-0000-0000-0000-000000000004", "company,role,status\nAcme,Engineer,applied", ",", []int{2}, nil, nil,
+			))
+			if res.Code != tc.want {
+				t.Fatalf("status = %d, want %d: %s", res.Code, tc.want, res.Body.String())
+			}
+		})
+	}
+}
+
+func TestCSVConfirmRejectsBadRequests(t *testing.T) {
+	content := "company,role,status\nAcme,Engineer,applied"
+	for _, tc := range []struct {
+		name string
+		body string
+		want int
+	}{
+		{"invalid operation id", confirmBody(t, "not-a-uuid", content, ",", []int{2}, nil, nil), http.StatusBadRequest},
+		{"empty selection", confirmBody(t, "00000000-0000-0000-0000-000000000001", content, ",", nil, nil, nil), http.StatusBadRequest},
+		{"unknown selected row", confirmBody(t, "00000000-0000-0000-0000-000000000001", content, ",", []int{9}, nil, nil), http.StatusBadRequest},
+		{"invalid selected row", confirmBody(t, "00000000-0000-0000-0000-000000000001", "company,role,status\n,Engineer,applied", ",", []int{2}, nil, nil), http.StatusBadRequest},
+		{"duplicate selection", confirmBody(t, "00000000-0000-0000-0000-000000000001", content, ",", []int{2, 2}, nil, nil), http.StatusBadRequest},
+		{"bad decision", confirmBody(t, "00000000-0000-0000-0000-000000000001", content, ",", []int{2}, []applications.CSVImportDecision{{RowNumber: 2, Decision: "merge", MatchKey: ""}}, nil), http.StatusBadRequest},
+		{"decision for unknown row", confirmBody(t, "00000000-0000-0000-0000-000000000001", content, ",", []int{2}, []applications.CSVImportDecision{{RowNumber: 9, Decision: "keep", MatchKey: ""}}, nil), http.StatusBadRequest},
+		{"unknown owner field", confirmBody(t, "00000000-0000-0000-0000-000000000001", content, ",", []int{2}, nil, map[string]any{"user_id": "other-owner"}), http.StatusBadRequest},
+		{"bad delimiter", confirmBody(t, "00000000-0000-0000-0000-000000000001", content, ":", []int{2}, nil, nil), http.StatusBadRequest},
+		{"bad mapping", csvJSON(t, map[string]any{
+			"operation_id": "00000000-0000-0000-0000-000000000001", "delimiter": ",", "content": content,
+			"field_mapping": map[string]int{"company": 0, "role": 0}, "selected_rows": []int{2},
+		}), http.StatusBadRequest},
+		{"malformed CSV", confirmBody(t, "00000000-0000-0000-0000-000000000001", "company,role\n\"Acme,Engineer", ",", []int{2}, nil, nil), http.StatusBadRequest},
+		{"oversized CSV", confirmBody(t, "00000000-0000-0000-0000-000000000001", "company,role,status\nAcme,Engineer,applied\n"+strings.Repeat("x", 1<<20), ",", []int{2}, nil, nil), http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, token, fake := csvFakeHandler(t, "user_clerk_a", "owner-a", nil)
+			res := requireAuth(t, handler, http.MethodPost, confirmPath, token, tc.body)
+			if res.Code != tc.want {
+				t.Fatalf("status = %d, want %d: %s", res.Code, tc.want, res.Body.String())
+			}
+			if fake.confirmCalls != 0 {
+				t.Fatal("invalid confirmation reached the store")
+			}
+		})
+	}
+}
+
+func TestCSVConfirmUsesVerifiedOwnerNotRequestBody(t *testing.T) {
+	now := time.Now()
+	token, key := signTestRS256(t, now, map[string]any{"sub": "user_clerk_b"}, "kid-1")
+	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid-1": &key.PublicKey})
+	verifier.SetNow(func() time.Time { return now })
+	fake := &fakeCSVStore{isolationStore: &isolationStore{owner: "owner-b"}}
+	mapper := testMapper{bindings: map[string]string{"user_clerk_b": "owner-b"}}
+	handler := NewHandler(verifier, mapper, fake)
+	res := requireAuth(t, handler, http.MethodPost, confirmPath, token, confirmBody(
+		t, "00000000-0000-0000-0000-000000000005", "company,role,status\nAcme,Engineer,applied", ",", []int{2}, nil, nil,
+	))
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", res.Code, res.Body.String())
+	}
+	if fake.confirmOwner != "owner-b" {
+		t.Fatalf("confirm owner = %q, want verified owner owner-b", fake.confirmOwner)
+	}
+}
+
+func TestCSVConfirmRequiresCSVStore(t *testing.T) {
+	handler, _, token := clerkHandler(t, "user_clerk_a", "owner-a")
+	res := requireAuth(t, handler, http.MethodPost, confirmPath, token, confirmBody(
+		t, "00000000-0000-0000-0000-000000000006", "company,role,status\nAcme,Engineer,applied", ",", []int{2}, nil, nil,
+	))
+	if res.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503: %s", res.Code, res.Body.String())
 	}
 }
