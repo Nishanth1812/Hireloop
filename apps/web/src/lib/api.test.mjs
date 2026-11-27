@@ -542,3 +542,140 @@ test("patchApplication accepts an optional stage note on a stage change", async 
     globalThis.fetch = originalFetch;
   }
 });
+
+test("CSV client exposes the bounded preview and confirm operations", () => {
+  assert.ok(api, "application API client is missing");
+  for (const name of ["csvHeaders", "csvPreview", "csvConfirm", "isCSVImportStaleError"]) {
+    assert.equal(typeof api[name], "function");
+  }
+});
+
+test("CSV headers and preview send the same authenticated file content and exact column indexes", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  const content = "Company;Role\nAcme;Engineer\n";
+  const file = new File([content], "applications.csv", { type: "text/csv" });
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options });
+    if (url.endsWith("/headers")) return Response.json({ headers: ["Company", "Role"] });
+    return Response.json({
+      rows: [{
+        raw_row_number: 2,
+        application: { company: "Acme", role: "Engineer", status: "" },
+        valid: false,
+        possible_matches: [{ id: "row:3", label: "Row 3 in this file: Acme — Engineer" }],
+        match_key: "row:3",
+      }],
+      valid_count: 0,
+      invalid_count: 1,
+    });
+  };
+  try {
+    const headers = await api.csvHeaders("access-token", file, ";");
+    assert.deepEqual(headers.headers, ["Company", "Role"]);
+    const preview = await api.csvPreview("access-token", file, ";", { company: 0, role: 1 });
+    assert.equal(preview.rows[0].raw_row_number, 2);
+    assert.equal(preview.rows[0].possible_matches[0].id, "row:3");
+
+    assert.equal(requests.length, 2);
+    for (const request of requests) {
+      assert.equal(request.options.method, "POST");
+      assert.equal(request.options.headers.Authorization, "Bearer access-token");
+      assert.equal(request.options.headers["Content-Type"], "application/json");
+      assert.equal(JSON.parse(request.options.body).content, content);
+      assert.equal(JSON.parse(request.options.body).delimiter, ";");
+    }
+    assert.equal(requests[0].url, "/api/applications/csv/headers");
+    assert.deepEqual(JSON.parse(requests[0].options.body), { delimiter: ";", content });
+    assert.equal(requests[1].url, "/api/applications/csv/preview");
+    assert.deepEqual(JSON.parse(requests[1].options.body), {
+      delimiter: ";", content, field_mapping: { company: 0, role: 1 },
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("confirm sends the operation id, selected rows and reviewer decisions as wire fields", async () => {
+  const originalFetch = globalThis.fetch;
+  let request;
+  globalThis.fetch = async (url, options) => {
+    request = { url, options };
+    return Response.json({
+      operation_id: "op-1", created_rows: 1, skipped_rows: 0, replayed: false, ids: ["app-1"], retry_window_seconds: 604800,
+    });
+  };
+  const file = new File(["company,role\nAcme,Engineer\n"], "applications.csv", { type: "text/csv" });
+  try {
+    const outcome = await api.csvConfirm("access-token", {
+      operationId: "op-1",
+      file,
+      delimiter: ",",
+      mapping: { company: 0, role: 1 },
+      selectedRows: [2, 3],
+      duplicateAcknowledgements: { 3: { decision: "keep", matchKey: "existing-1\u0000row:4" } },
+    });
+    assert.equal(outcome.created_rows, 1);
+    assert.equal(request.url, "/api/applications/csv/confirm");
+    assert.equal(request.options.headers.Authorization, "Bearer access-token");
+    assert.deepEqual(JSON.parse(request.options.body), {
+      operation_id: "op-1",
+      delimiter: ",",
+      content: "company,role\nAcme,Engineer\n",
+      field_mapping: { company: 0, role: 1 },
+      selected_rows: [2, 3],
+      acknowledgements: [{ row_number: 3, decision: "keep", match_key: "existing-1\u0000row:4" }],
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("CSV files are rejected for invalid UTF-8 or more than 1 MiB before any request", async () => {
+  const originalFetch = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = async () => { requests++; return Response.json({ headers: [] }); };
+  try {
+    const malformed = new File([new Uint8Array([0x61, 0xff, 0x62])], "bad.csv", { type: "text/csv" });
+    await assert.rejects(api.csvHeaders("access-token", malformed, ","), /not valid UTF-8/);
+    const oversized = new File([new Uint8Array((1 << 20) + 1)], "big.csv", { type: "text/csv" });
+    await assert.rejects(api.csvHeaders("access-token", oversized, ","), /too large/);
+    assert.equal(requests, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("no CSV request is sent without a session token", async () => {
+  const originalFetch = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = async () => { requests++; return Response.json({ headers: [] }); };
+  const file = new File(["company,role\nAcme,Engineer\n"], "applications.csv", { type: "text/csv" });
+  try {
+    await assert.rejects(api.csvHeaders("", file, ","), /sign in again/);
+    assert.equal(requests, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a 409 confirmation raises a stale review error the UI can detect", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("possible matches changed; review the file again", { status: 409 });
+  const file = new File(["company,role\nAcme,Engineer\n"], "applications.csv", { type: "text/csv" });
+  try {
+    let caught;
+    try {
+      await api.csvConfirm("access-token", {
+        operationId: "op-1", file, delimiter: ",", mapping: { company: 0, role: 1 }, selectedRows: [2], duplicateAcknowledgements: {},
+      });
+    } catch (error) {
+      caught = error;
+    }
+    assert.ok(caught);
+    assert.equal(api.isCSVImportStaleError(caught), true);
+    assert.match(caught.message, /Preview this file again/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

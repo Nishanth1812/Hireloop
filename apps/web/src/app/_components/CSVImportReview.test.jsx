@@ -13,6 +13,7 @@ globalThis.Event = browser.Event;
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { createRoot } = await import("react-dom/client");
+const { CSVImportStaleError } = await import("@/lib/api");
 const { CSVImportReview } = await import("./CSVImportReview");
 
 let root;
@@ -447,6 +448,42 @@ test("file and delimiter changes notify the caller and reset stale review state"
   expect(changes.at(-1)).toEqual(["file", replacement]);
   expect(headerRequests.at(-1).file).toBe(replacement);
   expect([...container.querySelector("#csv-delimiter").options].map((option) => option.value)).toContain("|");
+});
+
+test("a stale review is discarded so a fresh preview must be confirmed with a new operation id", async () => {
+  const payloads = [];
+  const previewRequests = [];
+  let attempt = 0;
+  await render({
+    onPreview: async (request) => { previewRequests.push(request); return makePreview(); },
+    onConfirm: async (payload) => {
+      payloads.push(payload);
+      attempt += 1;
+      if (attempt === 1) throw new CSVImportStaleError();
+      return { createdRows: 1, skippedRows: 0 };
+    },
+  });
+  await mapRequiredFields();
+  await previewRows();
+  await act(async () => container.querySelector("#csv-row-1").click());
+  await act(async () => button("Import 1 selected row").click());
+  await flush();
+
+  expect(container.querySelector('[role="alert"]').textContent).toMatch(/Preview this file again/i);
+  expect(container.querySelector(".csv-preview-table")).toBeNull();
+  expect(button("Retry this import")).toBeUndefined();
+  expect(button("Preview every row")).not.toBeUndefined();
+
+  await previewRows();
+  expect(previewRequests.length).toBe(2);
+  await act(async () => container.querySelector("#csv-row-1").click());
+  await act(async () => button("Import 1 selected row").click());
+  await flush();
+
+  expect(payloads.length).toBe(2);
+  expect(payloads[1].operationId).toMatch(uuidPattern);
+  expect(payloads[1].operationId).not.toBe(payloads[0].operationId);
+  expect(container.querySelector(".success-message").textContent).toMatch(/Import complete/);
 });
 
 test("start over clears the preview so the next confirmation gets a fresh operation id", async () => {

@@ -22,6 +22,7 @@ mock.module("./_components/ApplicationDashboard", () => ({
     const {
       email, result, filters, page, error, loading, loadError, taskPage,
       notificationEnabled, notificationLoading, notificationSaving, notificationError, notificationNotice, onNotificationChange,
+      csvImportOpen, csvImportPanel, onOpenCsvImport,
     } = props;
     return <div>
       <span>{email}</span>
@@ -38,6 +39,8 @@ mock.module("./_components/ApplicationDashboard", () => ({
       {notificationError && <p data-testid="notifications-error">{notificationError}</p>}
       {notificationNotice && <p data-testid="notifications-notice">{notificationNotice}</p>}
       <input type="checkbox" data-testid="notifications-toggle" checked={notificationEnabled ?? false} onChange={(event) => onNotificationChange(event.target.checked)} />
+      <button type="button" data-testid="open-csv-import" onClick={onOpenCsvImport}>Import CSV</button>
+      {csvImportOpen && csvImportPanel}
     </div>;
   },
 }));
@@ -912,4 +915,258 @@ test("a delayed preference write from a previous account cannot overwrite the ne
   await render();
   await act(async () => { completeA(Response.json({ reminders_enabled: false })); });
   expect(container.querySelector('[data-testid="notifications"]').textContent).toBe("true");
+});
+
+// End-to-end CSV flow: the real review component, the real API client and a
+// stubbed fetch stand in for the running API. No database or network is used.
+
+const csvContent = "Company,Role,Stage\nAcme,Engineer,saved\nGlobex,Designer,saved\n";
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function wirePreview(overrides = {}) {
+  return {
+    rows: [
+      {
+        raw_row_number: 2,
+        application: { company: "Acme", role: "Engineer", status: "saved", job_id: "", applied_on: "" },
+        valid: true, possible_matches: [], match_key: "",
+      },
+      {
+        raw_row_number: 3,
+        application: { company: "Globex", role: "Designer", status: "saved", job_id: "", applied_on: "" },
+        valid: true, possible_matches: [{ id: "existing-1", label: "Globex — Designer" }], match_key: "existing-1",
+      },
+    ],
+    valid_count: 2,
+    invalid_count: 0,
+    ...overrides,
+  };
+}
+
+function confirmOutcome(overrides = {}) {
+  return {
+    operation_id: "op-1", created_rows: 1, skipped_rows: 0, replayed: false,
+    ids: ["app-1"], retry_window_seconds: 604800, ...overrides,
+  };
+}
+
+function csvFetch({ applications, preview, confirm, headers, onRequest } = {}) {
+  return async (url, options = {}) => {
+    onRequest?.(url, options);
+    if (url === "/api/applications/csv/headers") {
+      if (typeof headers === "function") return headers();
+      return Response.json({ headers: headers ?? ["Company", "Role", "Stage"] });
+    }
+    if (url === "/api/applications/csv/preview") {
+      return Response.json(typeof preview === "function" ? preview() : (preview ?? wirePreview()));
+    }
+    if (url === "/api/applications/csv/confirm") {
+      return typeof confirm === "function" ? confirm() : (confirm ?? Response.json(confirmOutcome()));
+    }
+    if (url === "/api/tasks") return taskResponse();
+    if (url === "/api/notification-settings") return Response.json({ reminders_enabled: true });
+    if (url === "/api/applications") {
+      return Response.json(typeof applications === "function" ? applications() : (applications ?? page()));
+    }
+    return Response.json(page());
+  };
+}
+
+function csvButton(label) {
+  return [...container.querySelectorAll("button")].find((button) => (
+    label instanceof RegExp ? label.test(button.textContent.trim()) : button.textContent.trim() === label
+  ));
+}
+
+async function openCsvImport() {
+  await act(async () => { container.querySelector('[data-testid="open-csv-import"]').click(); });
+}
+
+async function selectCsvFile() {
+  const file = new browser.File([csvContent], "applications.csv", { type: "text/csv" });
+  const input = container.querySelector("#csv-file");
+  await act(async () => {
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    input.dispatchEvent(new browser.Event("change", { bubbles: true }));
+  });
+  await act(async () => {});
+  return file;
+}
+
+async function setCsvSelect(selector, value) {
+  const element = container.querySelector(selector);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(browser.HTMLSelectElement.prototype, "value").set.call(element, value);
+    element.dispatchEvent(new browser.Event("change", { bubbles: true }));
+  });
+}
+
+async function mapCsvFields() {
+  await setCsvSelect("#csv-map-company", "0");
+  await setCsvSelect("#csv-map-role", "1");
+  await setCsvSelect("#csv-map-status", "2");
+}
+
+async function previewCsv() {
+  await act(async () => { csvButton("Preview every row").click(); });
+  await act(async () => {});
+}
+
+test("CSV import previews the file through authenticated calls with exact column indexes", async () => {
+  const requests = [];
+  globalThis.fetch = csvFetch({ onRequest: (url, options) => requests.push({ url, options }) });
+  session = account("a");
+  await render();
+  await openCsvImport();
+  await selectCsvFile();
+  await mapCsvFields();
+  await previewCsv();
+
+  const header = requests.find((request) => request.url === "/api/applications/csv/headers");
+  expect(header.options.method).toBe("POST");
+  expect(header.options.headers.Authorization).toBe("Bearer a");
+  expect(JSON.parse(header.options.body)).toEqual({ delimiter: ",", content: csvContent });
+
+  const preview = requests.find((request) => request.url === "/api/applications/csv/preview");
+  expect(preview.options.method).toBe("POST");
+  expect(preview.options.headers.Authorization).toBe("Bearer a");
+  expect(JSON.parse(preview.options.body)).toEqual({
+    delimiter: ",", content: csvContent, field_mapping: { company: 0, role: 1, status: 2 },
+  });
+
+  expect(container.querySelectorAll(".csv-preview-table tbody tr").length).toBe(2);
+  await act(async () => { csvButton(/Review 1 possible match for row 3/).click(); });
+  expect(container.textContent).toContain("Globex — Designer");
+});
+
+test("a decision is sent with the operation and a successful import refreshes applications", async () => {
+  const requests = [];
+  let listReads = 0;
+  globalThis.fetch = csvFetch({
+    onRequest: (url, options) => requests.push({ url, options }),
+    applications: () => { listReads += 1; return listReads > 1 ? response("Acme") : page(); },
+    confirm: () => Response.json(confirmOutcome()),
+  });
+  session = account("a");
+  await render();
+  await openCsvImport();
+  await selectCsvFile();
+  await mapCsvFields();
+  await previewCsv();
+
+  await act(async () => { csvButton("Select all valid rows").click(); });
+  expect(csvButton("Import 2 selected rows").disabled).toBe(true);
+  await act(async () => { csvButton(/Review 1 possible match for row 3/).click(); });
+  await act(async () => { container.querySelector("#csv-keep-3").click(); });
+  await act(async () => { csvButton("Import 2 selected rows").click(); });
+  await act(async () => {});
+
+  const confirmation = requests.find((request) => request.url === "/api/applications/csv/confirm");
+  expect(confirmation.options.headers.Authorization).toBe("Bearer a");
+  const body = JSON.parse(confirmation.options.body);
+  expect(body.operation_id).toMatch(uuidPattern);
+  expect(body.field_mapping).toEqual({ company: 0, role: 1, status: 2 });
+  expect(body.selected_rows).toEqual([2, 3]);
+  expect(body.acknowledgements).toEqual([{ row_number: 3, decision: "keep", match_key: "existing-1" }]);
+  expect(requests.filter((request) => request.url === "/api/applications" && !request.options.method).length).toBeGreaterThan(1);
+  expect(container.querySelector(".success-message").textContent).toMatch(/Import complete/);
+  expect(container.textContent).toContain("Acme");
+});
+
+test("a failed confirmation retries the identical operation and payload", async () => {
+  const bodies = [];
+  let attempt = 0;
+  globalThis.fetch = csvFetch({
+    onRequest: (url, options) => { if (url === "/api/applications/csv/confirm") bodies.push(options.body); },
+    confirm: () => {
+      attempt += 1;
+      return attempt === 1
+        ? new Response("unavailable", { status: 503 })
+        : Response.json(confirmOutcome());
+    },
+  });
+  session = account("a");
+  await render();
+  await openCsvImport();
+  await selectCsvFile();
+  await mapCsvFields();
+  await previewCsv();
+  await act(async () => { container.querySelector("#csv-row-2").click(); });
+  await act(async () => { csvButton("Import 1 selected row").click(); });
+  await act(async () => {});
+
+  expect(container.querySelector('[role="alert"]').textContent).toMatch(/API or database is unavailable/);
+  const retry = csvButton("Retry this import");
+  expect(retry).not.toBeUndefined();
+  await act(async () => { retry.click(); });
+  await act(async () => {});
+
+  expect(bodies.length).toBe(2);
+  expect(JSON.parse(bodies[0]).operation_id).toMatch(uuidPattern);
+  expect(bodies[1]).toBe(bodies[0]);
+  expect(container.querySelector(".success-message").textContent).toMatch(/Import complete/);
+});
+
+test("a stale 409 confirmation discards the review and requires a fresh preview and operation id", async () => {
+  const bodies = [];
+  const previews = [];
+  let attempt = 0;
+  globalThis.fetch = csvFetch({
+    onRequest: (url, options) => {
+      if (url === "/api/applications/csv/confirm") bodies.push(options.body);
+      if (url === "/api/applications/csv/preview") previews.push(options.body);
+    },
+    confirm: () => {
+      attempt += 1;
+      return attempt === 1
+        ? new Response("possible matches changed; review the file again", { status: 409 })
+        : Response.json(confirmOutcome());
+    },
+  });
+  session = account("a");
+  await render();
+  await openCsvImport();
+  await selectCsvFile();
+  await mapCsvFields();
+  await previewCsv();
+  await act(async () => { container.querySelector("#csv-row-2").click(); });
+  await act(async () => { csvButton("Import 1 selected row").click(); });
+  await act(async () => {});
+
+  expect(container.querySelector('[role="alert"]').textContent).toMatch(/Preview this file again/i);
+  expect(container.querySelector(".csv-preview-table")).toBeNull();
+  expect(csvButton("Retry this import")).toBeUndefined();
+
+  await previewCsv();
+  expect(previews.length).toBe(2);
+  await act(async () => { container.querySelector("#csv-row-2").click(); });
+  await act(async () => { csvButton("Import 1 selected row").click(); });
+  await act(async () => {});
+
+  expect(bodies.length).toBe(2);
+  expect(JSON.parse(bodies[1]).operation_id).not.toBe(JSON.parse(bodies[0]).operation_id);
+  expect(container.querySelector(".success-message").textContent).toMatch(/Import complete/);
+});
+
+test("switching accounts closes the CSV review and cannot show the previous account's file", async () => {
+  const requests = [];
+  let completeHeaders;
+  globalThis.fetch = csvFetch({
+    onRequest: (url, options) => requests.push({ url, options }),
+    headers: () => new Promise((resolve) => { completeHeaders = resolve; }),
+  });
+  session = account("a");
+  await render();
+  await openCsvImport();
+  await selectCsvFile();
+  expect(container.querySelector("#csv-file")).not.toBeNull();
+
+  session = account("b");
+  await render();
+  expect(container.querySelector("#csv-file")).toBeNull();
+  expect(container.textContent).not.toContain("Acme");
+  await act(async () => { completeHeaders(Response.json({ headers: ["Company", "Role"] })); });
+  expect(container.querySelector("#csv-file")).toBeNull();
+  const reads = requests.filter((request) => request.url === "/api/applications" && !request.options.method);
+  expect(reads.at(-1).options.headers.Authorization).toBe("Bearer b");
 });

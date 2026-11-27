@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
+import { isCSVImportStaleError } from "@/lib/api";
 
 export type CSVDelimiter = "," | ";" | "\t" | "|";
 
@@ -156,25 +157,27 @@ export function CSVImportReview({
   const [acknowledgements, setAcknowledgements] = useState<Record<number, CSVImportAcknowledgement>>({});
   const [openReview, setOpenReview] = useState<number | null>(null);
   const [result, setResult] = useState<CSVImportResult | null>(null);
+  // Mirrors the saved confirm payload for rendering; the ref itself is only
+  // read from handlers, while this flag tells the UI whether a retry exists.
+  const [canRetryConfirm, setCanRetryConfirm] = useState(false);
   const operationId = useRef<string | null>(null);
   const lastHeadersRequest = useRef<CSVImportHeadersRequest | null>(null);
   const lastPreviewRequest = useRef<CSVImportPreviewRequest | null>(null);
   const lastConfirmPayload = useRef<CSVImportConfirmPayload | null>(null);
   const headersCallback = useRef(onHeaders);
-  headersCallback.current = onHeaders;
+  useEffect(() => { headersCallback.current = onHeaders; }, [onHeaders]);
 
   const busy = phase === "headers" || phase === "previewing" || phase === "confirming";
   const missingRequired = fields.filter((field) => field.required && mapping[field.key] === undefined);
 
   // Header discovery is the only asynchronous effect; all synchronous resets
-  // happen in the event handlers that change the file or delimiter.
+  // happen in the event handlers that change the file or delimiter. The initial
+  // phase already starts at "headers" when a file is supplied.
   useEffect(() => {
     if (!file) return;
     let cancelled = false;
     const request: CSVImportHeadersRequest = { file, delimiter };
     lastHeadersRequest.current = request;
-    setPhase("headers");
-    setError(null);
     Promise.resolve()
       .then(() => headersCallback.current(request))
       .then((nextHeaders) => {
@@ -216,6 +219,7 @@ export function CSVImportReview({
   function invalidateConfirm() {
     operationId.current = null;
     lastConfirmPayload.current = null;
+    setCanRetryConfirm(false);
     setError((current) => (current?.scope === "confirm" ? null : current));
   }
 
@@ -250,6 +254,7 @@ export function CSVImportReview({
     setOpenReview(null);
     setResult(null);
     setError(null);
+    setCanRetryConfirm(false);
     operationId.current = null;
     lastPreviewRequest.current = null;
     lastConfirmPayload.current = null;
@@ -330,6 +335,7 @@ export function CSVImportReview({
 
   async function runConfirm(payload: CSVImportConfirmPayload) {
     lastConfirmPayload.current = payload;
+    setCanRetryConfirm(true);
     setError(null);
     setPhase("confirming");
     try {
@@ -337,6 +343,26 @@ export function CSVImportReview({
       setResult(nextResult);
       setPhase("confirmed");
     } catch (caught) {
+      if (isCSVImportStaleError(caught)) {
+        // The saved decisions describe matches that no longer exist. Dropping
+        // the whole review prevents a retry from reusing the operation id; the
+        // reviewer must preview the file again and confirm with a fresh id.
+        setPreview(null);
+        setSelected(new Set());
+        setAcknowledgements({});
+        setOpenReview(null);
+        setResult(null);
+        setCanRetryConfirm(false);
+        operationId.current = null;
+        lastConfirmPayload.current = null;
+        lastPreviewRequest.current = null;
+        setError({
+          scope: "confirm",
+          message: "Possible matches changed since this review. Preview this file again before importing.",
+        });
+        setPhase("mapping");
+        return;
+      }
       setError({ scope: "confirm", message: messageOf(caught, "The import could not be completed. Your selections were kept; try again.") });
       setPhase("review");
     }
@@ -610,7 +636,7 @@ export function CSVImportReview({
           >
             Import {selected.size} selected {selected.size === 1 ? "row" : "rows"}
           </button>
-          {error?.scope === "confirm" && lastConfirmPayload.current && (
+          {error?.scope === "confirm" && canRetryConfirm && (
             <button className="button quiet" type="button" onClick={retryConfirm}>Retry this import</button>
           )}
           <button className="button quiet" type="button" onClick={startOver}>Start over</button>

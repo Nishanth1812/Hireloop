@@ -72,6 +72,10 @@ export type ApplicationPage = {
 };
 
 async function authenticatedResponse(path: string, token: string, init: RequestInit = {}): Promise<Response> {
+  // No request may be sent without a verified session token. Callers resolve
+  // the token before reading a file, so an expired session cannot upload CSV
+  // bytes or read another owner's data.
+  if (!token) throw new Error("Your session is unavailable. Please sign in again.");
   try {
     return await fetch(path, {
       ...init,
@@ -157,6 +161,125 @@ export function patchApplication(token: string, id: string, input: ApplicationPa
 
 export function deleteApplication(token: string, id: string): Promise<void> {
   return request(`/api/applications/${encodeURIComponent(id)}`, token, { method: "DELETE" });
+}
+
+// CSV import uses the bounded preview/confirm contract in
+// docs/csv-review-confirm-api.md. Column indexes come straight from the review
+// component's mapping step; the client never guesses a header alias.
+
+export type CSVHeadersResponse = { headers: string[] };
+export type CSVPossibleMatch = { id: string; label: string };
+export type CSVPreviewRow = {
+  raw_row_number: number;
+  application: Record<string, string>;
+  valid: boolean;
+  possible_matches: CSVPossibleMatch[];
+  match_key: string;
+};
+export type CSVPreviewResponse = {
+  rows: CSVPreviewRow[];
+  valid_count: number;
+  invalid_count: number;
+};
+export type CSVConfirmResponse = {
+  operation_id: string;
+  created_rows: number;
+  skipped_rows: number;
+  replayed: boolean;
+  ids: string[];
+  retry_window_seconds: number;
+};
+export type CSVImportConfirmClientPayload = {
+  operationId: string;
+  file: File;
+  delimiter: string;
+  mapping: Record<string, number>;
+  selectedRows: number[];
+  duplicateAcknowledgements: Record<number, { decision: "keep" | "skip"; matchKey: string }>;
+};
+
+// The parser's authoritative limit is 1 MiB of UTF-8. The browser's File.text()
+// replaces malformed bytes instead of failing, so read the bytes and decode
+// strictly: invalid UTF-8 is rejected before any network request.
+export const CSV_IMPORT_MAX_BYTES = 1 << 20;
+
+export class CSVImportStaleError extends Error {
+  csvStaleReview: boolean;
+
+  constructor(message = "Possible matches changed since this review. Preview this file again before importing.") {
+    super(message);
+    this.name = "CSVImportStaleError";
+    this.csvStaleReview = true;
+  }
+}
+
+export function isCSVImportStaleError(error: unknown): boolean {
+  return error instanceof Error && (error as Error & { csvStaleReview?: boolean }).csvStaleReview === true;
+}
+
+async function csvFileContent(file: File): Promise<string> {
+  const bytes = await file.arrayBuffer();
+  if (bytes.byteLength > CSV_IMPORT_MAX_BYTES) {
+    throw new Error("This CSV file is too large. The limit is 1 MiB.");
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error("This CSV file is not valid UTF-8. Save it as UTF-8 and try again.");
+  }
+}
+
+export async function csvHeaders(token: string, file: File, delimiter: string): Promise<CSVHeadersResponse> {
+  const content = await csvFileContent(file);
+  return request("/api/applications/csv/headers", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ delimiter, content }),
+  });
+}
+
+export async function csvPreview(
+  token: string,
+  file: File,
+  delimiter: string,
+  mapping: Record<string, number>,
+): Promise<CSVPreviewResponse> {
+  const content = await csvFileContent(file);
+  return request("/api/applications/csv/preview", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ delimiter, content, field_mapping: mapping }),
+  });
+}
+
+export async function csvConfirm(token: string, payload: CSVImportConfirmClientPayload): Promise<CSVConfirmResponse> {
+  const content = await csvFileContent(payload.file);
+  const acknowledgements = Object.entries(payload.duplicateAcknowledgements)
+    .map(([row, acknowledgement]) => ({
+      row_number: Number(row),
+      decision: acknowledgement.decision,
+      match_key: acknowledgement.matchKey,
+    }))
+    .sort((left, right) => left.row_number - right.row_number);
+  const body = {
+    operation_id: payload.operationId,
+    delimiter: payload.delimiter,
+    content,
+    field_mapping: { ...payload.mapping },
+    selected_rows: [...payload.selectedRows],
+    acknowledgements,
+  };
+  const response = await authenticatedResponse("/api/applications/csv/confirm", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  // A 409 means the review is no longer valid (matches changed, or the
+  // operation id was reused with different data). Replaying the same payload
+  // cannot succeed: the caller must preview again and mint a new operation id.
+  if (response.status === 409) throw new CSVImportStaleError();
+  throwRequestError(response);
+  return response.json();
 }
 
 // getApplication fetches one owner-scoped application by id for its detail

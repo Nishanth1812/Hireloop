@@ -77,6 +77,9 @@ function props(overrides = {}) {
     onCompleteTask: noop,
     onCancelTask: noop,
     onExport: noop,
+    csvImportOpen: false,
+    onOpenCsvImport: noop,
+    csvImportPanel: null,
     ...overrides,
   };
 }
@@ -135,4 +138,21 @@ test("account export and deletion controls appear in the dashboard settings", as
   expect(container.textContent).toContain("Your data");
   expect([...container.querySelectorAll("button")].some((button) => button.textContent.trim() === "Download your data")).toBe(true);
   expect([...container.querySelectorAll("button")].some((button) => button.textContent.trim() === "Delete account")).toBe(true);
+});
+
+test("the CSV import button is a named control that opens the supplied review panel", async () => {
+  let opens = 0;
+  await render({ onOpenCsvImport: () => { opens++; }, csvImportPanel: <p data-testid="csv-panel">Review panel</p> });
+  const button = [...container.querySelectorAll("button")].find((item) => item.textContent.trim() === "Import CSV");
+  expect(button).not.toBeNull();
+  expect(button.disabled).toBe(false);
+  expect(button.getAttribute("aria-pressed")).toBe("false");
+  expect(container.querySelector('[data-testid="csv-panel"]')).toBeNull();
+  await act(async () => button.click());
+  expect(opens).toBe(1);
+
+  await render({ csvImportOpen: true, csvImportPanel: <p data-testid="csv-panel">Review panel</p> });
+  expect(container.querySelector('[data-testid="csv-panel"]')).not.toBeNull();
+  const open = [...container.querySelectorAll("button")].find((item) => item.textContent.trim() === "Import CSV");
+  expect(open.getAttribute("aria-pressed")).toBe("true");
 });

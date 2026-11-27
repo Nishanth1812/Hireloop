@@ -123,6 +123,20 @@ h3 { margin-bottom: 8px; font-size: 1rem; }
 .notification-detail { margin: 12px 0 0; font-size: 0.78rem; }
 .account-data-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
 .account-delete-confirmation .button { margin-top: 0; }
+.csv-import-cta { margin-left: 4px; }
+.csv-import-review { margin-top: 22px; }
+.csv-mapping { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-top: 18px; }
+.csv-preview { margin-top: 20px; overflow-x: auto; }
+.csv-preview-table { width: 100%; min-width: 620px; border-collapse: collapse; font-size: 0.84rem; }
+.csv-preview-table th, .csv-preview-table td { padding: 9px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.csv-preview-table th { color: var(--muted); font-size: 0.73rem; letter-spacing: 0.04em; text-transform: uppercase; }
+.csv-preview-table .row-invalid { color: var(--error-ink); }
+.csv-preview-table .row-flagged { background: color-mix(in srgb, var(--accent-dark) 5%, var(--surface)); }
+.csv-errors { margin: 0; padding-left: 16px; color: var(--error-ink); }
+.csv-match-review { margin-top: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; }
+.csv-match-review ul { margin: 6px 0; padding-left: 18px; }
+.csv-match-review fieldset { display: grid; gap: 6px; margin-top: 8px; }
+.csv-ack { margin-left: 8px; font-size: 0.78rem; font-weight: 700; }
 .summary { display: flex; align-items: center; gap: 26px; padding: 0 4px 3px; }
 .summary div { display: grid; gap: 1px; }
 .summary strong { font-size: 1.16rem; line-height: 1.2; }

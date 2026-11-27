@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import Link from "next/link";
 import { SignOutButton } from "@clerk/nextjs";
 import type { Application, ApplicationFilters, ApplicationPage, Task, TaskPage } from "@/lib/api";
@@ -70,6 +70,9 @@ type Props = {
   onCompleteTask: (task: Task) => void;
   onCancelTask: (task: Task) => void;
   onExport: (task: Task) => void;
+  csvImportOpen: boolean;
+  onOpenCsvImport: () => void;
+  csvImportPanel: ReactNode;
 };
 
 export function ApplicationDashboard({
@@ -79,6 +82,7 @@ export function ApplicationDashboard({
   accountGetToken, onAccountDeletionAccepted,
   onCreate, onStatusChange, onEdit, onCancelEdit, onSaveEdit, onRemove, onAddTask, onApplyFilters, onClearFilters,
   onPrevious, onNext, onToggleFinished, onTaskPrevious, onTaskNext, onRetryApplications, onRetryTasks, onEditTask, onSaveTask, onCancelTaskEdit, onCompleteTask, onCancelTask, onExport,
+  csvImportOpen, onOpenCsvImport, csvImportPanel,
 }: Props) {
   // The list total respects every active filter; stage counts span all stages.
   const total = result.total;
@@ -130,6 +134,15 @@ export function ApplicationDashboard({
         >
           Add application
         </button>
+        <button
+          className="button quiet csv-import-cta"
+          type="button"
+          disabled={captureUnavailable}
+          aria-pressed={csvImportOpen}
+          onClick={onOpenCsvImport}
+        >
+          Import CSV
+        </button>
         {captureUnavailable && <span id="add-application-disabled" className="visually-hidden">Close the current form before adding an application.</span>}
       </section>
 
@@ -143,6 +156,8 @@ export function ApplicationDashboard({
       />
 
       <AccountDataControls getToken={accountGetToken} onDeletionAccepted={onAccountDeletionAccepted} />
+
+      {csvImportOpen && csvImportPanel}
 
       {error && <p className="message error-message" role="alert">{error}</p>}
       {notice && <p className="message success-message" role="status">{notice}</p>}

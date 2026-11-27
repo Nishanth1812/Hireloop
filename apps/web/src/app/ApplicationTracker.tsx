@@ -6,6 +6,9 @@ import { useClerk, useSession } from "@clerk/nextjs";
 import {
   createApplication,
   createTask,
+  csvConfirm,
+  csvHeaders,
+  csvPreview,
   deleteApplication,
   getNotificationSettings,
   listApplications,
@@ -22,6 +25,10 @@ import type {
 import { browserTimeZone, localDeadlineIssue } from "@/lib/tasks";
 import { ApplicationDashboard } from "./_components/ApplicationDashboard";
 import type { TaskDraft } from "./_components/ApplicationDashboard";
+import { CSVImportReview } from "./_components/CSVImportReview";
+import type {
+  CSVImportConfirmPayload, CSVImportField, CSVImportHeadersRequest, CSVImportPreview, CSVImportPreviewRequest, CSVImportResult,
+} from "./_components/CSVImportReview";
 import { SignInPanel } from "./_components/SignInPanel";
 
 const noFilters: ApplicationFilters = { q: "", status: "", channel: "" };
@@ -35,6 +42,25 @@ const firstPage: ApplicationPage = {
 };
 
 const firstTaskPage: TaskPage = { items: [], page_size: 25, total: 0, next_cursor: null };
+
+// Keys are the CSV API's allowed application targets. The review component
+// maps each key to a column index; that mapping is sent to the API unchanged.
+const csvFields: CSVImportField[] = [
+  { key: "company", label: "Company", required: true },
+  { key: "role", label: "Role", required: true },
+  { key: "status", label: "Stage" },
+  { key: "source", label: "Source" },
+  { key: "address", label: "Address" },
+  { key: "url", label: "Job posting URL" },
+  { key: "channel", label: "Channel" },
+  { key: "job_id", label: "Job ID" },
+  { key: "applied_on", label: "Applied on (YYYY-MM-DD)" },
+  { key: "notes", label: "Notes" },
+];
+
+// The preview envelope reports validity, not per-field reasons. Show the row's
+// raw values alongside an honest statement rather than inventing a reason.
+const invalidCSVRowMessage = "This row has invalid values; check the mapped columns.";
 
 function messageFrom(error: unknown) {
   return error instanceof Error ? error.message : "Something went wrong. Please try again.";
@@ -102,6 +128,9 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
   const [notificationNotice, setNotificationNotice] = useState("");
   const notificationRevision = useRef(0);
   const notificationWrite = useRef(false);
+  // Kept in SessionTracker (which is keyed by session id), so switching
+  // accounts or signing out discards any open review and its file entirely.
+  const [csvImportOpen, setCsvImportOpen] = useState(false);
 
   async function sessionToken(): Promise<string> {
     const token = await session?.getToken();
@@ -248,6 +277,44 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     setHistory([null]);
     setPageIndex(0);
     setFilters(next);
+  }
+
+  // All three CSV steps resolve the token before reading the file, so an
+  // unauthenticated session cannot upload bytes or read another owner's rows.
+  async function csvImportHeaders(request: CSVImportHeadersRequest): Promise<string[]> {
+    const token = await sessionToken();
+    const response = await csvHeaders(token, request.file, request.delimiter);
+    return response.headers;
+  }
+
+  async function csvImportPreview(request: CSVImportPreviewRequest): Promise<CSVImportPreview> {
+    const token = await sessionToken();
+    const response = await csvPreview(token, request.file, request.delimiter, request.mapping);
+    return {
+      // The preview envelope has no header field; the component does not use
+      // it. Column names were already read in the headers step.
+      headers: [],
+      rows: response.rows.map((row) => ({
+        rowIndex: row.raw_row_number,
+        values: { ...row.application },
+        validationErrors: row.valid ? [] : [invalidCSVRowMessage],
+        // Preserve server order: the component derives the decision match key
+        // from this list, and the server returns matches sorted by id.
+        possibleMatches: row.possible_matches.map((match) => ({ id: match.id, label: match.label })),
+      })),
+    };
+  }
+
+  async function csvImportConfirm(payload: CSVImportConfirmPayload): Promise<CSVImportResult> {
+    const token = await sessionToken();
+    const outcome = await csvConfirm(token, payload);
+    // A written batch is confirmed by a fresh list read, not by local state.
+    // Newest-first plus cleared filters puts the imported rows on page one.
+    setLoadError(false);
+    setError("");
+    applyFilters(noFilters);
+    reload();
+    return { createdRows: outcome.created_rows, skippedRows: outcome.skipped_rows };
   }
 
   function goPrevious() {
@@ -593,6 +660,15 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
   }
 
   const editingApplication = editing;
+  const csvImportPanel = csvImportOpen ? (
+    <CSVImportReview
+      fields={csvFields}
+      onHeaders={csvImportHeaders}
+      onPreview={csvImportPreview}
+      onConfirm={csvImportConfirm}
+      onCancel={() => setCsvImportOpen(false)}
+    />
+  ) : null;
 
   return <ApplicationDashboard
     email={session.user.emailAddresses[0]?.emailAddress ?? ""}
@@ -647,5 +723,8 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     onCompleteTask={(task) => void changeTaskStatus(task, "done")}
     onCancelTask={(task) => void changeTaskStatus(task, "cancelled")}
     onExport={(task) => void exportTaskIcs(task)}
+    csvImportOpen={csvImportOpen}
+    onOpenCsvImport={() => setCsvImportOpen(true)}
+    csvImportPanel={csvImportPanel}
   />;
 }
