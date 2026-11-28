@@ -851,3 +851,161 @@ test("400 and 401 confirmations are definite rejections but 503 is retryable", a
   assert.equal(api.isCSVImportRejectedError(unavailable), false);
   assert.match(unavailable.message, /unavailable/i);
 });
+
+test("résumé client exposes the extraction, master and evidence operations", () => {
+  for (const name of [
+    "extractResumeSections", "readResumeFile", "getResumeMaster", "saveResumeMaster", "isResumeStaleError",
+    "listResumeEvidence", "getResumeEvidence", "createResumeEvidence", "updateResumeEvidence", "deleteResumeEvidence",
+    "parseEvidenceSkills", "resumeLinkIssue", "evidenceFieldsIssue", "toEvidenceType", "emptyResumeSections",
+  ]) {
+    assert.equal(typeof api[name], "function", `missing ${name}`);
+  }
+  assert.deepEqual(api.EVIDENCE_TYPES, ["project", "internship", "coursework", "certification", "other"]);
+  assert.equal(api.toEvidenceType("hackathon"), "other");
+  assert.deepEqual(api.parseEvidenceSkills("Go, Rust; Go | Python"), ["Go", "Rust", "Python"]);
+  assert.equal(api.resumeLinkIssue("https://example.test/x"), null);
+  assert.match(api.resumeLinkIssue("javascript:alert(1)"), /http/);
+});
+
+test("extraction sends only text and optional file name with the session token", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options });
+    return Response.json(api.emptyResumeSections());
+  };
+  try {
+    await api.extractResumeSections("access-token", { text: "Summary\nHello" });
+    await api.extractResumeSections("access-token", { text: "Skills\nGo", file_name: "cv.md" });
+    assert.deepEqual(requests.map((item) => item.url), ["/api/resume/extract", "/api/resume/extract"]);
+    assert.deepEqual(JSON.parse(requests[0].options.body), { text: "Summary\nHello" });
+    assert.deepEqual(JSON.parse(requests[1].options.body), { text: "Skills\nGo", file_name: "cv.md" });
+    for (const request of requests) {
+      assert.equal(request.options.method, "POST");
+      assert.equal(request.options.headers.Authorization, "Bearer access-token");
+      assert.ok(!JSON.stringify(request.options.body).includes("owner"));
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("readResumeFile decodes .txt/.md strictly and rejects other types or oversized files", async () => {
+  const text = await api.readResumeFile(new File(["Summary\nHello"], "resume.txt", { type: "text/plain" }));
+  assert.deepEqual(text, { text: "Summary\nHello", file_name: "resume.txt" });
+  await assert.rejects(
+    api.readResumeFile(new File(["binary"], "cv.pdf", { type: "application/pdf" })),
+    /Only \.txt and \.md/,
+  );
+  await assert.rejects(
+    api.readResumeFile(new File([new Uint8Array([0x61, 0xff])], "bad.md", { type: "text/markdown" })),
+    /not valid UTF-8/,
+  );
+  const big = new File([new Uint8Array(api.RESUME_MAX_BYTES + 1)], "big.txt", { type: "text/plain" });
+  await assert.rejects(api.readResumeFile(big), /too large/);
+});
+
+test("master read treats 404 as unset but keeps other failures visible", async () => {
+  const originalFetch = globalThis.fetch;
+  let status = 404;
+  globalThis.fetch = async () => new Response("not found", { status });
+  try {
+    assert.equal(await api.getResumeMaster("access-token"), null);
+    status = 503;
+    await assert.rejects(api.getResumeMaster("access-token"), /unavailable/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("master save sends confirm with the fresh stamp and maps a 409 to stale", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  let status = 200;
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options });
+    if (status === 409) return new Response("stale master", { status: 409 });
+    return Response.json({ sections: api.emptyResumeSections(), updated_at: "stamp-2" });
+  };
+  const sections = { ...api.emptyResumeSections(), summary: "Reviewed summary" };
+  try {
+    const saved = await api.saveResumeMaster("access-token", sections, "stamp-1");
+    assert.equal(saved.updated_at, "stamp-2");
+    assert.equal(requests[0].url, "/api/resume/master");
+    assert.equal(requests[0].options.method, "PUT");
+    assert.deepEqual(JSON.parse(requests[0].options.body), {
+      sections, confirm: true, expected_updated_at: "stamp-1",
+    });
+    assert.equal(requests[0].options.headers.Authorization, "Bearer access-token");
+    assert.ok(!JSON.stringify(requests[0].options.body).includes("owner"));
+
+    status = 409;
+    const caught = await api.saveResumeMaster("access-token", sections, "stamp-1").catch((error) => error);
+    assert.equal(api.isResumeStaleError(caught), true);
+    assert.match(caught.message, /review again/i);
+    assert.equal(requests.length, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("evidence CRUD uses exact paths and bodies without an owner field", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options });
+    if (options?.method === "DELETE") return new Response(null, { status: 204 });
+    if (options?.method === "POST") return Response.json({ id: "ev-1" }, { status: 201 });
+    if (url.includes("?limit=")) return Response.json({ items: [], count: 0 });
+    return Response.json({ id: "ev 1", title: "Updated" });
+  };
+  const input = {
+    type: "project", title: "Atlas", description: "Built a thing", dates: "2025",
+    skills: ["Go", "SQL"], link: "https://example.test/atlas",
+  };
+  try {
+    const list = await api.listResumeEvidence("access-token", 25);
+    assert.deepEqual(list, { items: [], count: 0 });
+    await api.createResumeEvidence("access-token", input);
+    await api.getResumeEvidence("access-token", "ev-1");
+    await api.updateResumeEvidence("access-token", "ev 1", { title: "Updated", attachment: null });
+    await api.deleteResumeEvidence("access-token", "ev 1");
+    assert.deepEqual(requests.map((item) => item.url), [
+      "/api/resume/evidence?limit=25",
+      "/api/resume/evidence",
+      "/api/resume/evidence/ev-1",
+      "/api/resume/evidence/ev%201",
+      "/api/resume/evidence/ev%201",
+    ]);
+    assert.deepEqual(JSON.parse(requests[1].options.body), input);
+    assert.deepEqual(JSON.parse(requests[3].options.body), { title: "Updated", attachment: null });
+    assert.equal(requests[4].options.method, "DELETE");
+    for (const request of requests) {
+      assert.equal(request.options.headers.Authorization, "Bearer access-token");
+      assert.ok(!JSON.stringify(request.options.body ?? "").includes("owner"));
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("bounded résumé inputs are rejected before any request", async () => {
+  const originalFetch = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = async () => { requests++; return Response.json(api.emptyResumeSections()); };
+  try {
+    await assert.rejects(api.extractResumeSections("access-token", { text: "   " }), /Paste/);
+    await assert.rejects(api.extractResumeSections("access-token", { text: "hello", file_name: "cv.pdf" }), /\.txt and \.md/);
+    await assert.rejects(api.listResumeEvidence("access-token", 0), /limit/);
+    await assert.rejects(api.createResumeEvidence("access-token", {
+      type: "hackathon", title: "x", description: "", dates: "", skills: [], link: "",
+    }), /supported evidence types/);
+    await assert.rejects(api.updateResumeEvidence("access-token", "ev-1", {}), /Change a field/);
+    await assert.rejects(api.saveResumeMaster("access-token", {
+      ...api.emptyResumeSections(), experience: [{ title: "", details: [] }],
+    }, "stamp-1"), /title/);
+    assert.equal(requests, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

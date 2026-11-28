@@ -27,10 +27,18 @@ import {
   taskIcsUrl,
   toCategory,
   toChannel,
+  createResumeEvidence,
+  deleteResumeEvidence,
+  extractResumeSections,
+  getResumeMaster,
+  listResumeEvidence,
+  saveResumeMaster,
+  updateResumeEvidence,
 } from "@/lib/api";
 import type {
   Application, ApplicationFilters, ApplicationPage, ApplicationPatch, IntakeCapturePayload, IntakeEvidence,
   ReviewProposal, ReviewProposalPage, ReviewProposalPatch, Task, TaskInput, TaskPage, TaskPatch, TaskStatus,
+  EvidenceInput, EvidenceItem, EvidenceList, EvidencePatch, ResumeExtractInput, ResumeMaster, ResumeSections,
 } from "@/lib/api";
 import { browserTimeZone, localDeadlineIssue } from "@/lib/tasks";
 import type { TodayView } from "@/lib/tasks";
@@ -42,6 +50,8 @@ import type {
 } from "./_components/CSVImportReview";
 import { IntakePanel } from "./_components/IntakePanel";
 import { ReviewInboxPanel } from "./_components/ReviewInboxPanel";
+import { MasterResumePanel } from "./_components/MasterResumePanel";
+import { EvidenceLibraryPanel } from "./_components/EvidenceLibraryPanel";
 import { SignInPanel } from "./_components/SignInPanel";
 
 const noFilters: ApplicationFilters = { q: "", status: "", channel: "" };
@@ -155,6 +165,10 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
   // The review inbox is keyed by session too: an open decision can never be
   // carried into another account when sessions switch.
   const [reviewOpen, setReviewOpen] = useState(false);
+  // Résumé review and the evidence library are keyed by session as well: an
+  // open, unconfirmed master or unsubmitted item never crosses accounts.
+  const [resumeOpen, setResumeOpen] = useState(false);
+  const [evidenceOpen, setEvidenceOpen] = useState(false);
 
   async function sessionToken(): Promise<string> {
     const token = await session?.getToken();
@@ -381,6 +395,37 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
 
   async function dismissReview(id: string): Promise<ReviewProposal> {
     return dismissIntakeProposal(await sessionToken(), id);
+  }
+
+  // Résumé reads and writes resolve the token per call, like the other panels.
+  // Extraction is offline; a master write is sent only by the panel's second,
+  // explicit confirmation with the fresh stamp from the preceding read.
+  async function resumeExtract(input: ResumeExtractInput): Promise<ResumeSections> {
+    return extractResumeSections(await sessionToken(), input);
+  }
+
+  async function resumeLoadMaster(): Promise<ResumeMaster | null> {
+    return getResumeMaster(await sessionToken());
+  }
+
+  async function resumeSave(sections: ResumeSections, expectedUpdatedAt: string): Promise<ResumeMaster> {
+    return saveResumeMaster(await sessionToken(), sections, expectedUpdatedAt);
+  }
+
+  async function evidenceList(limit: number): Promise<EvidenceList> {
+    return listResumeEvidence(await sessionToken(), limit);
+  }
+
+  async function evidenceCreate(input: EvidenceInput): Promise<EvidenceItem> {
+    return createResumeEvidence(await sessionToken(), input);
+  }
+
+  async function evidenceUpdate(id: string, patch: EvidencePatch): Promise<EvidenceItem> {
+    return updateResumeEvidence(await sessionToken(), id, patch);
+  }
+
+  async function evidenceRemove(id: string): Promise<void> {
+    return deleteResumeEvidence(await sessionToken(), id);
   }
 
   function goPrevious() {
@@ -762,6 +807,17 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
       onCommitted={() => { reload(); restartTasks(); }}
     />
   ) : null;
+  const resumePanel = resumeOpen ? (
+    <MasterResumePanel onExtract={resumeExtract} onLoadMaster={resumeLoadMaster} onSave={resumeSave} />
+  ) : null;
+  const evidencePanel = evidenceOpen ? (
+    <EvidenceLibraryPanel
+      onList={evidenceList}
+      onCreate={evidenceCreate}
+      onUpdate={evidenceUpdate}
+      onRemove={evidenceRemove}
+    />
+  ) : null;
 
   return <ApplicationDashboard
     email={session.user.emailAddresses[0]?.emailAddress ?? ""}
@@ -827,5 +883,11 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     reviewOpen={reviewOpen}
     onOpenReview={() => setReviewOpen(true)}
     reviewPanel={reviewPanel}
+    resumeOpen={resumeOpen}
+    onOpenResume={() => setResumeOpen(true)}
+    resumePanel={resumePanel}
+    evidenceOpen={evidenceOpen}
+    onOpenEvidence={() => setEvidenceOpen(true)}
+    evidencePanel={evidencePanel}
   />;
 }

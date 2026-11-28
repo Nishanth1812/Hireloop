@@ -674,3 +674,304 @@ export function patchNotificationSettings(token: string, enabled: boolean): Prom
     body: JSON.stringify({ reminders_enabled: enabled }),
   });
 }
+
+// Résumé foundations stay offline in this phase: extraction is deterministic,
+// a master is saved only after an explicit confirmation carrying the stamp from
+// the preceding read, and evidence holds only metadata the caller already has.
+// Field names mirror the API exactly; no owner is ever sent by this client.
+
+export type ResumeEntry = {
+  title: string;
+  subtitle?: string;
+  dates?: string;
+  details?: string[];
+};
+
+export type ResumeSections = {
+  summary: string;
+  experience: ResumeEntry[];
+  education: ResumeEntry[];
+  projects: ResumeEntry[];
+  skills: string[];
+  certifications: ResumeEntry[];
+  other: string[];
+};
+
+export type ResumeMaster = { sections: ResumeSections; updated_at: string };
+export type ResumeExtractInput = { text: string; file_name?: string };
+
+export const RESUME_MAX_BYTES = 1 << 20;
+const RESUME_MAX_FILE_NAME = 200;
+const RESUME_MAX_LINES = 2000;
+const RESUME_MAX_LINE = 2000;
+const RESUME_MAX_SUMMARY = 4000;
+const RESUME_MAX_TITLE = 300;
+const RESUME_MAX_SUBTITLE = 300;
+const RESUME_MAX_DATES = 200;
+const RESUME_MAX_DETAIL = 1000;
+const RESUME_MAX_DETAILS = 40;
+const RESUME_MAX_ENTRIES = 100;
+const RESUME_MAX_SKILL = 100;
+const RESUME_MAX_SKILLS = 200;
+const RESUME_MAX_OTHER = 2000;
+const RESUME_MAX_SECTIONS_BYTES = 1 << 20;
+const EVIDENCE_MAX_DESCRIPTION = 4000;
+const EVIDENCE_MAX_TAGS = 50;
+const EVIDENCE_MAX_LINK = 2000;
+const EVIDENCE_MAX_ATTACHMENT_BYTES = 20 << 20;
+
+function byteLength(value: string): number {
+  return new TextEncoder().encode(value).byteLength;
+}
+
+export function emptyResumeSections(): ResumeSections {
+  return { summary: "", experience: [], education: [], projects: [], skills: [], certifications: [], other: [] };
+}
+
+function resumeSectionsIssue(sections: ResumeSections): string | null {
+  if (!sections || typeof sections !== "object") return "The résumé sections are missing.";
+  if (byteLength(sections.summary ?? "") > RESUME_MAX_SUMMARY) return "The summary is too long (4,000 characters maximum).";
+  for (const key of ["experience", "education", "projects", "certifications"] as const) {
+    const entries = sections[key];
+    if (!Array.isArray(entries) || entries.length > RESUME_MAX_ENTRIES) return `Too many ${key} entries (100 maximum).`;
+    for (const entry of entries) {
+      if (!entry || typeof entry.title !== "string" || !entry.title.trim() || byteLength(entry.title) > RESUME_MAX_TITLE) {
+        return `Each ${key} entry needs a title of at most 300 characters.`;
+      }
+      if (byteLength(entry.subtitle ?? "") > RESUME_MAX_SUBTITLE || byteLength(entry.dates ?? "") > RESUME_MAX_DATES) {
+        return `A ${key} subtitle or date is too long.`;
+      }
+      const details = entry.details ?? [];
+      if (!Array.isArray(details) || details.length > RESUME_MAX_DETAILS) return `Too many details in a ${key} entry.`;
+      for (const detail of details) {
+        if (!detail.trim() || byteLength(detail) > RESUME_MAX_DETAIL) return `A ${key} detail must be non-empty and at most 1,000 characters.`;
+      }
+    }
+  }
+  if (!Array.isArray(sections.skills) || sections.skills.length > RESUME_MAX_SKILLS) return "Too many skills (200 maximum).";
+  for (const skill of sections.skills) {
+    if (!skill.trim() || byteLength(skill) > RESUME_MAX_SKILL) return "A skill must be non-empty and at most 100 characters.";
+  }
+  if (!Array.isArray(sections.other) || sections.other.length > RESUME_MAX_OTHER) return "Too many unplaced lines (2,000 maximum).";
+  for (const line of sections.other) {
+    if (!line.trim() || byteLength(line) > RESUME_MAX_LINE) return "An unplaced line must be non-empty and at most 2,000 characters.";
+  }
+  if (byteLength(JSON.stringify(sections)) > RESUME_MAX_SECTIONS_BYTES) return "This résumé is too large to save (1 MiB maximum).";
+  return null;
+}
+
+// readResumeFile decodes bytes strictly. A malformed or oversized file is
+// rejected before a request; PDF/DOCX fidelity is deliberately not attempted.
+export async function readResumeFile(file: File): Promise<ResumeExtractInput> {
+  const name = file.name;
+  if (!/\.(txt|md)$/i.test(name) || name.length > RESUME_MAX_FILE_NAME || /[\\/]/.test(name)) {
+    throw new Error("Only .txt and .md résumé files are supported.");
+  }
+  const bytes = await file.arrayBuffer();
+  if (bytes.byteLength > RESUME_MAX_BYTES) throw new Error("This résumé file is too large. The limit is 1 MiB.");
+  try {
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), file_name: name };
+  } catch {
+    throw new Error("This file is not valid UTF-8. Save it as UTF-8 and try again.");
+  }
+}
+
+export async function extractResumeSections(token: string, input: ResumeExtractInput): Promise<ResumeSections> {
+  if (!input.text.trim()) throw new Error("Paste résumé text or choose a .txt/.md file first.");
+  if (byteLength(input.text) > RESUME_MAX_BYTES) throw new Error("This résumé text is too large. The limit is 1 MiB.");
+  const lines = input.text.split("\n");
+  if (lines.length > RESUME_MAX_LINES || lines.some((line) => byteLength(line) > RESUME_MAX_LINE)) {
+    throw new Error("This résumé text has too many lines or a line that is too long.");
+  }
+  if (input.file_name && (
+    !/\.(txt|md)$/i.test(input.file_name) ||
+    byteLength(input.file_name) > RESUME_MAX_FILE_NAME ||
+    /[\\/]/.test(input.file_name)
+  )) {
+    throw new Error("Only .txt and .md résumé files are supported.");
+  }
+  return request("/api/resume/extract", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+// An unset master is answered with 404 by the API. That is an honest empty
+// state, not a failure, and is the only 404 this read maps to null.
+export async function getResumeMaster(token: string): Promise<ResumeMaster | null> {
+  const response = await authenticatedResponse("/api/resume/master", token);
+  if (response.status === 404) return null;
+  throwRequestError(response);
+  return response.json();
+}
+
+export class ResumeStaleError extends Error {
+  readonly resumeStale = true;
+
+  constructor(message = "The saved master changed since you reviewed it. Reload it and review again before saving.") {
+    super(message);
+    this.name = "ResumeStaleError";
+  }
+}
+
+export function isResumeStaleError(error: unknown): boolean {
+  if (error instanceof Error && (error as Error & { resumeStale?: boolean }).resumeStale === true) return true;
+  return error instanceof Error && /stale|changed since/i.test(error.message);
+}
+
+export async function saveResumeMaster(
+  token: string,
+  sections: ResumeSections,
+  expectedUpdatedAt: string,
+): Promise<ResumeMaster> {
+  const issue = resumeSectionsIssue(sections);
+  if (issue) throw new Error(issue);
+  const response = await authenticatedResponse("/api/resume/master", token, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      sections,
+      confirm: true,
+      expected_updated_at: String(expectedUpdatedAt ?? ""),
+    }),
+  });
+  if (response.status === 409) throw new ResumeStaleError();
+  throwRequestError(response);
+  return response.json();
+}
+
+export const EVIDENCE_TYPES = ["project", "internship", "coursework", "certification", "other"] as const;
+export type EvidenceType = (typeof EVIDENCE_TYPES)[number];
+
+// Narrowing a form value to the closed set keeps unknown values out of the
+// request instead of asking the API to reject a guess.
+export function toEvidenceType(value: string): EvidenceType {
+  return EVIDENCE_TYPES.includes(value as EvidenceType) ? value as EvidenceType : "other";
+}
+
+export type EvidenceAttachment = { file_name: string; size_bytes: number; content_type: string };
+export type EvidenceInput = {
+  type: EvidenceType;
+  title: string;
+  description: string;
+  dates: string;
+  skills: string[];
+  link: string;
+  attachment?: EvidenceAttachment | null;
+};
+export type EvidenceItem = EvidenceInput & { id: string; created_at: string; updated_at: string };
+// A patch carries only changed keys; an explicit attachment: null clears the
+// metadata the caller previously recorded.
+export type EvidencePatch = Partial<Pick<EvidenceInput, "type" | "title" | "description" | "dates" | "skills" | "link">> & {
+  attachment?: EvidenceAttachment | null;
+};
+export type EvidenceList = { items: EvidenceItem[]; count: number };
+
+export function parseEvidenceSkills(value: string): string[] {
+  return [...new Set(value.split(/[,;|·]/).map((part) => part.trim()).filter(Boolean))];
+}
+
+export function resumeLinkIssue(link: string): string | null {
+  if (!link) return null;
+  if (byteLength(link) > EVIDENCE_MAX_LINK || /[\u0000-\u001f\u007f]/.test(link)) {
+    return "The link must be at most 2,000 characters and contain no control characters.";
+  }
+  try {
+    const parsed = new URL(link);
+    if (!parsed.host || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+      return "The link must be a full http:// or https:// URL.";
+    }
+  } catch {
+    return "The link must be a full http:// or https:// URL.";
+  }
+  return null;
+}
+
+export function evidenceFieldsIssue(fields: Partial<EvidenceInput>): string | null {
+  if (fields.type !== undefined && !EVIDENCE_TYPES.includes(fields.type as EvidenceType)) {
+    return "Choose one of the supported evidence types.";
+  }
+  if (fields.title !== undefined && (!fields.title.trim() || byteLength(fields.title) > RESUME_MAX_TITLE)) {
+    return "Give this item a title of at most 300 characters.";
+  }
+  if (fields.description !== undefined && byteLength(fields.description) > EVIDENCE_MAX_DESCRIPTION) {
+    return "The description is too long (4,000 characters maximum).";
+  }
+  if (fields.dates !== undefined && byteLength(fields.dates) > RESUME_MAX_DATES) {
+    return "The dates are too long (200 characters maximum).";
+  }
+  if (fields.skills !== undefined) {
+    if (!Array.isArray(fields.skills) || fields.skills.length > EVIDENCE_MAX_TAGS) return "Too many skills (50 maximum).";
+    for (const skill of fields.skills) {
+      if (!skill.trim() || byteLength(skill) > RESUME_MAX_SKILL) return "A skill must be non-empty and at most 100 characters.";
+    }
+  }
+  if (fields.link !== undefined) {
+    const issue = resumeLinkIssue(fields.link);
+    if (issue) return issue;
+  }
+  if (fields.attachment !== undefined && fields.attachment !== null) {
+    const attachment = fields.attachment;
+    if (!attachment.file_name.trim() || byteLength(attachment.file_name) > 200 || /[\\/]/.test(attachment.file_name)) {
+      return "The attachment file name must be a bare name of at most 200 characters.";
+    }
+    if (!Number.isInteger(attachment.size_bytes) || attachment.size_bytes < 1 || attachment.size_bytes > EVIDENCE_MAX_ATTACHMENT_BYTES) {
+      return "The attachment size must be a whole number of bytes between 1 and 20 MiB.";
+    }
+    if (byteLength(attachment.content_type) < 3 || byteLength(attachment.content_type) > 100 ||
+      !/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/.test(attachment.content_type)) {
+      return "The attachment content type must be a bare type/subtype such as text/plain.";
+    }
+  }
+  return null;
+}
+
+// Evidence has no version stamp. A 404 on a write means the row was removed
+// elsewhere, so the UI must reload rather than keep an outdated editor open.
+async function evidenceRequest<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
+  const response = await authenticatedResponse(path, token, init);
+  if (response.status === 404) throw new Error("That evidence item was not found. Reload the library.");
+  throwRequestError(response);
+  if (response.status === 204) return undefined as T;
+  return response.json();
+}
+
+export async function listResumeEvidence(token: string, limit = 50): Promise<EvidenceList> {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+    throw new Error("The evidence limit must be a whole number between 1 and 100.");
+  }
+  return evidenceRequest(`/api/resume/evidence?${new URLSearchParams({ limit: String(limit) })}`, token);
+}
+
+export function getResumeEvidence(token: string, id: string): Promise<EvidenceItem> {
+  if (!id.trim()) throw new Error("Choose an evidence item first.");
+  return evidenceRequest(`/api/resume/evidence/${encodeURIComponent(id)}`, token);
+}
+
+export async function createResumeEvidence(token: string, input: EvidenceInput): Promise<EvidenceItem> {
+  const issue = evidenceFieldsIssue(input);
+  if (issue) throw new Error(issue);
+  return evidenceRequest("/api/resume/evidence", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateResumeEvidence(token: string, id: string, patch: EvidencePatch): Promise<EvidenceItem> {
+  if (!id.trim()) throw new Error("Choose an evidence item first.");
+  if (Object.keys(patch).length === 0) throw new Error("Change a field before saving this evidence item.");
+  const issue = evidenceFieldsIssue(patch);
+  if (issue) throw new Error(issue);
+  return evidenceRequest(`/api/resume/evidence/${encodeURIComponent(id)}`, token, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function deleteResumeEvidence(token: string, id: string): Promise<void> {
+  if (!id.trim()) throw new Error("Choose an evidence item first.");
+  return evidenceRequest(`/api/resume/evidence/${encodeURIComponent(id)}`, token, { method: "DELETE" });
+}

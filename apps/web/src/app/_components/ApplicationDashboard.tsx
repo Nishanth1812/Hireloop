@@ -82,6 +82,12 @@ type Props = {
   reviewOpen: boolean;
   onOpenReview: () => void;
   reviewPanel: ReactNode;
+  resumeOpen?: boolean;
+  onOpenResume?: () => void;
+  resumePanel?: ReactNode;
+  evidenceOpen?: boolean;
+  onOpenEvidence?: () => void;
+  evidencePanel?: ReactNode;
 };
 
 export function ApplicationDashboard({
@@ -94,6 +100,8 @@ export function ApplicationDashboard({
   csvImportOpen, onOpenCsvImport, csvImportPanel,
   intakeOpen, onOpenIntake, intakePanel,
   reviewOpen, onOpenReview, reviewPanel,
+  resumeOpen = false, onOpenResume, resumePanel,
+  evidenceOpen = false, onOpenEvidence, evidencePanel,
 }: Props) {
   // The list total respects every active filter; stage counts span all stages.
   const total = result.total;
@@ -178,12 +186,36 @@ export function ApplicationDashboard({
         >
           Review inbox
         </button>
+        <button
+          className="button quiet resume-cta"
+          type="button"
+          disabled={captureUnavailable}
+          aria-expanded={resumeOpen}
+          aria-controls="resume-panel-container"
+          aria-describedby={captureUnavailable ? "resume-disabled" : undefined}
+          onClick={onOpenResume}
+        >
+          Master résumé
+        </button>
+        <button
+          className="button quiet evidence-cta"
+          type="button"
+          disabled={captureUnavailable}
+          aria-expanded={evidenceOpen}
+          aria-controls="evidence-panel-container"
+          aria-describedby={captureUnavailable ? "evidence-disabled" : undefined}
+          onClick={onOpenEvidence}
+        >
+          Evidence library
+        </button>
         {captureUnavailable && (
           <>
             <span id="add-application-disabled" className="visually-hidden">Close the current form before adding an application.</span>
             <span id="csv-import-disabled" className="visually-hidden">Close the current form before importing a CSV.</span>
             <span id="intake-disabled" className="visually-hidden">Close the current form before capturing an update.</span>
             <span id="review-disabled" className="visually-hidden">Close the current form before reviewing updates.</span>
+            <span id="resume-disabled" className="visually-hidden">Close the current form before editing the master résumé.</span>
+            <span id="evidence-disabled" className="visually-hidden">Close the current form before editing the evidence library.</span>
           </>
         )}
       </section>
@@ -202,6 +234,8 @@ export function ApplicationDashboard({
       {csvImportOpen && <div id="csv-import-panel">{csvImportPanel}</div>}
       {intakeOpen && <div id="intake-panel-container">{intakePanel}</div>}
       {reviewOpen && <div id="review-panel-container">{reviewPanel}</div>}
+      {resumeOpen && <div id="resume-panel-container">{resumePanel}</div>}
+      {evidenceOpen && <div id="evidence-panel-container">{evidencePanel}</div>}
 
       {error && <p className="message error-message" role="alert">{error}</p>}
       {notice && <p className="message success-message" role="status">{notice}</p>}
