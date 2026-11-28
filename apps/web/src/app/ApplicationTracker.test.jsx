@@ -478,12 +478,45 @@ test("creating a task posts the deadline shape and reloads Today", async () => {
   // The test environment's browser zone is UTC; it is captured for the
   // approximate nudges but never becomes a deadline time or zone.
   expect(JSON.parse(post.body)).toEqual({
-    application_id: "app-1", title: "Submit assessment", due_precision: "date", due_date: "2026-11-12",
+    application_id: "app-1", title: "Submit assessment", category: "", due_precision: "date", due_date: "2026-11-12",
     reminder_zone: "UTC",
   });
   expect(requests.filter((request) => request.url === "/api/tasks").length).toBeGreaterThan(1);
   expect(container.querySelector('[data-testid="today"]').textContent).toContain("Submit assessment");
   expect(dashboardProps.taskDraft).toBeNull();
+});
+
+test("creating a task posts an explicit category alongside the deadline", async () => {
+  const requests = [];
+  let created = false;
+  const app = { id: "app-1", company: "Acme", role: "Engineer", status: "saved", url: "", source: "", channel: "", job_id: "", applied_on: "", address: "", application_email: "", notes: "" };
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, method: options.method, body: options.body });
+    if (options.method === "POST") {
+      created = true;
+      return Response.json(openTask(), { status: 201 });
+    }
+    if (url === "/api/tasks") return taskResponse(created ? [openTask()] : []);
+    return Response.json(page({ items: [app], total: 1, counts: { saved: 1, applied: 0 } }));
+  };
+  session = account("a");
+  await render();
+  await act(async () => { dashboardProps.onAddTask(app); });
+  await act(async () => {
+    await dashboardProps.onSaveTask({
+      preventDefault() {},
+      currentTarget: formWith({
+        application_id: "app-1", title: "Review offer", category: "review_needed",
+        due_precision: "instant", due_local: "2026-11-30T09:00", time_zone: "UTC",
+      }),
+    });
+  });
+  const post = requests.find((request) => request.method === "POST");
+  expect(post.url).toBe("/api/tasks");
+  expect(JSON.parse(post.body)).toEqual({
+    application_id: "app-1", title: "Review offer", category: "review_needed",
+    due_precision: "instant", due_local: "2026-11-30T09:00", time_zone: "UTC",
+  });
 });
 
 test("editing a date task keeps the browser zone saved at creation", async () => {

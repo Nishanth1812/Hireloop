@@ -24,8 +24,9 @@ import (
 // ExportSchemaVersion is incremented when the export shape changes. Consumers
 // can use it to decide how to read an older archive. Version 2 adds the
 // retained CSV import operation records; version 3 adds the optional,
-// unverified application email on each application.
-const ExportSchemaVersion = 3
+// unverified application email on each application; version 4 adds each task's
+// explicit category (an empty string for uncategorized tasks).
+const ExportSchemaVersion = 4
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -301,7 +302,7 @@ func exportEvents(ctx context.Context, tx *sql.Tx, owners []string) ([]applicati
 }
 
 func exportTasks(ctx context.Context, tx *sql.Tx, owners []string) ([]tasks.Task, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, application_id, title, status, due_precision,
+	rows, err := tx.QueryContext(ctx, `SELECT id, application_id, title, status, COALESCE(category, ''), due_precision,
 		COALESCE(to_char(due_date, 'YYYY-MM-DD'), ''), due_at, COALESCE(time_zone, ''),
 		COALESCE(reminder_zone, ''), created_at
 		FROM tasks WHERE user_id = ANY($1::text[])
@@ -316,7 +317,7 @@ func exportTasks(ctx context.Context, tx *sql.Tx, owners []string) ([]tasks.Task
 		var date sql.NullString
 		var at, created sql.NullTime
 		var zone, reminderZone sql.NullString
-		if err := rows.Scan(&t.ID, &t.ApplicationID, &t.Title, &t.Status, &t.DuePrecision,
+		if err := rows.Scan(&t.ID, &t.ApplicationID, &t.Title, &t.Status, &t.Category, &t.DuePrecision,
 			&date, &at, &zone, &reminderZone, &created); err != nil {
 			return nil, err
 		}

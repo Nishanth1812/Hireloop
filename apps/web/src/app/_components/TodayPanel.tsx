@@ -1,7 +1,8 @@
 "use client";
 
 import type { Application, ReminderJobStatus, Task } from "@/lib/api";
-import { deadlineText } from "@/lib/tasks";
+import { categoryLabel, deadlineText, taskGroup, TODAY_GROUPS } from "@/lib/tasks";
+import type { TodayView } from "@/lib/tasks";
 
 function reminderTimingLabel(timing: string): string {
   switch (timing) {
@@ -49,10 +50,14 @@ function TaskCard({ task, application, busy, reminderStatusAvailable, reminderSt
   onExport: (task: Task) => void;
 }) {
   const deadline = deadlineText(task);
+  const category = categoryLabel(task.category);
   return (
     <li className={`task-row ${task.status}`}>
       <div className="task-copy">
         <strong>{task.title}</strong>
+        {/* A hard deadline stays in Must-do, but the user's explicit category
+            is never lost: it remains visible on the card in every group. */}
+        {category && <span className="task-category">Category: {category}</span>}
         <span>{application ? `${application.role} at ${application.company}` : "Linked application"}</span>
         {application?.source && <span className="task-detail">Source: {application.source}</span>}
         {application?.address && <span className="task-detail">Address used: {application.address}</span>}
@@ -88,7 +93,7 @@ function TaskCard({ task, application, busy, reminderStatusAvailable, reminderSt
   );
 }
 
-export function TodayPanel({ tasks, applications, total, page, hasPrevious, hasNext, loading, loadError, showAll, busyId, reminderStatus, reminderStatusAvailable, onToggleFinished, onPrevious, onNext, onEdit, onComplete, onCancel, onExport, onRetry }: {
+export function TodayPanel({ tasks, applications, total, page, hasPrevious, hasNext, loading, loadError, showAll, group, groupCounts, busyId, reminderStatus, reminderStatusAvailable, onToggleFinished, onGroupChange, onPrevious, onNext, onEdit, onComplete, onCancel, onExport, onRetry }: {
   tasks: Task[];
   applications: Application[];
   total: number;
@@ -98,10 +103,13 @@ export function TodayPanel({ tasks, applications, total, page, hasPrevious, hasN
   loading: boolean;
   loadError: boolean;
   showAll: boolean;
+  group: TodayView;
+  groupCounts: Record<string, number>;
   busyId: string;
   reminderStatus?: Record<string, ReminderJobStatus[]>;
   reminderStatusAvailable: boolean;
   onToggleFinished: () => void;
+  onGroupChange: (group: TodayView) => void;
   onPrevious: () => void;
   onNext: () => void;
   onEdit: (task: Task, application?: Application) => void;
@@ -116,18 +124,51 @@ export function TodayPanel({ tasks, applications, total, page, hasPrevious, hasN
   // The API's total counts every matching row, not just this page. A bounded
   // page is always labelled as such instead of hiding the remaining tasks.
   const shown = open.length + finished.length;
+  const counts = groupCounts ?? {};
+  // Every group is reachable regardless of which page holds its rows: the
+  // server sends counts for all of them, and each group has its own cursor
+  // trail, so a category with no rows on this page is never undiscoverable.
+  const allCount = TODAY_GROUPS.reduce((sum, item) => sum + (counts[item.key] ?? 0), 0);
+  const groupViews: { key: TodayView; label: string }[] = [
+    { key: "", label: "All actions" },
+    ...TODAY_GROUPS.map((item) => ({ key: item.key as TodayView, label: item.label })),
+  ];
+  // The mixed feed groups the page the API picked without refetching or
+  // reordering its keyset: relative order is the order the API already chose.
+  // A named group is already filtered server-side, so all its open rows belong
+  // in that one section.
+  const groups = group === ""
+    ? TODAY_GROUPS
+      .map((item) => ({ ...item, tasks: open.filter((task) => taskGroup(task) === item.key) }))
+      .filter((item) => item.tasks.length > 0)
+    : TODAY_GROUPS
+      .filter((item) => item.key === group && open.length > 0)
+      .map((item) => ({ ...item, tasks: open }));
 
   return (
     <section className="today-panel" aria-labelledby="today-title" aria-busy={loading}>
       <div className="section-heading">
         <div>
           <p className="eyebrow">What needs attention</p>
-          <h2 id="today-title">Today {!showAll && <span className="count">{total}</span>}</h2>
+          <h2 id="today-title">Today {!showAll && <span className="count">{allCount || total}</span>}</h2>
         </div>
         <button className="button quiet" type="button" aria-pressed={showAll} onClick={onToggleFinished}>
           {showAll ? "Hide finished" : "Show finished"}
         </button>
       </div>
+      {!loading && !loadError && (
+        <nav className="group-nav" aria-label="Today groups">
+          {groupViews.map((view) => {
+            const count = view.key === "" ? (allCount || total) : (counts[view.key] ?? 0);
+            return (
+              <button key={view.key} type="button" className="button quiet group-tab"
+                aria-pressed={group === view.key} onClick={() => onGroupChange(view.key)}>
+                {view.label} <span className="count">{count}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
       <p className="results-summary" role="status">
         {loading
           ? "Loading actions…"
@@ -136,21 +177,29 @@ export function TodayPanel({ tasks, applications, total, page, hasPrevious, hasN
             : total === 0
               ? showAll
                 ? "No actions recorded yet. Add one from any application."
-                : "Nothing open right now. Add a task from any application."
+                : group !== ""
+                  ? `Nothing in ${TODAY_GROUPS.find((item) => item.key === group)?.label ?? "this group"} right now. Choose another group above.`
+                  : "Nothing open right now. Add a task from any application."
               : `Showing ${shown} on this page · ${total} total`}
       </p>
       {!loading && loadError && (
         <button className="button quiet" type="button" onClick={onRetry}>Try again</button>
       )}
-      {!loading && !loadError && open.length > 0 && (
-        <ul className="task-list">
-          {open.map((task) => (
-            <TaskCard key={task.id} task={task} application={applicationsByID.get(task.application_id)}
-              reminderStatusAvailable={reminderStatusAvailable} reminderStatuses={reminderStatus?.[task.id]}
-              busy={busyId === task.id} onEdit={onEdit} onComplete={onComplete} onCancel={onCancel} onExport={onExport} />
-          ))}
-        </ul>
-      )}
+      {!loading && !loadError && groups.map((group) => (
+        <section className="today-group" key={group.key} aria-labelledby={`today-group-${group.key}`}>
+          <div className="group-heading">
+            <h3 id={`today-group-${group.key}`}>{group.label}</h3>
+            <p className="group-hint">{group.hint}</p>
+          </div>
+          <ul className="task-list">
+            {group.tasks.map((task) => (
+              <TaskCard key={task.id} task={task} application={applicationsByID.get(task.application_id)}
+                reminderStatusAvailable={reminderStatusAvailable} reminderStatuses={reminderStatus?.[task.id]}
+                busy={busyId === task.id} onEdit={onEdit} onComplete={onComplete} onCancel={onCancel} onExport={onExport} />
+            ))}
+          </ul>
+        </section>
+      ))}
       {showAll && !loading && !loadError && (
         <div className="finished-tasks">
           <h3>Finished</h3>

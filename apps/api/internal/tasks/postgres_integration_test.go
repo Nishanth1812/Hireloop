@@ -601,6 +601,172 @@ func TestPostgresTaskShapeConstraintRejectsDateWithZone(t *testing.T) {
 	}
 }
 
+func TestPostgresTaskCategoryRoundTripAndConstraint(t *testing.T) {
+	store, db, owner := openIntegrationStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	appID := seedApplication(ctx, t, db, owner)
+
+	created, err := store.Create(ctx, owner, Input{
+		ApplicationID: appID, Title: "Review offer", Category: CategoryReviewNeeded,
+	})
+	if err != nil || created.Category != CategoryReviewNeeded {
+		t.Fatalf("create with category = %+v, %v", created, err)
+	}
+	got, err := store.Get(ctx, owner, created.ID)
+	if err != nil || got.Category != CategoryReviewNeeded {
+		t.Fatalf("read category = %+v, %v", got, err)
+	}
+	patched, err := store.Patch(ctx, owner, created.ID, PatchInput{Category: ptr(CategoryWaitingOnEmployer)})
+	if err != nil || patched.Category != CategoryWaitingOnEmployer {
+		t.Fatalf("patch category = %+v, %v", patched, err)
+	}
+	cleared, err := store.Patch(ctx, owner, created.ID, PatchInput{Category: ptr(CategoryNone)})
+	if err != nil || cleared.Category != CategoryNone {
+		t.Fatalf("clear category = %+v, %v", cleared, err)
+	}
+	// The database constraint is the backstop for writes that bypass the API.
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO tasks (user_id, application_id, title, category) VALUES ($1, $2, 'Bad category', 'urgent')`,
+		owner, appID); err == nil {
+		t.Fatal("database accepted an unknown task category")
+	}
+}
+
+// A category must stay discoverable when its rows span several bounded pages.
+// This test is opt-in with HIRELOOP_TEST_DATABASE_URL so no external database
+// is contacted by the default suite.
+func TestPostgresTaskGroupsPageAcrossTheWholeView(t *testing.T) {
+	store, db, owner := openIntegrationStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	appID := seedApplication(ctx, t, db, owner)
+
+	// Four review tasks force a second page at page_size=2; without a server-
+	// backed group filter, the later ones would be unreachable from page one.
+	wantReview := []string{}
+	for i := 0; i < 4; i++ {
+		created, err := store.Create(ctx, owner, Input{
+			ApplicationID: appID, Title: fmt.Sprintf("Review %d", i), Category: CategoryReviewNeeded,
+		})
+		if err != nil {
+			t.Fatalf("create review task: %v", err)
+		}
+		wantReview = append(wantReview, created.ID)
+	}
+	// Dates are relative to the test clock so the derived seven-day window
+	// cannot make this test flaky when it is run on another day.
+	soon := time.Now().UTC().AddDate(0, 0, 2).Format("2006-01-02")
+	far := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
+	// Overlap: a hard deadline keeps its explicit category but belongs to
+	// Must-do, so the two groups must not double-count it.
+	hard, err := store.Create(ctx, owner, Input{
+		ApplicationID: appID, Title: "Hard with review", Category: CategoryReviewNeeded,
+		DuePrecision: PrecisionInstant, DueLocal: soon + "T09:00", TimeZone: "UTC",
+	})
+	if err != nil {
+		t.Fatalf("create hard task: %v", err)
+	}
+	if _, err := store.Create(ctx, owner, Input{
+		ApplicationID: appID, Title: "Waiting", Category: CategoryWaitingOnEmployer,
+	}); err != nil {
+		t.Fatalf("create waiting task: %v", err)
+	}
+	// Preexisting data: a legacy row has a NULL category and still groups by
+	// its date; a far-future date belongs to Other, not Upcoming.
+	legacySoon, err := store.Create(ctx, owner, Input{
+		ApplicationID: appID, Title: "Legacy soon", DuePrecision: PrecisionDate, DueDate: soon,
+	})
+	if err != nil {
+		t.Fatalf("create legacy task: %v", err)
+	}
+	legacyFar, err := store.Create(ctx, owner, Input{
+		ApplicationID: appID, Title: "Legacy far", DuePrecision: PrecisionDate, DueDate: far,
+	})
+	if err != nil {
+		t.Fatalf("create far task: %v", err)
+	}
+
+	first, err := store.List(ctx, owner, Filter{Group: GroupReviewNeeded, PageSize: 2})
+	if err != nil {
+		t.Fatalf("first review page: %v", err)
+	}
+	if first.Total != 4 || len(first.Items) != 2 || first.NextCursor == "" {
+		t.Fatalf("first review page = %+v", first)
+	}
+	if _, err := ParseQuery(url.Values{QueryGroup: {GroupReviewNeeded}, QueryCursor: {first.NextCursor}}); err != nil {
+		t.Fatalf("review cursor rejected on its own group: %v", err)
+	}
+	if _, err := ParseQuery(url.Values{QueryGroup: {GroupWaitingOnEmployer}, QueryCursor: {first.NextCursor}}); err == nil {
+		t.Fatal("a review cursor was accepted for the waiting group")
+	}
+
+	items, last := walkPages(t, store, ctx, owner, Filter{Group: GroupReviewNeeded, PageSize: 2})
+	if len(items) != len(wantReview) || last.NextCursor != "" {
+		t.Fatalf("review pages returned %d items, last = %+v", len(items), last)
+	}
+	got := map[string]bool{}
+	for _, task := range items {
+		got[task.ID] = true
+		if task.TodayGroup != GroupReviewNeeded {
+			t.Fatalf("server group = %q, want review_needed", task.TodayGroup)
+		}
+		if task.Category != CategoryReviewNeeded {
+			t.Fatalf("group leaked a task with category %q: %+v", task.Category, task)
+		}
+	}
+	for _, id := range wantReview {
+		if !got[id] {
+			t.Fatalf("review task %s was unreachable across pages", id)
+		}
+	}
+
+	mustDo, err := store.List(ctx, owner, Filter{Group: GroupMustDo, PageSize: 25})
+	if err != nil {
+		t.Fatalf("must-do page: %v", err)
+	}
+	if mustDo.Total != 1 || len(mustDo.Items) != 1 || mustDo.Items[0].ID != hard.ID ||
+		mustDo.Items[0].Category != CategoryReviewNeeded {
+		t.Fatalf("hard deadline with category = %+v", mustDo.Items)
+	}
+	upcoming, err := store.List(ctx, owner, Filter{Group: GroupUpcoming, PageSize: 25})
+	if err != nil {
+		t.Fatalf("upcoming page: %v", err)
+	}
+	if upcoming.Total != 1 || len(upcoming.Items) != 1 || upcoming.Items[0].ID != legacySoon.ID {
+		t.Fatalf("legacy date grouping = %+v", upcoming.Items)
+	}
+	other, err := store.List(ctx, owner, Filter{Group: GroupOther, PageSize: 25})
+	if err != nil {
+		t.Fatalf("other page: %v", err)
+	}
+	if other.Total != 1 || len(other.Items) != 1 || other.Items[0].ID != legacyFar.ID {
+		t.Fatalf("far date grouping = %+v", other.Items)
+	}
+	for group, want := range map[string]int{
+		GroupMustDo: 1, GroupReviewNeeded: 4, GroupUpcoming: 1, GroupWaitingOnEmployer: 1, GroupOther: 1,
+	} {
+		if other.GroupCounts[group] != want {
+			t.Fatalf("group counts %s = %d, want %d (%+v)", group, other.GroupCounts[group], want, other.GroupCounts)
+		}
+	}
+
+	// Owner scoping still holds for a grouped read: another owner's category is
+	// neither counted nor returned.
+	otherOwner := randomOwner(t)
+	cleanupOwner(t, db, otherOwner)
+	otherApp := seedApplication(ctx, t, db, otherOwner)
+	if _, err := store.Create(ctx, otherOwner, Input{
+		ApplicationID: otherApp, Title: "Other owner review", Category: CategoryReviewNeeded,
+	}); err != nil {
+		t.Fatalf("create other owner task: %v", err)
+	}
+	scoped, err := store.List(ctx, owner, Filter{Group: GroupReviewNeeded, PageSize: 25})
+	if err != nil || scoped.Total != 4 || len(scoped.Items) != 4 {
+		t.Fatalf("grouped list crossed owners: %+v, %v", scoped, err)
+	}
+}
+
 func TestPostgresTaskIcsExportRoundTrip(t *testing.T) {
 	store, db, owner := openIntegrationStore(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

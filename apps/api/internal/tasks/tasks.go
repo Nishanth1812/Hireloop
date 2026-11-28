@@ -49,6 +49,7 @@ const (
 
 	QueryFilter      = "filter"
 	QueryApplication = "application_id"
+	QueryGroup       = "group"
 	QueryCursor      = "cursor"
 	QueryPageSize    = "page_size"
 	maxCursorLength  = 1024
@@ -77,6 +78,76 @@ const (
 	PrecisionInstant = "instant"
 )
 
+// Categories are the two explicit buckets a user assigns to an action. An
+// uncategorized task keeps the empty value and is grouped by its deadline in
+// the Today view (Must-do for a hard instant, Upcoming for a date within seven
+// days). Derived groups are presentation only: they are never stored, so a
+// changed deadline or a passing day cannot leave a stale category behind.
+const (
+	CategoryNone              = ""
+	CategoryReviewNeeded      = "review_needed"
+	CategoryWaitingOnEmployer = "waiting_on_employer"
+)
+
+// Today groups are the bounded buckets the API can page independently. An
+// empty Group means the mixed, deadline-ordered feed; a named Group narrows
+// the same owner-scoped view to one bucket. Must-do, Upcoming and Other are
+// derived from the deadline on every read; Review needed and Waiting on
+// employer are the stored categories. A hard instant deadline is checked
+// first so it can never be hidden from Must-do by a category — the category
+// stays on the task and is shown on its card.
+const (
+	GroupMustDo            = "must_do"
+	GroupReviewNeeded      = "review_needed"
+	GroupUpcoming          = "upcoming"
+	GroupWaitingOnEmployer = "waiting_on_employer"
+	GroupOther             = "other"
+)
+
+var todayGroups = [...]string{GroupMustDo, GroupReviewNeeded, GroupUpcoming, GroupWaitingOnEmployer, GroupOther}
+
+func validGroup(value string) bool {
+	for _, group := range todayGroups {
+		if value == group {
+			return true
+		}
+	}
+	return false
+}
+
+// withinSevenDays compares a date-only deadline as a calendar day in UTC:
+// both values carry no time or zone, so no offset can invent a cutoff. Past
+// dates are included — they still need attention and must never disappear.
+func withinSevenDays(dueDate string, now time.Time) bool {
+	due, err := time.Parse("2006-01-02", dueDate)
+	if err != nil {
+		return false
+	}
+	utc := now.UTC()
+	today := time.Date(utc.Year(), utc.Month(), utc.Day(), 0, 0, 0, 0, time.UTC)
+	return !due.After(today.AddDate(0, 0, 7))
+}
+
+// GroupForTask is the single classification shared by owner-scoped counts,
+// the HTTP layer and tests. The store's SQL CASE mirrors it exactly; a hard
+// deadline wins over an explicit category, which in turn wins over a
+// date-only deadline.
+func GroupForTask(task Task, now time.Time) string {
+	if task.DuePrecision == PrecisionInstant {
+		return GroupMustDo
+	}
+	if task.Category == CategoryReviewNeeded {
+		return GroupReviewNeeded
+	}
+	if task.Category == CategoryWaitingOnEmployer {
+		return GroupWaitingOnEmployer
+	}
+	if task.DuePrecision == PrecisionDate && withinSevenDays(task.DueDate, now) {
+		return GroupUpcoming
+	}
+	return GroupOther
+}
+
 // Input is the create payload. The deadline is a closed shape:
 //   - PrecisionNone:    deadline fields empty
 //   - PrecisionDate:    DueDate = YYYY-MM-DD, DueLocal and TimeZone empty.
@@ -89,6 +160,7 @@ const (
 type Input struct {
 	ApplicationID string `json:"application_id"`
 	Title         string `json:"title"`
+	Category      string `json:"category"`
 	DuePrecision  string `json:"due_precision"`
 	DueDate       string `json:"due_date"`
 	DueLocal      string `json:"due_local"`
@@ -102,6 +174,7 @@ type Input struct {
 type PatchInput struct {
 	Title        *string `json:"title"`
 	Status       *string `json:"status"`
+	Category     *string `json:"category"`
 	DuePrecision *string `json:"due_precision"`
 	DueDate      *string `json:"due_date"`
 	DueLocal     *string `json:"due_local"`
@@ -116,6 +189,8 @@ type Task struct {
 	ApplicationID string `json:"application_id"`
 	Title         string `json:"title"`
 	Status        string `json:"status"`
+	Category      string `json:"category"`
+	TodayGroup    string `json:"today_group,omitempty"`
 	DuePrecision  string `json:"due_precision"`
 	DueDate       string `json:"due_date"`
 	DueLocal      string `json:"due_local"`
@@ -134,7 +209,10 @@ type Filter struct {
 	// ApplicationID narrows the list to one application. The store verifies
 	// that the application belongs to the caller before returning any rows.
 	ApplicationID string
-	After         *Cursor
+	// Group narrows the list to one Today bucket. "" is the mixed feed. The
+	// store applies it on top of the owner (and optional application) scope.
+	Group string
+	After *Cursor
 }
 
 // Cursor is a decoded keyset position: the complete sort key of the last row
@@ -148,12 +226,15 @@ type Cursor struct {
 }
 
 // ListResult carries one page plus the honest total of matching rows, so a
-// bounded page never masquerades as the whole list.
+// bounded page never masquerades as the whole list. GroupCounts describes
+// every Today bucket for the whole owner-scoped view, not just this page, so
+// a group with no rows here is still discoverable and correctly labelled.
 type ListResult struct {
-	Items      []Task
-	PageSize   int
-	Total      int
-	NextCursor string
+	Items       []Task
+	PageSize    int
+	Total       int
+	NextCursor  string
+	GroupCounts map[string]int
 }
 
 type Store interface {
@@ -185,13 +266,14 @@ func (i *Input) Valid() bool {
 func (i *Input) resolve() (string, resolvedDeadline, bool) {
 	i.ApplicationID = strings.TrimSpace(i.ApplicationID)
 	i.Title = strings.TrimSpace(i.Title)
+	i.Category = strings.TrimSpace(i.Category)
 	i.DuePrecision = strings.TrimSpace(i.DuePrecision)
 	i.DueDate = strings.TrimSpace(i.DueDate)
 	i.DueLocal = strings.TrimSpace(i.DueLocal)
 	i.TimeZone = strings.TrimSpace(i.TimeZone)
 	i.ReminderZone = strings.TrimSpace(i.ReminderZone)
 
-	if !applications.ValidID(i.ApplicationID) || !validTitle(i.Title) {
+	if !applications.ValidID(i.ApplicationID) || !validTitle(i.Title) || !validCategory(i.Category) {
 		return "", resolvedDeadline{}, false
 	}
 	if i.DuePrecision == "" {
@@ -319,13 +401,26 @@ func validStatus(value string) bool {
 	return value == StatusOpen || value == StatusDone || value == StatusCancelled
 }
 
+func validCategory(value string) bool {
+	return value == CategoryNone || value == CategoryReviewNeeded || value == CategoryWaitingOnEmployer
+}
+
+// nullableCategory keeps an uncategorized task as SQL NULL, so a legacy row and
+// a newly created task with no explicit category have exactly the same shape.
+func nullableCategory(value string) any {
+	if value == CategoryNone {
+		return nil
+	}
+	return value
+}
+
 // ParseQuery validates and normalizes raw list parameters. Unknown parameters,
 // an explicitly empty value and out-of-range page sizes are rejected instead
 // of being ignored or clamped, so a client bug cannot widen a result set.
 func ParseQuery(values url.Values) (Filter, error) {
 	for key := range values {
 		switch key {
-		case QueryFilter, QueryApplication, QueryCursor, QueryPageSize:
+		case QueryFilter, QueryApplication, QueryGroup, QueryCursor, QueryPageSize:
 		default:
 			return Filter{}, fmt.Errorf("unsupported task query parameter %q", key)
 		}
@@ -349,6 +444,13 @@ func ParseQuery(values url.Values) (Filter, error) {
 		default:
 			return Filter{}, fmt.Errorf("invalid %s", QueryFilter)
 		}
+	}
+	if values.Has(QueryGroup) {
+		group := values.Get(QueryGroup)
+		if !validGroup(group) {
+			return Filter{}, fmt.Errorf("invalid %s", QueryGroup)
+		}
+		filter.Group = group
 	}
 	if raw := values.Get(QueryPageSize); raw != "" {
 		size, err := strconv.Atoi(raw)
@@ -398,13 +500,19 @@ const taskCursorVersion = 1
 
 // cursorFilterHash binds a cursor to the view that produced it. Page size is
 // deliberately absent: it changes how many rows a page holds, not where the
-// sought position is.
+// sought position is. Group is added only when set, so a token minted for the
+// original mixed feed keeps its old hash and stays usable; a grouped token
+// cannot be replayed against another group (or the mixed feed).
 func (f Filter) cursorFilterHash() string {
 	view := FilterOpen
 	if f.ShowAll {
 		view = FilterAll
 	}
-	sum := sha256.Sum256([]byte("filter=" + view + "\x00application_id=" + f.ApplicationID))
+	seed := "filter=" + view + "\x00application_id=" + f.ApplicationID
+	if f.Group != "" {
+		seed += "\x00group=" + f.Group
+	}
+	sum := sha256.Sum256([]byte(seed))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
@@ -474,7 +582,7 @@ func (f Filter) decodeCursor(raw string) (Cursor, error) {
 // store reads the row. The complete deadline shape is re-validated after the
 // patch is merged with the stored task.
 func (i *PatchInput) Valid() bool {
-	if i.Title == nil && i.Status == nil && i.DuePrecision == nil && i.DueDate == nil && i.DueLocal == nil && i.TimeZone == nil && i.ReminderZone == nil {
+	if i.Title == nil && i.Status == nil && i.Category == nil && i.DuePrecision == nil && i.DueDate == nil && i.DueLocal == nil && i.TimeZone == nil && i.ReminderZone == nil {
 		return false
 	}
 	trim := func(value *string) string {
@@ -485,6 +593,9 @@ func (i *PatchInput) Valid() bool {
 		return false
 	}
 	if i.Status != nil && !validStatus(trim(i.Status)) {
+		return false
+	}
+	if i.Category != nil && !validCategory(trim(i.Category)) {
 		return false
 	}
 	if i.DuePrecision != nil {
@@ -509,6 +620,7 @@ type taskRow struct {
 	ApplicationID string
 	Title         string
 	Status        string
+	Category      string
 	Precision     string
 	Date          string
 	At            sql.NullTime
@@ -517,7 +629,7 @@ type taskRow struct {
 	CreatedAt     time.Time
 }
 
-const taskColumns = `id, application_id, title, status, due_precision,
+const taskColumns = `id, application_id, title, status, COALESCE(category, ''), due_precision,
 	COALESCE(to_char(due_date, 'YYYY-MM-DD'), ''), due_at, COALESCE(time_zone, ''),
 	COALESCE(reminder_zone, ''), created_at`
 
@@ -532,7 +644,7 @@ type scanner interface {
 
 func scanTask(row scanner) (Task, error) {
 	var raw taskRow
-	err := row.Scan(&raw.ID, &raw.ApplicationID, &raw.Title, &raw.Status, &raw.Precision,
+	err := row.Scan(&raw.ID, &raw.ApplicationID, &raw.Title, &raw.Status, &raw.Category, &raw.Precision,
 		&raw.Date, &raw.At, &raw.Zone, &raw.ReminderZone, &raw.CreatedAt)
 	if err != nil {
 		return Task{}, err
@@ -546,6 +658,7 @@ func taskFromRow(raw taskRow) Task {
 		ApplicationID: raw.ApplicationID,
 		Title:         raw.Title,
 		Status:        raw.Status,
+		Category:      raw.Category,
 		DuePrecision:  raw.Precision,
 		DueDate:       raw.Date,
 		TimeZone:      raw.Zone,
@@ -570,7 +683,7 @@ type taskPageRow struct {
 func scanTaskPage(row scanner) (taskPageRow, error) {
 	var raw taskRow
 	var page taskPageRow
-	err := row.Scan(&raw.ID, &raw.ApplicationID, &raw.Title, &raw.Status, &raw.Precision,
+	err := row.Scan(&raw.ID, &raw.ApplicationID, &raw.Title, &raw.Status, &raw.Category, &raw.Precision,
 		&raw.Date, &raw.At, &raw.Zone, &raw.ReminderZone, &raw.CreatedAt, &page.Day)
 	if err != nil {
 		return taskPageRow{}, err
@@ -708,11 +821,12 @@ func (s PostgresStore) Create(ctx context.Context, userID string, in Input) (Tas
 		// owner, so a guessed application id cannot attach a task to another
 		// account's record. No row means 404, never a database error.
 		row := q.QueryRowContext(ctx, `INSERT INTO tasks
-			(user_id, application_id, title, status, due_precision, due_date, due_at, time_zone, reminder_zone)
-			SELECT $1, $2, $3, '`+StatusOpen+`', $4, $5, $6, $7, $8
+			(user_id, application_id, title, status, category, due_precision, due_date, due_at, time_zone, reminder_zone)
+			SELECT $1, $2, $3, '`+StatusOpen+`', $4, $5, $6, $7, $8, $9
 			WHERE EXISTS (SELECT 1 FROM applications WHERE id = $2 AND user_id = $1)
 			RETURNING `+taskColumns,
-			userID, in.ApplicationID, in.Title, precision, deadline.date, deadline.instant, deadline.zone, deadline.reminderZone)
+			userID, in.ApplicationID, in.Title, nullableCategory(in.Category), precision,
+			deadline.date, deadline.instant, deadline.zone, deadline.reminderZone)
 		task, err := scanTask(row)
 		if errors.Is(err, sql.ErrNoRows) {
 			return Task{}, ErrNotFound
@@ -744,7 +858,10 @@ func (s PostgresStore) Create(ctx context.Context, userID string, in Input) (Tas
 
 func (s PostgresStore) List(ctx context.Context, userID string, filter Filter) (ListResult, error) {
 	filter.normalize()
-	result := ListResult{PageSize: filter.PageSize, Items: []Task{}}
+	result := ListResult{PageSize: filter.PageSize, Items: []Task{}, GroupCounts: make(map[string]int, len(todayGroups))}
+	for _, group := range todayGroups {
+		result.GroupCounts[group] = 0
+	}
 
 	// The count and the page share one read-only snapshot so the total always
 	// describes the rows this page can return, even under concurrent writes.
@@ -781,11 +898,58 @@ func (s PostgresStore) List(ctx context.Context, userID string, filter Filter) (
 		return result, nil
 	}
 
+	// One UTC cutoff for the whole request so counts, the group filter and the
+	// page agree even if midnight passes mid-query. The CASE mirrors
+	// GroupForTask exactly: a hard instant wins, then explicit categories,
+	// then the inclusive seven-day date window, then everything else.
+	groupTime := time.Now().UTC()
+	cutoff := groupTime.AddDate(0, 0, 7).Format("2006-01-02")
+	args = append(args, cutoff)
+	cutoffParam := strconv.Itoa(len(args))
+	groupCase := `CASE
+		WHEN due_precision = '` + PrecisionInstant + `' THEN '` + GroupMustDo + `'
+		WHEN category = '` + CategoryReviewNeeded + `' THEN '` + GroupReviewNeeded + `'
+		WHEN category = '` + CategoryWaitingOnEmployer + `' THEN '` + GroupWaitingOnEmployer + `'
+		WHEN due_precision = '` + PrecisionDate + `' AND due_date <= $` + cutoffParam + `::date THEN '` + GroupUpcoming + `'
+		ELSE '` + GroupOther + `' END`
+
+	// Counts cover the whole owner-scoped view, not this page: a category with
+	// no rows on page one is still discoverable and carries an honest count.
+	countRows, err := tx.QueryContext(ctx,
+		`SELECT `+groupCase+` AS grp, count(*) FROM tasks WHERE `+where+` GROUP BY grp`, args...)
+	if err != nil {
+		return ListResult{}, err
+	}
+	for countRows.Next() {
+		var group string
+		var count int
+		if err := countRows.Scan(&group, &count); err != nil {
+			countRows.Close()
+			return ListResult{}, err
+		}
+		result.GroupCounts[group] = count
+	}
+	if err := countRows.Err(); err != nil {
+		countRows.Close()
+		return ListResult{}, err
+	}
+	countRows.Close()
+	// A grouped request reports the group's total, not the mixed view's, so
+	// "showing N of M" never claims the page is a slice of the wrong set.
+	if filter.Group != "" {
+		result.Total = result.GroupCounts[filter.Group]
+	}
+
 	// Keyset (seek) pagination over the exact four-column sort key. Deadline
 	// day and due_at are compared ASC with their sentinels, then created_at and
 	// id DESC; one look-ahead row decides whether another page exists.
 	pageSQL := `SELECT ` + taskPageColumns + ` FROM tasks WHERE ` + where
-	pageArgs := append([]any{}, args...)
+	pageArgs := append([]any{}, args[:len(args)-1]...)
+	if filter.Group != "" {
+		pageArgs = append(pageArgs, cutoff)
+		pageSQL += ` AND (` + groupCase + `) = $` + strconv.Itoa(len(pageArgs)+1)
+		pageArgs = append(pageArgs, filter.Group)
+	}
 	if filter.After != nil {
 		n := len(pageArgs) + 1
 		pageArgs = append(pageArgs, filter.After.Day, filter.After.At, filter.After.CreatedAt, filter.After.ID)
@@ -825,6 +989,7 @@ func (s PostgresStore) List(ctx context.Context, userID string, filter Filter) (
 		page = page[:filter.PageSize]
 	}
 	for _, row := range page {
+		row.Task.TodayGroup = GroupForTask(row.Task, groupTime)
 		result.Items = append(result.Items, row.Task)
 	}
 	return result, nil
@@ -902,6 +1067,12 @@ func (s PostgresStore) Patch(ctx context.Context, userID, id string, input Patch
 	if input.Title != nil {
 		merged.Title = *input.Title
 	}
+	// A category is independent of the deadline shape: an explicit null-like ""
+	// clears it without touching title, status or any deadline field.
+	merged.Category = current.Category
+	if input.Category != nil {
+		merged.Category = strings.TrimSpace(*input.Category)
+	}
 	status := current.Status
 	if input.Status != nil {
 		status = *input.Status
@@ -922,10 +1093,11 @@ func (s PostgresStore) Patch(ctx context.Context, userID, id string, input Patch
 	}
 
 	updated, err := scanTask(tx.QueryRowContext(ctx, `UPDATE tasks SET
-		title = $3, status = $4, due_precision = $5, due_date = $6, due_at = $7, time_zone = $8, reminder_zone = $9
+		title = $3, status = $4, category = $5, due_precision = $6, due_date = $7, due_at = $8,
+		time_zone = $9, reminder_zone = $10
 		WHERE user_id = $1 AND id = $2 RETURNING `+taskColumns,
-		userID, id, merged.Title, strings.TrimSpace(status), precision,
-		deadline.date, deadline.instant, deadline.zone, deadline.reminderZone))
+		userID, id, merged.Title, strings.TrimSpace(status), nullableCategory(merged.Category),
+		precision, deadline.date, deadline.instant, deadline.zone, deadline.reminderZone))
 	if err != nil {
 		return Task{}, err
 	}

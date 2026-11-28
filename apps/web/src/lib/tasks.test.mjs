@@ -8,6 +8,7 @@ const task = (overrides = {}) => ({
   application_id: "a1",
   title: "Submit assessment",
   status: "open",
+  category: "",
   due_precision: "date",
   due_date: "2026-11-12",
   due_local: "",
@@ -118,4 +119,60 @@ test("an edited task's zone stays available in the choice list", () => {
   assert.ok(tasks.TIME_ZONE_CHOICES.includes("Asia/Kolkata"));
   assert.deepEqual(tasks.zoneChoices("Pacific/Fiji").slice(0, 1), ["Pacific/Fiji"]);
   assert.deepEqual(tasks.zoneChoices("UTC"), tasks.TIME_ZONE_CHOICES);
+});
+
+test("the server's group takes precedence over a skewed browser clock", () => {
+  const record = task({ due_date: "2026-12-05", today_group: "other" });
+  assert.equal(tasks.taskGroup(record, new Date("2026-11-28T12:00:00Z")), "other");
+});
+
+test("a hard deadline wins over a category; a category wins over a date-only deadline", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const hard = { ...task(), due_precision: "instant", due_at: "2026-11-29T09:00:00Z", time_zone: "UTC" };
+  // An exact time is a commitment: it is always discoverable in Must-do, even
+  // when the user also marked a category. The category stays on the task and
+  // is rendered separately on the card.
+  assert.equal(tasks.taskGroup(hard, now), "must_do");
+  assert.equal(tasks.taskGroup({ ...hard, category: "review_needed" }, now), "must_do");
+  assert.equal(tasks.taskGroup({ ...hard, category: "waiting_on_employer" }, now), "must_do");
+  // A date-only deadline has no cutoff time, so an explicit category still
+  // decides the group; this holds for legacy rows with no stored category too.
+  assert.equal(tasks.taskGroup({ ...task(), category: "review_needed" }, now), "review_needed");
+  assert.equal(tasks.taskGroup({ ...task(), category: "waiting_on_employer" }, now), "waiting_on_employer");
+  assert.equal(tasks.taskGroup({ ...task(), due_precision: "none", due_date: "", category: "review_needed" }, now), "review_needed");
+  assert.equal(tasks.categoryLabel("review_needed"), "Review needed");
+  assert.equal(tasks.categoryLabel("waiting_on_employer"), "Waiting on employer");
+  assert.equal(tasks.categoryLabel(""), "");
+});
+
+test("date precision decides the derived group; malformed and legacy deadlines stay visible", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  // Only a real YYYY-MM-DD enters the seven-day window; a date-looking string
+  // with a time is malformed and falls through to Other, never Must-do.
+  assert.equal(tasks.taskGroup(task({ due_precision: "date", due_date: "2026-12-01T09:00" }), now), "other");
+  assert.equal(tasks.taskGroup(task({ due_precision: "date", due_date: "2026-12-01" }), now), "upcoming");
+  assert.equal(tasks.taskGroup(task({ due_precision: "date", due_date: "2026-12-06" }), now), "other");
+  assert.equal(tasks.taskGroup(task({ due_precision: "none", due_date: "2026-12-01" }), now), "other");
+  // Preexisting data has no category column value: "" behaves like absent.
+  assert.equal(tasks.taskGroup({ id: "legacy", due_precision: "date", due_date: "2026-12-01" }, now), "upcoming");
+});
+
+test("Must-do and Upcoming (7 days) are derived from the deadline, not stored", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  assert.equal(tasks.taskGroup(task({ due_date: "2026-12-01" }), now), "upcoming");
+  assert.equal(tasks.taskGroup(task({ due_date: "2026-12-05" }), now), "upcoming"); // inclusive 7-day edge
+  assert.equal(tasks.taskGroup(task({ due_date: "2026-11-01" }), now), "upcoming"); // past still needs attention
+  assert.equal(tasks.taskGroup(task({ due_date: "2026-12-06" }), now), "other");
+  assert.equal(tasks.taskGroup(task({ due_precision: "none", due_date: "" }), now), "other");
+  // Derivation is relative to the supplied clock, never a built-in instant.
+  assert.equal(tasks.taskGroup(task({ due_date: "2026-12-06" }), new Date("2026-12-01T00:00:00Z")), "upcoming");
+});
+
+test("Today groups cover every task exactly once with honest labels", () => {
+  assert.deepEqual(tasks.TODAY_GROUPS.map((group) => group.key), [
+    "must_do", "review_needed", "upcoming", "waiting_on_employer", "other",
+  ]);
+  assert.match(tasks.TODAY_GROUPS.find((group) => group.key === "must_do").hint, /exact time/i);
+  assert.match(tasks.TODAY_GROUPS.find((group) => group.key === "upcoming").label, /7 days/i);
+  assert.match(tasks.TODAY_GROUPS.find((group) => group.key === "other").hint, /no deadline/i);
 });

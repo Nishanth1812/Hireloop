@@ -13,11 +13,11 @@ const appID = "11111111-1111-4111-8111-111111111111"
 type pageScanner struct{ created time.Time }
 
 func (s pageScanner) Scan(dest ...any) error {
-	if len(dest) != 11 {
-		return fmt.Errorf("expected 11 scan destinations, got %d", len(dest))
+	if len(dest) != 12 {
+		return fmt.Errorf("expected 12 scan destinations, got %d", len(dest))
 	}
-	*dest[9].(*time.Time) = s.created
-	*dest[10].(*string) = "infinity"
+	*dest[10].(*time.Time) = s.created
+	*dest[11].(*string) = "infinity"
 	return nil
 }
 
@@ -36,6 +36,11 @@ func TestDeadlinePrecisionIsValidatedAndKeptDistinct(t *testing.T) {
 		valid bool
 	}{
 		{"no deadline", Input{ApplicationID: appID, Title: "Reply to recruiter"}, true},
+		{"uncategorized", Input{ApplicationID: appID, Title: "Reply", Category: CategoryNone}, true},
+		{"review needed", Input{ApplicationID: appID, Title: "Review offer", Category: CategoryReviewNeeded}, true},
+		{"waiting on employer", Input{ApplicationID: appID, Title: "Follow up", Category: CategoryWaitingOnEmployer}, true},
+		{"unknown category", Input{ApplicationID: appID, Title: "Reply", Category: "urgent"}, false},
+		{"derived category is not storable", Input{ApplicationID: appID, Title: "Reply", Category: "must_do"}, false},
 		{"no deadline with stray time", Input{ApplicationID: appID, Title: "Reply", DueLocal: "2026-11-12T18:00"}, false},
 		{"date-only", Input{ApplicationID: appID, Title: "Submit form", DuePrecision: PrecisionDate, DueDate: "2026-11-12"}, true},
 		{"date-only with a time", Input{ApplicationID: appID, Title: "Submit form", DuePrecision: PrecisionDate, DueDate: "2026-11-12T18:00"}, false},
@@ -222,6 +227,130 @@ func TestPatchInputValid(t *testing.T) {
 	}
 	if title := (PatchInput{Title: ptr("  New title  ")}); title.Valid() && *title.Title != "New title" {
 		t.Fatalf("patch values are not trimmed: %q", *title.Title)
+	}
+}
+
+func TestCategoryIsTrimmedAndPreserved(t *testing.T) {
+	in := Input{ApplicationID: appID, Title: "Review the offer", Category: "  review_needed  "}
+	precision, _, ok := in.resolve()
+	if !ok || precision != PrecisionNone || in.Category != CategoryReviewNeeded {
+		t.Fatalf("resolve: %q %q %v", precision, in.Category, ok)
+	}
+	task := taskFromRow(taskRow{ID: "t1", Category: in.Category, Precision: PrecisionNone})
+	if task.Category != CategoryReviewNeeded {
+		t.Fatalf("category lost on read: %+v", task)
+	}
+	// An existing uncategorized task stays exactly that on a no-op field merge.
+	if uncategorized := taskFromRow(taskRow{ID: "t2", Precision: PrecisionNone}); uncategorized.Category != CategoryNone {
+		t.Fatalf("legacy task gained a category: %+v", uncategorized)
+	}
+}
+
+func TestPatchCategoryIsBounded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		category string
+		valid    bool
+	}{
+		"empty clears":     {CategoryNone, true},
+		"review needed":    {CategoryReviewNeeded, true},
+		"waiting":          {CategoryWaitingOnEmployer, true},
+		"unknown":          {"urgent", false},
+		"derived must-do":  {"must_do", false},
+		"derived upcoming": {"upcoming", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			patch := PatchInput{Category: ptr(tc.category)}
+			if got := patch.Valid(); got != tc.valid {
+				t.Fatalf("Valid(%q) = %v, want %v", tc.category, got, tc.valid)
+			}
+		})
+	}
+	if patch := (PatchInput{Category: ptr("  waiting_on_employer  ")}); !patch.Valid() || *patch.Category != CategoryWaitingOnEmployer {
+		t.Fatalf("category patch was not trimmed: %+v", patch)
+	}
+}
+
+// GroupForTask is the owner-scoped classification the SQL CASE mirrors. These
+// checks pin the precedence and the date window without a database.
+func TestGroupForTaskPrecedenceAndDatePrecision(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name      string
+		precision string
+		category  string
+		dueDate   string
+		want      string
+	}{
+		{"hard deadline", PrecisionInstant, CategoryNone, "", GroupMustDo},
+		{"hard deadline with review category", PrecisionInstant, CategoryReviewNeeded, "", GroupMustDo},
+		{"hard deadline with waiting category", PrecisionInstant, CategoryWaitingOnEmployer, "", GroupMustDo},
+		{"date with review category", PrecisionDate, CategoryReviewNeeded, "2026-12-01", GroupReviewNeeded},
+		{"no deadline with waiting category", PrecisionNone, CategoryWaitingOnEmployer, "", GroupWaitingOnEmployer},
+		{"uncategorized date within seven days", PrecisionDate, CategoryNone, "2026-12-05", GroupUpcoming},
+		{"past date still needs attention", PrecisionDate, CategoryNone, "2026-11-01", GroupUpcoming},
+		{"uncategorized date beyond seven days", PrecisionDate, CategoryNone, "2026-12-06", GroupOther},
+		{"no deadline", PrecisionNone, CategoryNone, "", GroupOther},
+		// A malformed date-looking value never becomes a deadline; preexisting
+		// rows with a stray due_date on a "none" task stay in Other.
+		{"date-looking string with a time", PrecisionDate, CategoryNone, "2026-12-01T09:00", GroupOther},
+		{"none with a stray date", PrecisionNone, CategoryNone, "2026-12-01", GroupOther},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			task := Task{DuePrecision: tc.precision, Category: tc.category, DueDate: tc.dueDate}
+			if got := GroupForTask(task, now); got != tc.want {
+				t.Fatalf("GroupForTask(%+v) = %q, want %q", task, got, tc.want)
+			}
+		})
+	}
+	// The derived window follows the supplied clock, not a stored instant.
+	task := Task{DuePrecision: PrecisionDate, DueDate: "2026-12-06"}
+	if got := GroupForTask(task, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)); got != GroupUpcoming {
+		t.Fatalf("later clock = %q, want upcoming", got)
+	}
+}
+
+func TestGroupQueryIsBoundedAndCursorStaysInItsGroup(t *testing.T) {
+	for _, raw := range []string{"?group=", "?group=urgent", "?group=must_do "} {
+		values, err := url.ParseQuery(strings.TrimPrefix(raw, "?"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ParseQuery(values); err == nil {
+			t.Errorf("%s was accepted", raw)
+		}
+	}
+	for _, group := range todayGroups {
+		filter, err := ParseQuery(url.Values{QueryGroup: {group}})
+		if err != nil || filter.Group != group {
+			t.Fatalf("group %q: %+v, %v", group, filter, err)
+		}
+	}
+	// A grouped token is bound to its group: replaying it in another group (or
+	// in the mixed feed) would skip or repeat rows without warning.
+	grouped := Filter{Group: GroupReviewNeeded, PageSize: 2}
+	token := grouped.encodeCursor("infinity", "-infinity", time.Now(), appID)
+	for name, values := range map[string]url.Values{
+		"same group":     {QueryGroup: {GroupReviewNeeded}, QueryCursor: {token}},
+		"other group":    {QueryGroup: {GroupWaitingOnEmployer}, QueryCursor: {token}},
+		"mixed feed":     {QueryCursor: {token}},
+		"other view":     {QueryGroup: {GroupReviewNeeded}, QueryFilter: {FilterAll}, QueryCursor: {token}},
+		"other owner id": {QueryApplication: {appID}, QueryCursor: {token}},
+	} {
+		_, err := ParseQuery(values)
+		if name == "same group" && err != nil {
+			t.Errorf("matching group cursor rejected: %v", err)
+		}
+		if name != "same group" && err == nil {
+			t.Errorf("%s: expected the cursor to be rejected", name)
+		}
+	}
+	// An ungrouped token keeps its original hash and still works, so existing
+	// clients paging the mixed feed are not broken by the new filter.
+	mixed := Filter{PageSize: 2}
+	mixedToken := mixed.encodeCursor("infinity", "-infinity", time.Now(), appID)
+	if _, err := ParseQuery(url.Values{QueryCursor: {mixedToken}}); err != nil {
+		t.Fatalf("legacy mixed-feed cursor rejected: %v", err)
 	}
 }
 

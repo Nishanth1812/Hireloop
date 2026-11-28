@@ -63,6 +63,7 @@ func (s *fakeTaskStore) Create(_ context.Context, owner string, input tasks.Inpu
 		ApplicationID: input.ApplicationID,
 		Title:         input.Title,
 		Status:        tasks.StatusOpen,
+		Category:      input.Category,
 		DuePrecision:  input.DuePrecision,
 		DueDate:       input.DueDate,
 		DueLocal:      input.DueLocal,
@@ -110,7 +111,24 @@ func (s *fakeTaskStore) List(_ context.Context, owner string, filter tasks.Filte
 			matching = append(matching, task)
 		}
 	}
-	result := tasks.ListResult{PageSize: filter.PageSize, Total: len(matching), Items: []tasks.Task{}}
+	// Counts describe the whole owner-scoped view, not one page. A group with
+	// no rows on this page is still discoverable through these counts.
+	counts := map[string]int{"must_do": 0, "review_needed": 0, "upcoming": 0, "waiting_on_employer": 0, "other": 0}
+	for _, task := range matching {
+		counts[tasks.GroupForTask(task, time.Now())]++
+	}
+	if filter.Group != "" {
+		grouped := []tasks.Task{}
+		for _, task := range matching {
+			if tasks.GroupForTask(task, time.Now()) == filter.Group {
+				grouped = append(grouped, task)
+			}
+		}
+		matching = grouped
+	}
+	result := tasks.ListResult{
+		PageSize: filter.PageSize, Total: len(matching), Items: []tasks.Task{}, GroupCounts: counts,
+	}
 	start := 0
 	if filter.After != nil {
 		// IDs are sequential in this fake, so the cursor's ID identifies the
@@ -174,6 +192,9 @@ func (s *fakeTaskStore) Patch(_ context.Context, owner, id string, input tasks.P
 		}
 		if input.Status != nil {
 			task.Status = *input.Status
+		}
+		if input.Category != nil {
+			task.Category = *input.Category
 		}
 		if input.DuePrecision != nil {
 			task.DuePrecision = *input.DuePrecision
@@ -457,6 +478,8 @@ func TestTaskValidationAndQueryAreBounded(t *testing.T) {
 		"half-hour overlap": fmt.Sprintf(`{"application_id":%q,"title":"x","due_precision":"instant","due_local":"2026-04-05T01:45","time_zone":"Australia/Lord_Howe"}`, taskAppID),
 		"oversized title":   fmt.Sprintf(`{"application_id":%q,"title":"%s"}`, taskAppID, strings.Repeat("x", 201)),
 		"nul in title":      fmt.Sprintf(`{"application_id":%q,"title":"x\u0000y"}`, taskAppID),
+		"unknown category":  fmt.Sprintf(`{"application_id":%q,"title":"x","category":"urgent"}`, taskAppID),
+		"derived category":  fmt.Sprintf(`{"application_id":%q,"title":"x","category":"must_do"}`, taskAppID),
 	}
 	for name, body := range badBodies {
 		if w := h.request(h.token, http.MethodPost, body, "/api/tasks"); w.Code != http.StatusBadRequest {
@@ -465,11 +488,13 @@ func TestTaskValidationAndQueryAreBounded(t *testing.T) {
 	}
 	const path = "/api/tasks/22222222-2222-4222-8222-000000000001"
 	for name, body := range map[string]string{
-		"empty patch":    `{}`,
-		"bad status":     `{"status":"paused"}`,
-		"bad precision":  `{"due_precision":"sometime"}`,
-		"trailing json":  `{"status":"done"}{}`,
-		"malformed json": `{"status":`,
+		"empty patch":      `{}`,
+		"bad status":       `{"status":"paused"}`,
+		"bad precision":    `{"due_precision":"sometime"}`,
+		"bad category":     `{"category":"urgent"}`,
+		"derived category": `{"category":"upcoming"}`,
+		"trailing json":    `{"status":"done"}{}`,
+		"malformed json":   `{"status":`,
 	} {
 		if w := h.request(h.token, http.MethodPatch, body, path); w.Code != http.StatusBadRequest {
 			t.Errorf("patch %s: %d %s", name, w.Code, w.Body.String())
@@ -506,6 +531,211 @@ func TestTaskValidationAndQueryAreBounded(t *testing.T) {
 	h.store.err = nil
 	if w := h.request(h.token, http.MethodGet, "", path); w.Code != http.StatusNotFound {
 		t.Fatalf("missing task: %d, want 404", w.Code)
+	}
+}
+
+func TestTaskCategoryRoundTripsWithoutTouchingDeadline(t *testing.T) {
+	h := newTaskHarness(t)
+	create := fmt.Sprintf(`{"application_id":%q,"title":"Review offer","category":"review_needed","due_precision":"date","due_date":"2026-11-30"}`, taskAppID)
+	response := h.request(h.token, http.MethodPost, create, "/api/tasks")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", response.Code, response.Body.String())
+	}
+	var created tasks.Task
+	if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Category != tasks.CategoryReviewNeeded || created.DueDate != "2026-11-30" {
+		t.Fatalf("created task = %+v, want review_needed with its date intact", created)
+	}
+	if h.store.lastInput.Category != tasks.CategoryReviewNeeded {
+		t.Fatalf("store received category %q", h.store.lastInput.Category)
+	}
+
+	var page struct {
+		Items []tasks.Task `json:"items"`
+	}
+	if err := json.Unmarshal(h.request(h.token, http.MethodGet, "", "/api/tasks").Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 || page.Items[0].Category != tasks.CategoryReviewNeeded {
+		t.Fatalf("list lost the category: %+v", page.Items)
+	}
+
+	patched := h.request(h.token, http.MethodPatch, `{"category":"waiting_on_employer"}`, taskPath(created.ID))
+	if patched.Code != http.StatusOK {
+		t.Fatalf("patch category: %d %s", patched.Code, patched.Body.String())
+	}
+	var updated tasks.Task
+	if err := json.Unmarshal(patched.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Category != tasks.CategoryWaitingOnEmployer || updated.DueDate != "2026-11-30" || updated.Title != "Review offer" {
+		t.Fatalf("patched task = %+v, want only the category changed", updated)
+	}
+
+	// Changing a deadline must not resurrect or discard an explicit category.
+	rescheduled := h.request(h.token, http.MethodPatch, `{"due_precision":"instant","due_local":"2026-11-30T09:00","time_zone":"UTC"}`, taskPath(created.ID))
+	if rescheduled.Code != http.StatusOK {
+		t.Fatalf("reschedule: %d %s", rescheduled.Code, rescheduled.Body.String())
+	}
+	if err := json.Unmarshal(rescheduled.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Category != tasks.CategoryWaitingOnEmployer || updated.DuePrecision != tasks.PrecisionInstant {
+		t.Fatalf("rescheduled task = %+v", updated)
+	}
+
+	cleared := h.request(h.token, http.MethodPatch, `{"category":""}`, taskPath(created.ID))
+	if cleared.Code != http.StatusOK {
+		t.Fatalf("clear category: %d %s", cleared.Code, cleared.Body.String())
+	}
+	if err := json.Unmarshal(cleared.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Category != tasks.CategoryNone {
+		t.Fatalf("cleared category = %q", updated.Category)
+	}
+}
+
+func TestTaskGroupFilterIsBoundedAndCountsEveryGroup(t *testing.T) {
+	h := newTaskHarness(t)
+	for _, body := range []string{
+		fmt.Sprintf(`{"application_id":%q,"title":"Review date","category":"review_needed","due_precision":"date","due_date":"2026-12-01"}`, taskAppID),
+		fmt.Sprintf(`{"application_id":%q,"title":"Hard with review","category":"review_needed","due_precision":"instant","due_local":"2026-12-01T09:00","time_zone":"UTC"}`, taskAppID),
+		fmt.Sprintf(`{"application_id":%q,"title":"Waiting","category":"waiting_on_employer"}`, taskAppID),
+	} {
+		if w := h.request(h.token, http.MethodPost, body, "/api/tasks"); w.Code != http.StatusCreated {
+			t.Fatalf("create: %d %s", w.Code, w.Body.String())
+		}
+	}
+	type envelope struct {
+		Items       []tasks.Task   `json:"items"`
+		Total       int            `json:"total"`
+		GroupCounts map[string]int `json:"group_counts"`
+	}
+	read := func(path string) envelope {
+		t.Helper()
+		response := h.request(h.token, http.MethodGet, "", path)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, response.Code, response.Body.String())
+		}
+		var page envelope
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+
+	mixed := read("/api/tasks")
+	for group, want := range map[string]int{
+		tasks.GroupMustDo: 1, tasks.GroupReviewNeeded: 1, tasks.GroupUpcoming: 0,
+		tasks.GroupWaitingOnEmployer: 1, tasks.GroupOther: 0,
+	} {
+		if mixed.GroupCounts[group] != want {
+			t.Fatalf("mixed group counts: %s = %d, want %d (%+v)", group, mixed.GroupCounts[group], want, mixed.GroupCounts)
+		}
+	}
+
+	// A hard deadline wins over the category, but the category stays on the row.
+	mustDo := read("/api/tasks?group=must_do")
+	if mustDo.Total != 1 || len(mustDo.Items) != 1 || mustDo.Items[0].Title != "Hard with review" ||
+		mustDo.Items[0].Category != tasks.CategoryReviewNeeded {
+		t.Fatalf("must_do page = %+v", mustDo)
+	}
+	review := read("/api/tasks?group=review_needed")
+	if review.Total != 1 || len(review.Items) != 1 || review.Items[0].Title != "Review date" {
+		t.Fatalf("review page = %+v", review)
+	}
+	waiting := read("/api/tasks?group=waiting_on_employer")
+	if waiting.Total != 1 || len(waiting.Items) != 1 || waiting.Items[0].Title != "Waiting" {
+		t.Fatalf("waiting page = %+v", waiting)
+	}
+	if empty := read("/api/tasks?group=upcoming"); empty.Total != 0 || len(empty.Items) != 0 {
+		t.Fatalf("empty group page = %+v", empty)
+	}
+	if w := h.request(h.token, http.MethodGet, "", "/api/tasks?group=urgent"); w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown group: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTaskGroupPagesThroughEveryMatchingRowWithoutLeaking(t *testing.T) {
+	h := newTaskHarness(t)
+	for i := 0; i < 5; i++ {
+		body := fmt.Sprintf(`{"application_id":%q,"title":"Review %d","category":"review_needed"}`, taskAppID, i)
+		if w := h.request(h.token, http.MethodPost, body, "/api/tasks"); w.Code != http.StatusCreated {
+			t.Fatalf("create review %d: %d %s", i, w.Code, w.Body.String())
+		}
+	}
+	if w := h.request(h.token, http.MethodPost,
+		fmt.Sprintf(`{"application_id":%q,"title":"Waiting","category":"waiting_on_employer"}`, taskAppID),
+		"/api/tasks"); w.Code != http.StatusCreated {
+		t.Fatalf("create waiting: %d %s", w.Code, w.Body.String())
+	}
+	if w := h.request(h.tokenB, http.MethodPost,
+		fmt.Sprintf(`{"application_id":%q,"title":"Other owner review","category":"review_needed"}`, taskAppID),
+		"/api/tasks"); w.Code != http.StatusCreated {
+		t.Fatalf("create other owner: %d %s", w.Code, w.Body.String())
+	}
+	type envelope struct {
+		Items      []tasks.Task `json:"items"`
+		Total      int          `json:"total"`
+		NextCursor *string      `json:"next_cursor"`
+	}
+	read := func(token, path string) envelope {
+		t.Helper()
+		w := h.request(token, http.MethodGet, "", path)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, w.Code, w.Body.String())
+		}
+		var result envelope
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+
+	seen := map[string]bool{}
+	cursor := ""
+	for page, wantCount := range []int{2, 2, 1} {
+		path := "/api/tasks?group=review_needed&page_size=2"
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		result := read(h.token, path)
+		if result.Total != 5 || len(result.Items) != wantCount {
+			t.Fatalf("page %d = %+v", page, result)
+		}
+		for _, task := range result.Items {
+			if seen[task.ID] {
+				t.Fatalf("page %d repeated task %s", page, task.ID)
+			}
+			if task.Category != tasks.CategoryReviewNeeded {
+				t.Fatalf("page %d leaked category %q", page, task.Category)
+			}
+			seen[task.ID] = true
+		}
+		if page == 2 {
+			if result.NextCursor != nil {
+				t.Fatal("last group page still has a continuation cursor")
+			}
+		} else if result.NextCursor == nil || *result.NextCursor == "" {
+			t.Fatalf("group page %d has no continuation cursor", page)
+		} else {
+			cursor = *result.NextCursor
+		}
+	}
+	if len(seen) != 5 {
+		t.Fatalf("walked %d distinct review tasks, want 5", len(seen))
+	}
+	// The token is bound to the group that minted it. It is not signed, but a
+	// grouped read is still owner-scoped: the other owner sees only their task.
+	if w := h.request(h.token, http.MethodGet, "", "/api/tasks?group=waiting_on_employer&cursor="+url.QueryEscape(cursor)); w.Code != http.StatusBadRequest {
+		t.Fatalf("cursor replayed in another group: %d %s", w.Code, w.Body.String())
+	}
+	theirs := read(h.tokenB, "/api/tasks?group=review_needed")
+	if theirs.Total != 1 || len(theirs.Items) != 1 || theirs.Items[0].Title != "Other owner review" || seen[theirs.Items[0].ID] {
+		t.Fatalf("grouped list crossed owners: %+v", theirs)
 	}
 }
 

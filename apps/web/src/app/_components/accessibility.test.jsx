@@ -364,10 +364,13 @@ function todayProps(overrides = {}) {
     loading: false,
     loadError: false,
     showAll: false,
+    group: "",
+    groupCounts: {},
     busyId: "",
     reminderStatusAvailable: false,
     reminderStatus: undefined,
     onToggleFinished: noop,
+    onGroupChange: noop,
     onPrevious: noop,
     onNext: noop,
     onEdit: noop,
@@ -437,6 +440,100 @@ test("date-only and exact deadline controls are distinct and labelled", async ()
   expect(zone.hasAttribute("required")).toBe(true);
   expect([...zone.options].some((option) => option.value === "")).toBe(true);
   expect(container.querySelector("#task-due-date")).toBeNull();
+});
+
+test("task form offers only the two stored categories and pre-fills an edit", async () => {
+  await render(<TaskForm {...taskFormProps({ task: { ...dateTask, category: "review_needed" } })} />);
+  const select = container.querySelector("#task-category");
+  expect(select).not.toBeNull();
+  assertFocusableWithName(select);
+  expect(container.querySelector('label[for="task-category"]')).not.toBeNull();
+  expect([...select.options].map((option) => option.value)).toEqual(["", "review_needed", "waiting_on_employer"]);
+  expect(select.value).toBe("review_needed");
+  expect(container.textContent).toMatch(/derived from the deadline/i);
+  expect(container.textContent).toMatch(/exact-time deadline always appears in Must-do/i);
+});
+
+test("Today groups each open action under its explicit or derived category", async () => {
+  const day = (offset) => new Date(Date.now() + offset * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const tasks = [
+    { ...dateTask, id: "m1", title: "Hard deadline", due_precision: "instant",
+      due_at: `${day(2)}T09:00:00Z`, due_local: "", time_zone: "UTC" },
+    { ...dateTask, id: "m2", title: "Categorised hard deadline", category: "review_needed",
+      due_precision: "instant", due_at: `${day(3)}T09:00:00Z`, due_local: "", time_zone: "UTC" },
+    { ...dateTask, id: "r1", title: "Needs review", category: "review_needed" },
+    { ...dateTask, id: "u1", title: "Due soon", due_date: day(4) },
+    { ...dateTask, id: "w1", title: "Awaiting employer", category: "waiting_on_employer" },
+    { ...dateTask, id: "o1", title: "No deadline", due_precision: "none", due_date: "" },
+  ];
+  await render(<TodayPanel {...todayProps({ tasks })} />);
+  const sections = [...container.querySelectorAll(".today-group")];
+  const names = sections.map((section) => section.querySelector("h3").textContent.trim());
+  expect(names).toEqual(["Must-do", "Review needed", "Upcoming (7 days)", "Waiting on employer", "Other actions"]);
+  for (const section of sections) {
+    const heading = section.querySelector("h3");
+    expect(section.getAttribute("aria-labelledby")).toBe(heading.id);
+  }
+  const expectedBySection = {
+    "Must-do": ["Hard deadline", "Categorised hard deadline"],
+    "Review needed": ["Needs review"],
+    "Upcoming (7 days)": ["Due soon"],
+    "Waiting on employer": ["Awaiting employer"],
+    "Other actions": ["No deadline"],
+  };
+  for (const section of sections) {
+    const name = section.querySelector("h3").textContent.trim();
+    for (const title of expectedBySection[name]) expect(section.textContent).toContain(title);
+  }
+  // A hard deadline with a category stays in Must-do, but its category is not
+  // lost: it is visible on the card so the user's decision is still honoured.
+  const categorised = [...container.querySelectorAll(".task-row")]
+    .find((row) => row.textContent.includes("Categorised hard deadline"));
+  expect(categorised.textContent).toMatch(/Category: Review needed/);
+  const plain = [...container.querySelectorAll(".task-row")]
+    .find((row) => row.textContent.includes("Hard deadline") && !row.textContent.includes("Categorised"));
+  expect(plain.textContent).not.toMatch(/Category:/);
+  // Every open task is still rendered exactly once, with its honest deadline.
+  expect(container.querySelectorAll(".task-row")).toHaveLength(tasks.length);
+  expect(container.textContent).toMatch(/cutoff time unspecified/i);
+});
+
+test("Today exposes every group with server counts, even groups absent from this page", async () => {
+  let selected = "";
+  const groupCounts = { must_do: 1, review_needed: 3, upcoming: 0, waiting_on_employer: 2, other: 0 };
+  await render(<TodayPanel {...todayProps({
+    groupCounts, onGroupChange: (group) => { selected = group; },
+  })} />);
+  const nav = container.querySelector("nav.group-nav");
+  expect(nav).not.toBeNull();
+  expect(nav.getAttribute("aria-label")).toMatch(/today groups/i);
+  const tabs = [...nav.querySelectorAll("button")];
+  expect(tabs.map((tab) => tab.textContent.trim())).toEqual([
+    "All actions 6", "Must-do 1", "Review needed 3", "Upcoming (7 days) 0", "Waiting on employer 2", "Other actions 0",
+  ]);
+  for (const tab of tabs) assertFocusableWithName(tab);
+  expect(tabs[0].getAttribute("aria-pressed")).toBe("true");
+  // A category with no row on this page is still discoverable and clickable.
+  await act(async () => tabs[2].click());
+  expect(selected).toBe("review_needed");
+});
+
+test("a selected group renders only that server-filtered group's bounded page", async () => {
+  const review = { ...dateTask, id: "r1", title: "Needs review", category: "review_needed" };
+  const hard = { ...dateTask, id: "m1", title: "Hard deadline", due_precision: "instant",
+    due_at: "2026-12-01T09:00:00Z", time_zone: "UTC" };
+  // A grouped response is already server-filtered: its page holds only that
+  // group's rows (the hard deadline lives on a different group's page).
+  await render(<TodayPanel {...todayProps({
+    tasks: [review], group: "review_needed", total: 1,
+    groupCounts: { must_do: 1, review_needed: 1, upcoming: 0, waiting_on_employer: 0, other: 0 },
+  })} />);
+  const sections = [...container.querySelectorAll(".today-group")];
+  expect(sections.map((section) => section.querySelector("h3").textContent.trim())).toEqual(["Review needed"]);
+  expect(sections[0].textContent).toContain("Needs review");
+  expect([...container.querySelectorAll(".task-row")]
+    .some((row) => row.textContent.includes(hard.title))).toBe(false);
+  expect(container.querySelector("nav.group-nav button[aria-pressed='true']").textContent).toMatch(/Review needed/);
 });
 
 test("Today cards name every action control and state the date-only precision", async () => {

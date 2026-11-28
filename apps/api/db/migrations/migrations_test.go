@@ -478,6 +478,36 @@ func TestDateApproxRemindersMigrationIsAdditive(t *testing.T) {
 	}
 }
 
+// TestTaskCategoriesMigrationIsAdditive pins migration 021: it stores only the
+// two explicit user categories in one nullable column, so legacy tasks stay
+// uncategorized with no backfill and derived groups are never persisted.
+func TestTaskCategoriesMigrationIsAdditive(t *testing.T) {
+	applied := migrationStatements(t, 21)
+	for _, fragment := range []string{
+		"ALTER TABLE public.tasks",
+		"ADD COLUMN category text CHECK",
+		"category IS NULL OR category IN ('review_needed', 'waiting_on_employer')",
+	} {
+		if !strings.Contains(applied, fragment) {
+			t.Errorf("migration 021 is missing %q", fragment)
+		}
+	}
+	for _, forbidden := range []string{
+		"DROP TABLE",
+		"DROP COLUMN",
+		"DELETE FROM",
+		"UPDATE public.",
+		"INSERT INTO",
+	} {
+		if strings.Contains(applied, forbidden) {
+			t.Errorf("migration 021 must not contain %q", forbidden)
+		}
+	}
+	if !strings.Contains(rawMigration(t, 21), "Rollback:") {
+		t.Error("migration 021 must document how to reverse it")
+	}
+}
+
 // TestApplicationTrackingMigrationIsAdditive pins migration 016: the status
 // check is widened (existing saved/applied rows map to themselves), and a new
 // owner-scoped event ledger is created with RLS and a cascading FK. No existing

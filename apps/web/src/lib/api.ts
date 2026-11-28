@@ -384,6 +384,13 @@ export function listEvents(token: string, id: string, cursor: string | null = nu
 
 export type TaskStatus = "open" | "done" | "cancelled";
 export type TaskPrecision = "none" | "date" | "instant";
+// Only these two categories are stored. "" means uncategorized: the Today view
+// derives Must-do and Upcoming (7 days) from the deadline instead.
+export type TaskCategory = "" | "review_needed" | "waiting_on_employer";
+
+export function toCategory(value: string): TaskCategory {
+  return value === "review_needed" || value === "waiting_on_employer" ? value : "";
+}
 
 // A task keeps its deadline precision on the wire. Date-only deadlines have a
 // due_date and no time or zone; exact deadlines have a UTC due_at plus the
@@ -395,6 +402,8 @@ export type Task = {
   application_id: string;
   title: string;
   status: TaskStatus;
+  category: TaskCategory;
+  today_group?: "must_do" | "review_needed" | "upcoming" | "waiting_on_employer" | "other";
   due_precision: TaskPrecision;
   due_date: string;
   due_local: string;
@@ -413,6 +422,7 @@ export type ReminderJobStatus = {
 export type TaskInput = {
   application_id: string;
   title: string;
+  category?: TaskCategory;
   due_precision: TaskPrecision;
   due_date?: string;
   due_local?: string;
@@ -420,26 +430,31 @@ export type TaskInput = {
   reminder_zone?: string;
 };
 
-export type TaskPatch = Partial<Pick<Task, "title" | "status" | "due_precision" | "due_date" | "due_local" | "time_zone" | "reminder_zone">>;
+export type TaskPatch = Partial<Pick<Task, "title" | "status" | "category" | "due_precision" | "due_date" | "due_local" | "time_zone" | "reminder_zone">>;
 
 // TaskPage is the API's bounded keyset page. total counts every row matching
 // the view (open only by default), so the Today panel never treats one page
-// as the whole list. next_cursor is an opaque position or null on the last page.
+// as the whole list. group_counts counts every Today group for the whole view,
+// not just this page, so a category with no rows here is still discoverable.
+// next_cursor is an opaque position or null on the last page.
 export type TaskPage = {
   items: Task[];
   page_size: number;
   total: number;
   next_cursor: string | null;
+  group_counts: Record<string, number>;
   reminder_status?: Record<string, ReminderJobStatus[]>;
 };
 
 // listTasks fetches one page. The cursor is the API's opaque next_cursor;
-// null (or omitted) requests the first page. The view is sent with the cursor
-// so the API can reject a token minted for a different filter set.
-export function listTasks(token: string, showAll = false, cursor: string | null = null): Promise<TaskPage> {
+// null (or omitted) requests the first page. The view and group are sent with
+// the cursor so the API can reject a token minted for a different filter set.
+// group is last to keep older three-argument callers working unchanged.
+export function listTasks(token: string, showAll = false, cursor: string | null = null, group = ""): Promise<TaskPage> {
   const params = new URLSearchParams();
   if (cursor) params.set("cursor", cursor);
   if (showAll) params.set("filter", "all");
+  if (group) params.set("group", group);
   const query = params.toString();
   return request(`/api/tasks${query ? `?${query}` : ""}`, token);
 }

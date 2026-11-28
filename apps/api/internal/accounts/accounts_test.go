@@ -250,6 +250,14 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 	defer cancel()
 	target := seedOwner(t, ctx, db, "export_target", true)
 	control := seedOwner(t, ctx, db, "export_control", true)
+	// The explicit category is stored on the task and must survive export,
+	// including the owner-key variant where the row belongs to the Supabase id.
+	const category = "review_needed"
+	if _, err := db.ExecContext(ctx,
+		`UPDATE tasks SET category = $1 WHERE user_id = ANY($2::text[]) AND title = 'Instant task'`,
+		category, []string{target.subject, target.supabaseID}); err != nil {
+		t.Fatalf("seed task category: %v", err)
+	}
 	// The unverified "address used to apply" is stored per application and must
 	// be exported with it, for both owner-key variants.
 	const appliedWith = "applied-with@example.test"
@@ -285,17 +293,23 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 	if len(export.Tasks) != 2 {
 		t.Fatalf("tasks = %d, want 2", len(export.Tasks))
 	}
-	foundDate, foundInstant := false, false
+	foundDate, foundInstant, foundCategory := false, false, false
 	for _, task := range export.Tasks {
 		if task.DuePrecision == "date" && task.DueDate != "" {
 			foundDate = true
+			if task.Category != "" {
+				t.Fatalf("uncategorized task gained a category: %+v", task)
+			}
 		}
 		if task.DuePrecision == "instant" && task.DueAt != "" && task.TimeZone != "" {
 			foundInstant = true
+			if task.Category == category {
+				foundCategory = true
+			}
 		}
 	}
-	if !foundInstant || !foundDate {
-		t.Fatalf("deadline representations were not preserved: %+v", export.Tasks)
+	if !foundInstant || !foundDate || !foundCategory {
+		t.Fatalf("deadline representations or category were not preserved: %+v", export.Tasks)
 	}
 	if len(export.NotificationSettings) != 1 || export.NotificationSettings[0].RemindersEnabled {
 		t.Fatalf("notification settings = %+v", export.NotificationSettings)

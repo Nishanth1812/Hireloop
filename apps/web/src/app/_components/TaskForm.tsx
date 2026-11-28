@@ -37,6 +37,14 @@ export function TaskForm({ application, task, applications, saving, onSave, onCa
         <input id="task-title-input" name="title" maxLength={200} required autoFocus={autoFocus}
           defaultValue={task?.title} placeholder="e.g. Submit the online assessment" />
 
+        <label htmlFor="task-category">Category</label>
+        <select id="task-category" name="category" defaultValue={task?.category ?? ""} disabled={saving}>
+          <option value="">Uncategorized (grouped by deadline)</option>
+          <option value="review_needed">Review needed</option>
+          <option value="waiting_on_employer">Waiting on employer</option>
+        </select>
+        <p className="field-hint">Must-do and Upcoming (7 days) are derived from the deadline, not stored. An exact-time deadline always appears in Must-do, even with a category — the category stays visible on the card. Review needed and Waiting on employer place an action with no exact time in that group.</p>
+
         <label htmlFor="task-precision">Deadline</label>
         <select id="task-precision" name="due_precision" value={precision}
           onChange={(event) => setPrecision(event.target.value as TaskPrecision)} disabled={saving}>

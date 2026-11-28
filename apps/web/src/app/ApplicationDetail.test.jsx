@@ -435,7 +435,7 @@ test("a task can be added bound to this application", async () => {
   });
   const form = titleInput.closest("form");
   await act(async () => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
-  expect(posted).toEqual({ application_id: "app-1", title: "Submit assessment", due_precision: "none" });
+  expect(posted).toEqual({ application_id: "app-1", title: "Submit assessment", category: "", due_precision: "none" });
   expect(noticeText()).toContain("Task added.");
   expect(container.textContent).toContain("Submit assessment");
 });

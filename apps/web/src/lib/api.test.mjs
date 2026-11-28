@@ -295,6 +295,31 @@ test("listTasks sends the token, the view and the cursor, and reads the page env
   }
 });
 
+test("listTasks sends a group with its cursor so a token cannot be replayed in another group", async () => {
+  const originalFetch = globalThis.fetch;
+  let request;
+  globalThis.fetch = async (url, options) => {
+    request = { url, options };
+    return Response.json({
+      items: [], page_size: 25, total: 0, next_cursor: null,
+      group_counts: { must_do: 1, review_needed: 3, upcoming: 0, waiting_on_employer: 0, other: 2 },
+    });
+  };
+  try {
+    const result = await api.listTasks("access-token", false, "group-cursor", "review_needed");
+    const url = new URL(request.url, "http://localhost");
+    assert.equal(url.searchParams.get("group"), "review_needed");
+    assert.equal(url.searchParams.get("cursor"), "group-cursor");
+    assert.equal(url.searchParams.has("filter"), false);
+    assert.equal(result.group_counts.review_needed, 3);
+    // Older three-argument callers still request the mixed feed.
+    await api.listTasks("access-token");
+    assert.equal(new URL(request.url, "http://localhost").searchParams.has("group"), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("createTask posts the full deadline shape as JSON", async () => {
   const originalFetch = globalThis.fetch;
   let request;

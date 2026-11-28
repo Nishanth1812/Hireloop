@@ -5,6 +5,7 @@ import type { FormEvent, ReactNode } from "react";
 import Link from "next/link";
 import { SignOutButton } from "@clerk/nextjs";
 import type { Application, ApplicationFilters, ApplicationPage, Task, TaskPage } from "@/lib/api";
+import type { TodayView } from "@/lib/tasks";
 import { ApplicationCaptureForm } from "./ApplicationCaptureForm";
 import { ApplicationEditForm } from "./ApplicationEditForm";
 import { AccountDataControls } from "./AccountDataControls";
@@ -36,6 +37,7 @@ type Props = {
   taskLoading: boolean;
   taskLoadError: boolean;
   tasksShowAll: boolean;
+  taskGroup: TodayView;
   taskBusyId: string;
   taskDraft: TaskDraft | null;
   error: string;
@@ -60,6 +62,7 @@ type Props = {
   onPrevious: () => void;
   onNext: () => void;
   onToggleFinished: () => void;
+  onTaskGroupChange: (group: TodayView) => void;
   onTaskPrevious: () => void;
   onTaskNext: () => void;
   onRetryApplications: () => void;
@@ -77,11 +80,11 @@ type Props = {
 
 export function ApplicationDashboard({
   email, result, filters, page, hasPrevious, hasNext, loading, loadError, saving, busyId, editingApplication,
-  taskPage, taskPageIndex, taskHasPrevious, taskHasNext, taskLoading, taskLoadError, tasksShowAll, taskBusyId, taskDraft, error, notice,
+  taskPage, taskPageIndex, taskHasPrevious, taskHasNext, taskLoading, taskLoadError, tasksShowAll, taskGroup, taskBusyId, taskDraft, error, notice,
   notificationEnabled, notificationLoading, notificationSaving, notificationError, notificationNotice, onNotificationChange,
   accountGetToken, onAccountDeletionAccepted,
   onCreate, onStatusChange, onEdit, onCancelEdit, onSaveEdit, onRemove, onAddTask, onApplyFilters, onClearFilters,
-  onPrevious, onNext, onToggleFinished, onTaskPrevious, onTaskNext, onRetryApplications, onRetryTasks, onEditTask, onSaveTask, onCancelTaskEdit, onCompleteTask, onCancelTask, onExport,
+  onPrevious, onNext, onToggleFinished, onTaskGroupChange, onTaskPrevious, onTaskNext, onRetryApplications, onRetryTasks, onEditTask, onSaveTask, onCancelTaskEdit, onCompleteTask, onCancelTask, onExport,
   csvImportOpen, onOpenCsvImport, csvImportPanel,
 }: Props) {
   // The list total respects every active filter; stage counts span all stages.
@@ -181,8 +184,11 @@ export function ApplicationDashboard({
         loading={taskLoading}
         loadError={taskLoadError}
         showAll={tasksShowAll}
+        group={taskGroup}
+        groupCounts={taskPage.group_counts}
         busyId={taskBusyId}
         onToggleFinished={onToggleFinished}
+        onGroupChange={onTaskGroupChange}
         onPrevious={onTaskPrevious}
         onNext={onTaskNext}
         onEdit={onEditTask}

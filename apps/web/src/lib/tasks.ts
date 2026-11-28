@@ -1,4 +1,4 @@
-import type { Task } from "./api";
+import type { Task, TaskCategory } from "./api";
 
 // Date-only values are rendered from their parts in UTC so no local offset can
 // shift the day or invent a time the user never gave.
@@ -30,6 +30,61 @@ export function formatInstant(dueAt: string, zone: string): { when: string; zone
   const when = `${part("day")} ${part("month")} ${part("year")}, ${part("hour")}:${part("minute")}`;
   const offset = part("timeZoneName").replace("GMT", "UTC");
   return { when, zoneLabel: offset ? `${zone} (${offset})` : zone };
+}
+
+// Today groups. Only review_needed and waiting_on_employer are stored on the
+// task; must_do and upcoming are derived from the deadline on every render so
+// they can never go stale as time passes or a deadline is rescheduled. `other`
+// keeps uncategorized tasks with no deadline (or a date beyond the window)
+// visible instead of silently dropping them. The server pages each group
+// independently; these keys are the wire values of its `group` filter.
+export type TodayGroup = "must_do" | "review_needed" | "upcoming" | "waiting_on_employer" | "other";
+export type TodayView = "" | TodayGroup; // "" is the mixed, deadline-ordered feed
+
+export const TODAY_GROUPS: { key: TodayGroup; label: string; hint: string }[] = [
+  { key: "must_do", label: "Must-do", hint: "Hard deadlines with an exact time, soonest first. A hard deadline stays here even if you marked a category; the category is shown on the card." },
+  { key: "review_needed", label: "Review needed", hint: "Actions you marked for review. A hard deadline moves the action to Must-do instead." },
+  { key: "upcoming", label: "Upcoming (7 days)", hint: "Uncategorized date-only deadlines due within seven days, or already past. No cutoff time was recorded. A hard deadline moves the action to Must-do." },
+  { key: "waiting_on_employer", label: "Waiting on employer", hint: "Actions you marked as waiting on an employer. A hard deadline moves the action to Must-do instead." },
+  { key: "other", label: "Other actions", hint: "No deadline, or a date-only deadline more than seven days away." },
+];
+
+export function categoryLabel(category: TaskCategory): string {
+  return category === "review_needed" ? "Review needed"
+    : category === "waiting_on_employer" ? "Waiting on employer" : "";
+}
+
+const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+
+function utcDay(value: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return null;
+  const [year, month, day] = match.slice(1).map(Number);
+  const parsed = Date.UTC(year, month - 1, day);
+  const date = new Date(parsed);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  return parsed;
+}
+
+// A date-only deadline is compared as a calendar day in UTC: both sides are
+// day values with no time or zone, so no local offset can invent a cutoff.
+export function taskGroup(task: Task, now: Date = new Date()): TodayGroup {
+  if (task.today_group) return task.today_group;
+  // A hard deadline is a commitment with an exact time: it always appears in
+  // Must-do so it can never be hidden by a category. The category stays on the
+  // task and is shown on its card. An explicit category still wins over a
+  // date-only deadline, which has no cutoff time to compete with it.
+  if (task.due_precision === "instant") return "must_do";
+  if (task.category === "review_needed") return "review_needed";
+  if (task.category === "waiting_on_employer") return "waiting_on_employer";
+  if (task.due_precision === "date") {
+    const due = utcDay(task.due_date);
+    const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    // Past date-only deadlines stay in Upcoming: they still need attention and
+    // must never disappear just because their day has passed.
+    if (due !== null && due - today <= sevenDaysMs) return "upcoming";
+  }
+  return "other";
 }
 
 export function deadlineText(task: Task): { when: string; detail: string; reminder: string } {

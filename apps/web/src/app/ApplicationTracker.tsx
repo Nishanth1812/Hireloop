@@ -18,12 +18,14 @@ import {
   patchNotificationSettings,
   patchTask,
   taskIcsUrl,
+  toCategory,
   toChannel,
 } from "@/lib/api";
 import type {
   Application, ApplicationFilters, ApplicationPage, ApplicationPatch, Task, TaskInput, TaskPage, TaskPatch, TaskStatus,
 } from "@/lib/api";
 import { browserTimeZone, localDeadlineIssue } from "@/lib/tasks";
+import type { TodayView } from "@/lib/tasks";
 import { ApplicationDashboard } from "./_components/ApplicationDashboard";
 import type { TaskDraft } from "./_components/ApplicationDashboard";
 import { CSVImportReview } from "./_components/CSVImportReview";
@@ -42,7 +44,7 @@ const firstPage: ApplicationPage = {
   next_cursor: null,
 };
 
-const firstTaskPage: TaskPage = { items: [], page_size: 25, total: 0, next_cursor: null };
+const firstTaskPage: TaskPage = { items: [], page_size: 25, total: 0, next_cursor: null, group_counts: {} };
 
 // Keys are the CSV API's allowed application targets. The review component
 // maps each key to a column index; that mapping is sent to the API unchanged.
@@ -116,6 +118,10 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
   const [taskLoading, setTaskLoading] = useState(session !== null);
   const [taskLoadError, setTaskLoadError] = useState(false);
   const [tasksShowAll, setTasksShowAll] = useState(false);
+  // Each Today group is a separate bounded, server-backed feed with its own
+  // cursor trail. "" is the mixed deadline-ordered view; switching groups
+  // restarts at page one because a cursor is bound to the group that minted it.
+  const [taskGroup, setTaskGroup] = useState<TodayView>("");
   const [taskReloadKey, setTaskReloadKey] = useState(0);
   const [taskBusyId, setTaskBusyId] = useState("");
   const [taskDraft, setTaskDraft] = useState<TaskDraft | null>(null);
@@ -194,7 +200,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
         const token = await session.getToken();
         if (cancelled) return;
         if (!token) throw new Error("Your session is unavailable. Please sign in again.");
-        const next = await listTasks(token, tasksShowAll, taskCursor);
+        const next = await listTasks(token, tasksShowAll, taskCursor, taskGroup);
         if (cancelled) return;
         if (next.items.length === 0 && taskPageIndex > 0) {
           steppingBack = true;
@@ -216,7 +222,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     return () => {
       cancelled = true;
     };
-  }, [session, tasksShowAll, taskCursor, taskPageIndex, taskReloadKey]);
+  }, [session, tasksShowAll, taskGroup, taskCursor, taskPageIndex, taskReloadKey]);
 
   useEffect(() => {
     if (!session) return;
@@ -345,6 +351,13 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     setTaskHistory([null]);
     setTaskPageIndex(0);
     setTasksShowAll((value) => !value);
+  }
+
+  function changeTaskGroup(group: TodayView) {
+    if (group === taskGroup) return;
+    setTaskHistory([null]);
+    setTaskPageIndex(0);
+    setTaskGroup(group);
   }
 
   function goPreviousTask() {
@@ -554,7 +567,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
       return;
     }
     const precision = String(data.get("due_precision") ?? "none") as Task["due_precision"];
-    const fields: TaskPatch = { title, due_precision: precision };
+    const fields: TaskPatch = { title, category: toCategory(String(data.get("category") ?? "")), due_precision: precision };
     if (precision === "date") {
       fields.due_date = String(data.get("due_date") ?? "").trim();
       if (!fields.due_date) {
@@ -604,6 +617,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
         const input: TaskInput = {
           application_id: String(data.get("application_id") ?? ""),
           title,
+          category: fields.category,
           due_precision: precision,
           ...(precision === "date" ? { due_date: fields.due_date } : {}),
           ...(precision === "date" && fields.reminder_zone ? { reminder_zone: fields.reminder_zone } : {}),
@@ -705,6 +719,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     taskLoading={taskLoading}
     taskLoadError={taskLoadError}
     tasksShowAll={tasksShowAll}
+    taskGroup={taskGroup}
     taskBusyId={taskBusyId}
     taskDraft={taskDraft}
     error={error}
@@ -729,6 +744,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     onPrevious={goPrevious}
     onNext={goNext}
     onToggleFinished={toggleFinished}
+    onTaskGroupChange={changeTaskGroup}
     onTaskPrevious={goPreviousTask}
     onTaskNext={goNextTask}
     onRetryApplications={reload}

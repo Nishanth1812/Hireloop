@@ -6,7 +6,7 @@ import Link from "next/link";
 import { SignOutButton, useSession } from "@clerk/nextjs";
 import {
   STAGE_CHOICES, createTask, getApplication, listEvents, listTasksByApplication,
-  patchApplication, stageLabel,
+  patchApplication, stageLabel, toCategory,
   type Application, type ApplicationEvent, type ApplicationPatch, type Task, type TaskInput,
 } from "@/lib/api";
 import { browserTimeZone, deadlineText, formatDateOnly, localDeadlineIssue } from "@/lib/tasks";
@@ -188,7 +188,12 @@ function ApplicationDetailView({ id, session }: { id: string; session: Session }
       return;
     }
     const precision = String(data.get("due_precision") ?? "none") as Task["due_precision"];
-    const fields: TaskInput = { application_id: application.id, title, due_precision: precision };
+    const fields: TaskInput = {
+      application_id: application.id,
+      title,
+      category: toCategory(String(data.get("category") ?? "")),
+      due_precision: precision,
+    };
     if (precision === "date") {
       fields.due_date = String(data.get("due_date") ?? "").trim();
       if (!fields.due_date) {

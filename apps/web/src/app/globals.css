@@ -213,13 +213,19 @@ h3 { margin-bottom: 8px; font-size: 1rem; }
 .error-message { color: var(--error-ink); background: var(--soft-error); border: 1px solid color-mix(in srgb, var(--error-ink) 30%, var(--soft-error)); }
 .success-message { color: var(--success-ink); background: var(--soft-green); border: 1px solid var(--success-border); }
 .today-panel { margin-bottom: 22px; padding: 24px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.group-nav { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.group-tab[aria-pressed="true"] { border-color: var(--accent-dark); background: var(--soft-orange); }
 .task-list { list-style: none; padding: 0; margin: 0; }
+.today-group + .today-group { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.group-heading h3 { margin: 0 0 2px; font-size: 0.95rem; }
+.group-hint { margin: 0 0 8px; color: var(--muted); font-size: 0.78rem; }
 .task-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 14px 0; border-top: 1px solid var(--line); }
 .task-row:first-child { border-top: 0; }
 .task-copy { display: grid; gap: 2px; min-width: 0; }
 .task-copy strong { font-size: 0.95rem; overflow-wrap: anywhere; }
 .task-copy > span { color: var(--muted); font-size: 0.82rem; }
 .task-copy .task-deadline { color: var(--ink); font-weight: 700; }
+.task-copy .task-category { color: var(--accent-dark); font-weight: 700; }
 .task-copy .task-detail { font-size: 0.78rem; }
 .task-copy .task-export-button { margin-top: 4px; min-height: 0; padding: 2px 8px; font-size: 0.72rem; color: var(--ink); background: transparent; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
 .task-copy .task-export-button:hover:not(:disabled) { border-color: var(--muted); }

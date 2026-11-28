@@ -479,14 +479,19 @@ func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 			cursor := result.NextCursor
 			nextCursor = &cursor
 		}
+		groupCounts := result.GroupCounts
+		if groupCounts == nil {
+			groupCounts = map[string]int{}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(struct {
 			Items          []tasks.Task                      `json:"items"`
 			PageSize       int                               `json:"page_size"`
 			Total          int                               `json:"total"`
 			NextCursor     *string                           `json:"next_cursor"`
+			GroupCounts    map[string]int                    `json:"group_counts"`
 			ReminderStatus map[string][]reminders.TaskStatus `json:"reminder_status,omitempty"`
-		}{Items: items, PageSize: result.PageSize, Total: result.Total, NextCursor: nextCursor, ReminderStatus: reminderStatus})
+		}{Items: items, PageSize: result.PageSize, Total: result.Total, NextCursor: nextCursor, GroupCounts: groupCounts, ReminderStatus: reminderStatus})
 	})
 	mux.HandleFunc("GET /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
 		u, ok := authenticate(w, r)
