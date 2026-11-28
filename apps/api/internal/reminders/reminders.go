@@ -529,7 +529,7 @@ func (s *Store) ClaimDue(ctx context.Context, now time.Time, limit int, token st
 	}
 	args = append(args, limit)
 	query += fmt.Sprintf(`
-				ORDER BY due_at ASC, id ASC LIMIT $%d)
+				ORDER BY due_at ASC, id ASC LIMIT $%d FOR UPDATE SKIP LOCKED)
 		RETURNING id, user_id, task_id, due_at, lease_token, lease_until`, len(args))
 	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
