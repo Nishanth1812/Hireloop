@@ -90,6 +90,12 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string, many
 		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM intake_evidence WHERE user_id = ANY($1::text[])`, f.owners); err != nil {
 			t.Errorf("cleanup intake evidence: %v", err)
 		}
+		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM resume_evidence_items WHERE user_id = ANY($1::text[])`, f.owners); err != nil {
+			t.Errorf("cleanup resume evidence: %v", err)
+		}
+		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM resume_master WHERE user_id = ANY($1::text[])`, f.owners); err != nil {
+			t.Errorf("cleanup resume master: %v", err)
+		}
 	})
 
 	// Mix both ownership key variants so deletion must erase rows keyed by
@@ -200,6 +206,23 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string, many
 			owner, "Seeded evidence for "+label); err != nil {
 			t.Fatalf("seed intake evidence: %v", err)
 		}
+		// Master résumé and evidence rows are seeded under both owner-key
+		// variants so export and deletion must cover each of them.
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO resume_master
+				(user_id, summary, experience, education, projects, skills, certifications, other)
+			VALUES ($1, $2, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '["unplaced"]'::jsonb)`,
+			owner, "Seeded master for "+label); err != nil {
+			t.Fatalf("seed resume master: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO resume_evidence_items
+				(user_id, item_type, title, description, skills, attachment_filename,
+				 attachment_size_bytes, attachment_content_type)
+			VALUES ($1, 'project', $2, $3, '["Go"]'::jsonb,
+			        'proof.txt', 12, 'text/plain')`, owner, "Item for "+label, "Seeded resume evidence for "+label); err != nil {
+			t.Fatalf("seed resume evidence: %v", err)
+		}
 	}
 	return f
 }
@@ -207,6 +230,7 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string, many
 type rowCounts struct {
 	applications, events, tasks, jobs, settings, identities, authUsers int
 	providerEmails, payloads, webhookEvents, intakeEvidence            int
+	masterResume, resumeEvidence                                       int
 }
 
 func countRows(t *testing.T, ctx context.Context, db *sql.DB, f fixture) rowCounts {
@@ -228,6 +252,8 @@ func countRows(t *testing.T, ctx context.Context, db *sql.DB, f fixture) rowCoun
 		{`SELECT count(*) FROM reminder_delivery_payloads WHERE job_id = $1`, []any{f.jobID}, &c.payloads},
 		{`SELECT count(*) FROM reminder_email_events WHERE job_id = $1 OR provider_email_id = $2`, []any{f.jobID, f.emailID}, &c.webhookEvents},
 		{`SELECT count(*) FROM intake_evidence WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.intakeEvidence},
+		{`SELECT count(*) FROM resume_master WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.masterResume},
+		{`SELECT count(*) FROM resume_evidence_items WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.resumeEvidence},
 	}
 	for _, q := range queries {
 		if err := db.QueryRowContext(ctx, q.query, q.args...).Scan(q.dest); err != nil {
@@ -329,6 +355,27 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 	if len(export.NotificationSettings) != 1 || export.NotificationSettings[0].RemindersEnabled {
 		t.Fatalf("notification settings = %+v", export.NotificationSettings)
 	}
+	if len(export.MasterResume) != 2 {
+		t.Fatalf("master resume = %d, want 2 (both owner-key variants)", len(export.MasterResume))
+	}
+	for _, master := range export.MasterResume {
+		if !strings.Contains(master.Sections.Summary, "Seeded master for export_target") ||
+			len(master.Sections.Other) != 1 {
+			t.Fatalf("master missing from export: %+v", master)
+		}
+		if master.UpdatedAt == "" {
+			t.Fatal("master stamp missing from export")
+		}
+	}
+	if len(export.ResumeEvidence) != 2 {
+		t.Fatalf("resume evidence = %d, want 2 (both owner-key variants)", len(export.ResumeEvidence))
+	}
+	for _, item := range export.ResumeEvidence {
+		if !strings.Contains(item.Title, "Item for export_target") || item.OwnerID != "" ||
+			item.Attachment == nil || len(item.Skills) != 1 {
+			t.Fatalf("resume evidence missing from export: %+v", item)
+		}
+	}
 	if len(export.IntakeEvidence) != 2 {
 		t.Fatalf("intake evidence = %d, want 2 (both owner-key variants)", len(export.IntakeEvidence))
 	}
@@ -345,7 +392,7 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := string(raw)
-	for _, forbidden := range []string{"provider_email_id", "text_body", "recipient", "lease_token", "delivery_payloads", "Seeded evidence for export_control"} {
+	for _, forbidden := range []string{"provider_email_id", "text_body", "recipient", "lease_token", "delivery_payloads", "Seeded evidence for export_control", "Seeded master for export_control", "Item for export_control", "Seeded resume evidence for export_control"} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("export leaks operational internals or another owner's evidence: %q", forbidden)
 		}
@@ -371,7 +418,8 @@ func TestExportEmptyAccountIsValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("export empty account: %v", err)
 	}
-	if export.Applications == nil || export.Tasks == nil || export.NotificationSettings == nil {
+	if export.Applications == nil || export.Tasks == nil || export.NotificationSettings == nil ||
+		export.MasterResume == nil || export.ResumeEvidence == nil {
 		t.Fatal("empty arrays must be present, not null")
 	}
 }

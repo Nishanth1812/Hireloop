@@ -1094,3 +1094,142 @@ func TestIntakeDedupeMigrationIsAdditive(t *testing.T) {
 		}
 	}
 }
+
+// TestResumeMigrationIsAdditive pins migration 026: two new owner-scoped
+// tables, structured and bounded sections, metadata-only attachments, RLS and
+// the deletion guard. Nothing existing is rewritten.
+func TestResumeMigrationIsAdditive(t *testing.T) {
+	applied := migrationStatements(t, 26)
+	for _, fragment := range []string{
+		"CREATE TABLE public.resume_master",
+		"user_id text PRIMARY KEY",
+		"jsonb_array_length(experience)",
+		"jsonb_array_length(other)",
+		"CREATE TABLE public.resume_evidence_items",
+		"item_type text NOT NULL CHECK (item_type IN",
+		"attachment_size_bytes bigint",
+		"CONSTRAINT resume_evidence_attachment_shape CHECK",
+		"CREATE INDEX resume_evidence_owner_created_idx",
+		"CREATE INDEX resume_evidence_owner_type_idx",
+		"CREATE TRIGGER account_deletion_guard",
+		"ENABLE ROW LEVEL SECURITY",
+	} {
+		if !strings.Contains(applied, fragment) {
+			t.Errorf("migration 026 is missing %q", fragment)
+		}
+	}
+	for _, forbidden := range []string{
+		"ALTER TABLE public.applications",
+		"UPDATE public.",
+		"DELETE FROM public.",
+	} {
+		if strings.Contains(applied, forbidden) {
+			t.Errorf("migration 026 must not rewrite or discard existing data: %q", forbidden)
+		}
+	}
+	source, err := NewSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	reader, _, err := source.ReadDown(26)
+	if err != nil {
+		t.Fatalf("migration 026 must have a down migration: %v", err)
+	}
+	defer reader.Close()
+	down, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fragment := range []string{
+		"RAISE EXCEPTION",
+		"resume_master is not empty",
+		"resume_evidence_items is not empty",
+		"DROP TRIGGER IF EXISTS account_deletion_guard ON public.resume_master",
+		"DROP TABLE IF EXISTS public.resume_evidence_items",
+	} {
+		if !strings.Contains(string(down), fragment) {
+			t.Errorf("migration 026 down is missing %q", fragment)
+		}
+	}
+}
+
+// TestResumeRollbackRefusesUserDataAgainstDisposableDatabase executes the real
+// down migration while user-authored rows exist. Opt-in, disposable DB only.
+func TestResumeRollbackRefusesUserDataAgainstDisposableDatabase(t *testing.T) {
+	databaseURL := os.Getenv("HIRELOOP_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("set HIRELOOP_TEST_DATABASE_URL to exercise migration 026 rollback")
+	}
+	db, err := sql.Open("pgx", databaseURL)
+	if err != nil {
+		t.Fatal("open disposable test database")
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		t.Fatal("connect to disposable test database")
+	}
+	if err := Apply(db); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	source, err := NewSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	reader, _, err := source.ReadDown(26)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	downBytes, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	owner := "migration-026-rollback-" + time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO public.resume_master (user_id, summary) VALUES ($1, 'reviewed')`, owner); err != nil {
+		t.Fatalf("seed synthetic master: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO public.resume_evidence_items (user_id, item_type, title)
+		VALUES ($1, 'other', 'synthetic item')`, owner); err != nil {
+		t.Fatalf("seed synthetic evidence: %v", err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, string(downBytes)); err == nil {
+		_ = tx.Rollback()
+		t.Fatal("down migration must refuse to discard user-authored résumé data")
+	}
+	_ = tx.Rollback()
+	var masters, items int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.resume_master WHERE user_id = $1`, owner).Scan(&masters); err != nil || masters != 1 {
+		t.Fatalf("master changed after refused rollback: %d, %v", masters, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.resume_evidence_items WHERE user_id = $1`, owner).Scan(&items); err != nil || items != 1 {
+		t.Fatalf("evidence changed after refused rollback: %d, %v", items, err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM public.resume_master WHERE user_id = $1`, owner); err != nil {
+		t.Fatalf("remove synthetic master: %v", err)
+	}
+	// The second guard must refuse on evidence alone.
+	tx, err = db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, string(downBytes)); err == nil {
+		_ = tx.Rollback()
+		t.Fatal("down migration must refuse while evidence items remain")
+	}
+	_ = tx.Rollback()
+	if _, err := db.ExecContext(ctx, `DELETE FROM public.resume_evidence_items WHERE user_id = $1`, owner); err != nil {
+		t.Fatalf("cleanup synthetic evidence: %v", err)
+	}
+}

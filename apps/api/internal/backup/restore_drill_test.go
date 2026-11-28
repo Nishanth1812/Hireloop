@@ -33,7 +33,7 @@ import (
 // What it proves:
 //  1. A plain logical restore of a pre-deletion backup resurrects a deleted
 //     owner's rows in every data table. This hazard is asserted explicitly.
-//  2. The production deletion path erases all ten data tables and leaves a
+//  2. The production deletion path erases all thirteen data tables and leaves a
 //     durable tombstone. Exporting that journal outside the backup, then
 //     importing and reconciling it after a restore, keeps the owner erased and
 //     leaves every other owner's restored rows intact.
@@ -58,6 +58,7 @@ type drillOwner struct {
 type drillCounts struct {
 	applications, events, tasks, jobs, settings, identities, authUsers int
 	providerEmails, payloads, webhookEvents, intakeEvidence            int
+	masterResume, resumeEvidence                                       int
 }
 
 func drillURLs(t *testing.T) (string, string) {
@@ -203,6 +204,15 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string) dril
 		o.subject); err != nil {
 		t.Fatalf("seed intake evidence: %v", err)
 	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO public.resume_master (user_id, summary) VALUES ($1, 'Drill master')`, o.subject); err != nil {
+		t.Fatalf("seed resume master: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO public.resume_evidence_items (user_id, item_type, title)
+		VALUES ($1, 'project', 'Drill evidence')`, o.subject); err != nil {
+		t.Fatalf("seed resume evidence: %v", err)
+	}
 	return o
 }
 
@@ -225,6 +235,8 @@ func countOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) dri
 		{`SELECT count(*) FROM public.reminder_delivery_payloads WHERE job_id = $1`, []any{o.jobID}, &c.payloads},
 		{`SELECT count(*) FROM public.reminder_email_events WHERE job_id = $1 OR provider_email_id = $2`, []any{o.jobID, o.emailID}, &c.webhookEvents},
 		{`SELECT count(*) FROM public.intake_evidence WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.intakeEvidence},
+		{`SELECT count(*) FROM public.resume_master WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.masterResume},
+		{`SELECT count(*) FROM public.resume_evidence_items WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.resumeEvidence},
 	}
 	for _, q := range queries {
 		if err := db.QueryRowContext(ctx, q.query, q.args...).Scan(q.dest); err != nil {
@@ -250,6 +262,8 @@ func cleanupOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) {
 		{`DELETE FROM public.applications WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.user_notification_settings WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.intake_evidence WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.resume_evidence_items WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.resume_master WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.user_identities WHERE clerk_subject = $1`, o.subject},
 		{`DELETE FROM auth.users WHERE id = $1`, o.authID},
 		{`DELETE FROM public.account_deletions WHERE clerk_subject = $1`, o.subject},
@@ -306,7 +320,8 @@ func TestRestoreDrillDeletedAccountDoesNotReturn(t *testing.T) {
 
 	wantControl := countOwner(t, ctx, source, control)
 	if wantControl.applications == 0 || wantControl.events == 0 || wantControl.jobs == 0 ||
-		wantControl.providerEmails == 0 || wantControl.payloads == 0 || wantControl.webhookEvents == 0 {
+		wantControl.providerEmails == 0 || wantControl.payloads == 0 || wantControl.webhookEvents == 0 ||
+		wantControl.masterResume == 0 || wantControl.resumeEvidence == 0 {
 		t.Fatalf("control owner was not seeded in all data tables: %+v", wantControl)
 	}
 
@@ -403,5 +418,5 @@ func TestRestoreDrillDeletedAccountDoesNotReturn(t *testing.T) {
 		t.Fatalf("second reconcile: %v", err)
 	}
 	requireZero(t, "after second reconcile", countOwner(t, ctx, target, deleted))
-	t.Log("GATE MET: live journal imported and reconciled; deleted owner absent from all ten data tables, control owner intact, deletion tombstone and provider-id fingerprints retained")
+	t.Log("GATE MET: live journal imported and reconciled; deleted owner absent from all thirteen data tables, control owner intact, deletion tombstone and provider-id fingerprints retained")
 }

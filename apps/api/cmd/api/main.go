@@ -20,6 +20,7 @@ import (
 	"hireloop/api/internal/intake"
 	"hireloop/api/internal/reminders"
 	"hireloop/api/internal/resend"
+	"hireloop/api/internal/resume"
 	"hireloop/api/internal/tasks"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -31,6 +32,7 @@ func main() {
 	var taskDBStore tasks.PostgresStore
 	var reminderStore *reminders.Store
 	var intakeStore intake.Store
+	var resumeStore resume.Store
 	var db *sql.DB
 	if databaseURL := os.Getenv("DATABASE_URL"); databaseURL != "" {
 		var err error
@@ -46,6 +48,7 @@ func main() {
 		// The review store shares the task store so an approval commits the
 		// event, task and reminder jobs in one transaction.
 		intakeStore = &intake.PostgresStore{DB: db, Tasks: &taskDBStore}
+		resumeStore = &resume.PostgresStore{DB: db}
 	}
 
 	// Clerk authentication (migration target). Supabase remains the database.
@@ -125,7 +128,7 @@ func main() {
 	intakePolicy := intakePolicyFromEnv(os.Getenv)
 	server := &http.Server{
 		Addr:              address,
-		Handler:           httpapi.NewHandlerWithIntakePolicy(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, accountClerk, intakeStore, intakePolicy),
+		Handler:           httpapi.NewHandlerWithResume(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, accountClerk, intakeStore, intakePolicy, resumeStore),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("Hireloop API listening on http://%s", server.Addr)

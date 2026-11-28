@@ -68,8 +68,17 @@ func NewHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 	return NewHandlerWithTasks(clerkVerifier, identityMapper, store, nil, nil, nil)
 }
 
+// NewHandlerWithResume is the production constructor for the Phase 3 backend
+// foundations: reviewed master résumé and evidence library. The earlier
+// constructors pass a nil résumé store, preserving their existing behavior and
+// failing the new persistence routes closed with 503. Extraction is offline
+// and works without a store.
+func NewHandlerWithResume(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, policy IntakePolicy, resumeStore resumeStore) http.Handler {
+	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, resumeStore)
+}
+
 func NewHandlerWithTasks(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier) http.Handler {
-	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, nil, nil, nil, defaultIntakePolicy())
+	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, nil, nil, nil, defaultIntakePolicy(), nil)
 }
 
 // NewHandlerWithAccount is the production constructor. It adds the account
@@ -78,7 +87,7 @@ func NewHandlerWithTasks(clerkVerifier *clerk.Verifier, identityMapper identitie
 // deletion capability the local erasure still runs and stays pending rather
 // than claiming completion.
 func NewHandlerWithAccount(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore) http.Handler {
-	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, defaultIntakePolicy())
+	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, defaultIntakePolicy(), nil)
 }
 
 // NewHandlerWithIntakePolicy is the production constructor for deployments
@@ -86,10 +95,10 @@ func NewHandlerWithAccount(clerkVerifier *clerk.Verifier, identityMapper identit
 // constructors use a permissive default so callers without an intake store
 // keep their existing behavior.
 func NewHandlerWithIntakePolicy(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, policy IntakePolicy) http.Handler {
-	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy)
+	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, nil)
 }
 
-func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, intakePolicy IntakePolicy) http.Handler {
+func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, intakePolicy IntakePolicy, resumeStore resumeStore) http.Handler {
 	// The CSV slice needs the concrete match/confirm methods. Read-only
 	// preview degrades to no matches when a simple test store is supplied;
 	// confirmation fails closed with 503.
@@ -280,6 +289,65 @@ func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 			return
 		}
 		writeDecision(w, r, reviewStore, u.ID, r.PathValue("id"), false)
+	})
+
+	// Phase 3 backend foundations. Extraction is offline and never persists.
+	// A master is saved only with explicit confirmation and the stamp from the
+	// preceding read; every route derives the owner from the verified session.
+	mux.HandleFunc("POST /api/resume/extract", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := authenticate(w, r); !ok {
+			return
+		}
+		writeResumeExtract(w, r)
+	})
+	mux.HandleFunc("GET /api/resume/master", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeResumeMasterGet(w, r, resumeStore, u.ID)
+	})
+	mux.HandleFunc("PUT /api/resume/master", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeResumeMasterSave(w, r, resumeStore, u.ID)
+	})
+	mux.HandleFunc("POST /api/resume/evidence", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeResumeEvidenceCreate(w, r, resumeStore, u.ID)
+	})
+	mux.HandleFunc("GET /api/resume/evidence", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeResumeEvidenceList(w, r, resumeStore, u.ID)
+	})
+	mux.HandleFunc("GET /api/resume/evidence/{id}", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeResumeEvidenceGet(w, r, resumeStore, u.ID, r.PathValue("id"))
+	})
+	mux.HandleFunc("PATCH /api/resume/evidence/{id}", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeResumeEvidencePatch(w, r, resumeStore, u.ID, r.PathValue("id"))
+	})
+	mux.HandleFunc("DELETE /api/resume/evidence/{id}", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeResumeEvidenceDelete(w, r, resumeStore, u.ID, r.PathValue("id"))
 	})
 
 	mux.HandleFunc("GET /api/applications", func(w http.ResponseWriter, r *http.Request) {

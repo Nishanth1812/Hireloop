@@ -20,6 +20,7 @@ import (
 
 	"hireloop/api/internal/applications"
 	"hireloop/api/internal/intake"
+	"hireloop/api/internal/resume"
 	"hireloop/api/internal/tasks"
 )
 
@@ -29,8 +30,9 @@ import (
 // unverified application email on each application; version 4 adds each task's
 // explicit category (an empty string for uncategorized tasks); version 5 adds
 // manual intake evidence (bounded metadata and excerpt, never the raw message);
-// version 6 adds review proposals with their deterministic signals and status.
-const ExportSchemaVersion = 6
+// version 6 adds review proposals with their deterministic signals and status;
+// version 7 adds the reviewed master résumé and evidence-library items.
+const ExportSchemaVersion = 7
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -80,6 +82,8 @@ type Export struct {
 	CSVImportOperations  []CSVImportOperationExport `json:"csv_import_operations"`
 	IntakeEvidence       []intake.Evidence          `json:"intake_evidence"`
 	IntakeProposals      []intake.Proposal          `json:"intake_proposals"`
+	MasterResume         []resume.Master            `json:"master_resume"`
+	ResumeEvidence       []resume.EvidenceItem      `json:"resume_evidence"`
 }
 
 // ExportApplication embeds the application's fields and adds its full stage
@@ -185,6 +189,8 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		CSVImportOperations:  []CSVImportOperationExport{},
 		IntakeEvidence:       []intake.Evidence{},
 		IntakeProposals:      []intake.Proposal{},
+		MasterResume:         []resume.Master{},
+		ResumeEvidence:       []resume.EvidenceItem{},
 	}
 
 	apps, err := exportApplications(ctx, tx, owners)
@@ -224,6 +230,14 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		return Export{}, err
 	}
 	export.IntakeProposals, err = intake.ExportProposals(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.MasterResume, err = resume.ExportMasters(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.ResumeEvidence, err = resume.ExportEvidence(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}
