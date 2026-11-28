@@ -7,6 +7,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"hireloop/api/internal/tasks"
 )
 
 // Store is the slice of intake behavior the HTTP layer needs. The concrete
@@ -22,6 +24,10 @@ type Store interface {
 // verified owner supplied by the caller.
 type PostgresStore struct {
 	DB *sql.DB
+	// Tasks owns task creation and reminder scheduling inside the review
+	// approval transaction. Nil fails approval closed rather than committing an
+	// event without its action.
+	Tasks *tasks.PostgresStore
 }
 
 func (s *PostgresStore) Create(ctx context.Context, owner string, in Input) (Evidence, error) {
@@ -49,17 +55,18 @@ func (s *PostgresStore) Create(ctx context.Context, owner string, in Input) (Evi
 	err = s.DB.QueryRowContext(ctx, `
 		INSERT INTO public.intake_evidence
 			(user_id, source_type, subject, from_address, date_header, message_id,
-			 excerpt, content_hash, metadata, retention_until)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
+			 excerpt, content_hash, metadata, retention_until, review_status)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)
 		RETURNING id::text, created_at, retention_until`,
 		owner, evidence.SourceType, evidence.Subject, evidence.FromAddress,
 		evidence.DateHeader, evidence.MessageID, evidence.Excerpt,
-		evidence.ContentHash, string(metadata), retainUntil,
+		evidence.ContentHash, string(metadata), retainUntil, evidence.ReviewStatus,
 	).Scan(&evidence.ID, &created, &retention)
 	if err != nil {
 		return Evidence{}, err
 	}
 	evidence.OwnerID = owner
+	evidence.ReviewStatus = ReviewCaptured
 	evidence.CreatedAt = created.UTC().Format(time.RFC3339)
 	evidence.RetentionUntil = retention.UTC().Format(time.RFC3339)
 	return evidence, nil
@@ -80,7 +87,7 @@ func (s *PostgresStore) List(ctx context.Context, owner string, limit int) ([]Ev
 	}
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT id::text, source_type, subject, from_address, date_header, message_id,
-		       excerpt, content_hash, metadata::text, retention_until, created_at
+		       excerpt, content_hash, metadata::text, retention_until, created_at, review_status
 		FROM public.intake_evidence
 		WHERE user_id = $1 AND retention_until > now()
 		ORDER BY created_at DESC, id DESC
@@ -97,7 +104,7 @@ func (s *PostgresStore) List(ctx context.Context, owner string, limit int) ([]Ev
 		var retention, created time.Time
 		if err := rows.Scan(&item.ID, &item.SourceType, &item.Subject, &item.FromAddress,
 			&item.DateHeader, &item.MessageID, &item.Excerpt, &item.ContentHash,
-			&metadata, &retention, &created); err != nil {
+			&metadata, &retention, &created, &item.ReviewStatus); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(metadata), &item.Metadata); err != nil {

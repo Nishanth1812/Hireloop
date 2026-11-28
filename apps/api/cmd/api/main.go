@@ -28,6 +28,7 @@ import (
 func main() {
 	var store applications.Store
 	var taskStore tasks.Store
+	var taskDBStore tasks.PostgresStore
 	var reminderStore *reminders.Store
 	var intakeStore intake.Store
 	var db *sql.DB
@@ -40,8 +41,11 @@ func main() {
 		defer db.Close()
 		reminderStore = &reminders.Store{DB: db}
 		store = applications.PostgresStore{DB: db, Jobs: reminderStore}
-		taskStore = tasks.PostgresStore{DB: db, Jobs: reminderStore}
-		intakeStore = &intake.PostgresStore{DB: db}
+		taskDBStore = tasks.PostgresStore{DB: db, Jobs: reminderStore}
+		taskStore = taskDBStore
+		// The review store shares the task store so an approval commits the
+		// event, task and reminder jobs in one transaction.
+		intakeStore = &intake.PostgresStore{DB: db, Tasks: &taskDBStore}
 	}
 
 	// Clerk authentication (migration target). Supabase remains the database.

@@ -83,6 +83,9 @@ function props(overrides = {}) {
     intakeOpen: false,
     onOpenIntake: noop,
     intakePanel: null,
+    reviewOpen: false,
+    onOpenReview: noop,
+    reviewPanel: null,
     ...overrides,
   };
 }

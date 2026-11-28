@@ -94,6 +94,9 @@ func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 	// preview degrades to no matches when a simple test store is supplied;
 	// confirmation fails closed with 503.
 	csvStore, _ := store.(csvImportStore)
+	// Review routes are a superset of capture. A caller that supplies only a
+	// capture store keeps its old behavior; the review endpoints fail closed.
+	reviewStore, _ := intakeStore.(intakeReviewStore)
 	intakeLimiter := newIntakeLimiter(intakePolicy)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
@@ -238,6 +241,45 @@ func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 			return
 		}
 		writeIntakeList(w, r, intakeStore, u.ID)
+	})
+
+	// Review inbox. Preparing a proposal only records a position; nothing is
+	// committed to an application until an explicit confirm is received. Every
+	// route derives the owner from the verified session and never from the body.
+	mux.HandleFunc("POST /api/intake/proposals", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writePropose(w, r, reviewStore, u.ID, intakeLimiter)
+	})
+	mux.HandleFunc("GET /api/intake/proposals", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeProposalList(w, r, reviewStore, u.ID)
+	})
+	mux.HandleFunc("PATCH /api/intake/proposals/{id}", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeProposalEdit(w, r, reviewStore, u.ID, r.PathValue("id"))
+	})
+	mux.HandleFunc("POST /api/intake/proposals/{id}/approve", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeDecision(w, r, reviewStore, u.ID, r.PathValue("id"), true)
+	})
+	mux.HandleFunc("POST /api/intake/proposals/{id}/dismiss", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeDecision(w, r, reviewStore, u.ID, r.PathValue("id"), false)
 	})
 
 	mux.HandleFunc("GET /api/applications", func(w http.ResponseWriter, r *http.Request) {

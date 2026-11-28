@@ -1,0 +1,407 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import type {
+  Application, IntakeEvidence, ReviewEventType, ReviewProposal, ReviewProposalPage,
+  ReviewProposalPatch, ReviewDeadline,
+} from "@/lib/api";
+import { browserTimeZone, localDeadlineIssue } from "@/lib/tasks";
+
+export interface ReviewInboxProps {
+  applications: Application[];
+  onListEvidence: () => Promise<IntakeEvidence[]>;
+  onListProposals: (cursor: string | null) => Promise<ReviewProposalPage>;
+  onPrepare: (evidenceID: string) => Promise<ReviewProposal>;
+  onEdit: (id: string, patch: ReviewProposalPatch) => Promise<ReviewProposal>;
+  onApprove: (id: string) => Promise<ReviewProposal>;
+  onDismiss: (id: string) => Promise<ReviewProposal>;
+  /** Reload applications and Today after a committed decision. */
+  onCommitted: () => void;
+}
+
+const eventChoices: ReviewEventType[] = ["interview", "offer", "rejection", "reschedule", "cancellation", "update"];
+
+type Editor = {
+  applicationID: string;
+  eventType: ReviewEventType;
+  title: string;
+  duePrecision: ReviewDeadline["due_precision"];
+  dueDate: string;
+  dueLocal: string;
+  timeZone: string;
+  newCompany: string;
+  newRole: string;
+};
+
+function messageOf(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+function editorFrom(proposal: ReviewProposal): Editor {
+  return {
+    applicationID: proposal.application_id,
+    eventType: proposal.event_type,
+    title: proposal.title,
+    duePrecision: proposal.deadline.due_precision,
+    dueDate: proposal.deadline.due_date,
+    dueLocal: proposal.deadline.due_local,
+    timeZone: proposal.deadline.time_zone,
+    newCompany: proposal.new_company,
+    newRole: proposal.new_role,
+  };
+}
+
+function deadlineLabel(deadline: ReviewDeadline): string {
+  switch (deadline.due_precision) {
+    case "date":
+      return `Date only: ${deadline.due_date}. No time was assumed.`;
+    case "instant":
+      return `Exact: ${deadline.due_local} in ${deadline.time_zone}.`;
+    default:
+      return "No deadline proposed. Nothing was invented.";
+  }
+}
+
+/**
+ * The review inbox shows evidence-derived positions and the exact signals
+ * behind them. It never applies a change on its own: both approval and
+ * dismissal need a second, explicit click before a request is sent.
+ */
+export function ReviewInboxPanel({
+  applications, onListEvidence, onListProposals, onPrepare, onEdit, onApprove, onDismiss, onCommitted,
+}: ReviewInboxProps) {
+  const [history, setHistory] = useState<Array<string | null>>([null]);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [page, setPage] = useState<ReviewProposalPage>({ items: [], page_size: 25, next_cursor: null });
+  const [evidence, setEvidence] = useState<IntakeEvidence[]>([]);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busyID, setBusyID] = useState("");
+  const [confirmingID, setConfirmingID] = useState("");
+  const [editingID, setEditingID] = useState("");
+  const [editor, setEditor] = useState<Editor | null>(null);
+
+  const cursor = history[pageIndex] ?? null;
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      setLoading(true);
+      setError("");
+      try {
+        const [next, recent] = await Promise.all([onListProposals(cursor), onListEvidence()]);
+        if (cancelled) return;
+        if (next.items.length === 0 && pageIndex > 0) {
+          setPageIndex(pageIndex - 1);
+          return;
+        }
+        setPage(next);
+        setEvidence(recent);
+      } catch (caught) {
+        if (!cancelled) {
+          setPage({ items: [], page_size: 25, next_cursor: null });
+          setError(messageOf(caught, "The review inbox could not be loaded."));
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [cursor, pageIndex, reloadKey, onListProposals, onListEvidence]);
+
+  function reload() {
+    setReloadKey((key) => key + 1);
+  }
+
+  function openEditor(proposal: ReviewProposal) {
+    setError("");
+    setNotice("");
+    setConfirmingID("");
+    setEditingID(proposal.id);
+    setEditor(editorFrom(proposal));
+  }
+
+  async function saveEdit(proposal: ReviewProposal) {
+    if (!editor || busyID) return;
+    const patch: ReviewProposalPatch = {};
+    if (editor.applicationID !== proposal.application_id) patch.application_id = editor.applicationID;
+    if (editor.eventType !== proposal.event_type) patch.event_type = editor.eventType;
+    if (editor.title !== proposal.title) patch.title = editor.title;
+    if (editor.newCompany !== proposal.new_company) patch.new_company = editor.newCompany;
+    if (editor.newRole !== proposal.new_role) patch.new_role = editor.newRole;
+    if (editor.duePrecision !== proposal.deadline.due_precision) patch.due_precision = editor.duePrecision;
+    if (editor.dueDate !== proposal.deadline.due_date) patch.due_date = editor.dueDate;
+    if (editor.dueLocal !== proposal.deadline.due_local) patch.due_local = editor.dueLocal;
+    if (editor.timeZone !== proposal.deadline.time_zone) patch.time_zone = editor.timeZone;
+    if (editor.duePrecision === "instant") {
+      const issue = localDeadlineIssue(editor.dueLocal, editor.timeZone);
+      if (issue) {
+        setError(issue === "gap"
+          ? "That local time does not exist in the chosen zone because the clocks jump forward."
+          : "That local time happens twice when the clocks go back. Choose another time.");
+        return;
+      }
+    }
+    if (Object.keys(patch).length === 0) {
+      setEditingID("");
+      setEditor(null);
+      setNotice("No changes to save.");
+      return;
+    }
+    setBusyID(proposal.id);
+    setError("");
+    setNotice("");
+    try {
+      await onEdit(proposal.id, patch);
+      setEditingID("");
+      setEditor(null);
+      setNotice("Review updated. Nothing has been applied yet.");
+      reload();
+    } catch (caught) {
+      setError(messageOf(caught, "The review could not be updated."));
+    } finally {
+      setBusyID("");
+    }
+  }
+
+  async function decide(proposal: ReviewProposal, approve: boolean) {
+    if (busyID) return;
+    setBusyID(proposal.id);
+    setError("");
+    setNotice("");
+    try {
+      if (approve) {
+        await onApprove(proposal.id);
+        setNotice("Approved. The event and action were saved together.");
+        onCommitted();
+      } else {
+        await onDismiss(proposal.id);
+        setNotice("Dismissed. No application, event or deadline was changed.");
+      }
+      setConfirmingID("");
+      setEditingID("");
+      setEditor(null);
+      reload();
+    } catch (caught) {
+      setError(messageOf(caught, "The decision could not be saved. Nothing changed."));
+    } finally {
+      setBusyID("");
+    }
+  }
+
+  async function prepare(evidenceID: string) {
+    if (busyID) return;
+    setBusyID(evidenceID);
+    setError("");
+    setNotice("");
+    try {
+      await onPrepare(evidenceID);
+      setNotice("Review prepared. Check the match before approving anything.");
+      setHistory([null]);
+      setPageIndex(0);
+      reload();
+    } catch (caught) {
+      setError(messageOf(caught, "This update could not be prepared for review."));
+    } finally {
+      setBusyID("");
+    }
+  }
+
+  const proposedEvidence = new Set(page.items.map((item) => item.evidence_id));
+  const pendingEvidence = evidence.filter((item) =>
+    item.review_status === "CAPTURED" && !proposedEvidence.has(item.id));
+
+  function appLabel(id: string): string {
+    const found = applications.find((app) => app.id === id);
+    return found ? `${found.role} at ${found.company}` : "Existing application";
+  }
+
+  return (
+    <section className="review-panel" aria-labelledby="review-heading">
+      <h2 id="review-heading">Review inbox</h2>
+      <p className="muted">
+        Matches are suggestions derived from deterministic signals. Nothing changes on an application,
+        stage, deadline or reminder until you explicitly approve it. Approvals and dismissals cannot be
+        changed afterwards.
+      </p>
+
+      {error && <p className="message error-message" role="alert">{error}</p>}
+      {notice && <p className="message success-message" role="status">{notice}</p>}
+      {loading && <p role="status">Loading reviews…</p>}
+
+      {pendingEvidence.length > 0 && (
+        <div>
+          <h3>Captured updates awaiting review</h3>
+          <ul className="review-list">
+            {pendingEvidence.map((item) => (
+              <li key={item.id} className="review-card">
+                <blockquote className="intake-excerpt">{item.excerpt}</blockquote>
+                <button
+                  className="button quiet"
+                  type="button"
+                  disabled={busyID !== ""}
+                  onClick={() => void prepare(item.id)}
+                >
+                  Prepare review
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <h3>Proposals</h3>
+      {!loading && page.items.length === 0 && <p className="muted">No proposals need a decision.</p>}
+      <ul className="review-list">
+        {page.items.map((proposal) => (
+          <li key={proposal.id} className="review-card">
+            <p className="review-card-meta">
+              <strong>{proposal.title}</strong>
+              <span>{proposal.confidence} confidence · {proposal.event_type} · {proposal.status}</span>
+            </p>
+            <blockquote className="intake-excerpt">{proposal.evidence_excerpt}</blockquote>
+            <p className="muted">{proposal.reason}</p>
+            <p className="muted">{deadlineLabel(proposal.deadline)}</p>
+            {proposal.matches.length > 0 && (
+              <ul>
+                {proposal.matches.map((match) => (
+                  <li key={match.application_id}>
+                    {appLabel(match.application_id)} — {match.signals.map((signal) => signal.name).join(", ") || "no signals"}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {proposal.kind === "new" && <p className="muted">No match was found. Supply a company and role below to create a saved application.</p>}
+
+            {editingID === proposal.id && editor && (
+              <form onSubmit={(event) => { event.preventDefault(); void saveEdit(proposal); }}>
+                <label htmlFor={`review-app-${proposal.id}`}>Application</label>
+                <select
+                  id={`review-app-${proposal.id}`}
+                  value={editor.applicationID}
+                  onChange={(event) => setEditor({ ...editor, applicationID: event.target.value })}
+                >
+                  <option value="">Create a new saved application</option>
+                  {applications.map((app) => (
+                    <option key={app.id} value={app.id}>{app.role} at {app.company}</option>
+                  ))}
+                </select>
+                {!editor.applicationID && (
+                  <>
+                    <label htmlFor={`review-company-${proposal.id}`}>Company</label>
+                    <input
+                      id={`review-company-${proposal.id}`}
+                      value={editor.newCompany}
+                      onChange={(event) => setEditor({ ...editor, newCompany: event.target.value })}
+                    />
+                    <label htmlFor={`review-role-${proposal.id}`}>Role</label>
+                    <input
+                      id={`review-role-${proposal.id}`}
+                      value={editor.newRole}
+                      onChange={(event) => setEditor({ ...editor, newRole: event.target.value })}
+                    />
+                  </>
+                )}
+                <label htmlFor={`review-title-${proposal.id}`}>Action title</label>
+                <input
+                  id={`review-title-${proposal.id}`}
+                  value={editor.title}
+                  onChange={(event) => setEditor({ ...editor, title: event.target.value })}
+                />
+                <label htmlFor={`review-event-${proposal.id}`}>Event type</label>
+                <select
+                  id={`review-event-${proposal.id}`}
+                  value={editor.eventType}
+                  onChange={(event) => setEditor({ ...editor, eventType: event.target.value as ReviewEventType })}
+                >
+                  {eventChoices.map((choice) => <option key={choice} value={choice}>{choice}</option>)}
+                </select>
+                <label htmlFor={`review-precision-${proposal.id}`}>Deadline</label>
+                <select
+                  id={`review-precision-${proposal.id}`}
+                  value={editor.duePrecision}
+                  onChange={(event) => setEditor({ ...editor, duePrecision: event.target.value as ReviewDeadline["due_precision"] })}
+                >
+                  <option value="none">No deadline</option>
+                  <option value="date">Date only</option>
+                  <option value="instant">Exact time</option>
+                </select>
+                {editor.duePrecision === "date" && (
+                  <>
+                    <label htmlFor={`review-date-${proposal.id}`}>Date (YYYY-MM-DD)</label>
+                    <input
+                      id={`review-date-${proposal.id}`}
+                      type="date"
+                      value={editor.dueDate}
+                      onChange={(event) => setEditor({ ...editor, dueDate: event.target.value })}
+                    />
+                  </>
+                )}
+                {editor.duePrecision === "instant" && (
+                  <>
+                    <label htmlFor={`review-local-${proposal.id}`}>Date and time</label>
+                    <input
+                      id={`review-local-${proposal.id}`}
+                      type="datetime-local"
+                      value={editor.dueLocal}
+                      onChange={(event) => setEditor({ ...editor, dueLocal: event.target.value })}
+                    />
+                    <label htmlFor={`review-zone-${proposal.id}`}>Time zone (IANA)</label>
+                    <input
+                      id={`review-zone-${proposal.id}`}
+                      value={editor.timeZone || browserTimeZone()}
+                      onChange={(event) => setEditor({ ...editor, timeZone: event.target.value })}
+                    />
+                  </>
+                )}
+                <button className="button quiet" type="submit" disabled={busyID !== ""}>Save review</button>
+                <button className="button quiet" type="button" onClick={() => { setEditingID(""); setEditor(null); }}>Cancel</button>
+              </form>
+            )}
+
+            <div className="review-actions">
+              <button className="button quiet" type="button" disabled={busyID !== "" || editingID === proposal.id}
+                onClick={() => openEditor(proposal)}>
+                Edit
+              </button>
+              {confirmingID === proposal.id ? (
+                <>
+                  <button className="button primary" type="button" disabled={busyID !== ""}
+                    onClick={() => void decide(proposal, true)}>Confirm approval</button>
+                  <button className="button quiet" type="button" disabled={busyID !== ""}
+                    onClick={() => setConfirmingID("")}>Keep reviewing</button>
+                </>
+              ) : (
+                <button className="button primary" type="button" disabled={busyID !== "" || editingID === proposal.id}
+                  onClick={() => { setError(""); setConfirmingID(proposal.id); }}>Approve</button>
+              )}
+              {confirmingID === proposal.id ? (
+                <button className="button quiet" type="button" disabled={busyID !== ""}
+                  onClick={() => void decide(proposal, false)}>Confirm dismissal</button>
+              ) : (
+                <button className="button quiet" type="button" disabled={busyID !== "" || editingID === proposal.id}
+                  onClick={() => { setError(""); setConfirmingID(proposal.id); }}>Dismiss</button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+
+      {(pageIndex > 0 || page.next_cursor) && (
+        <nav className="pagination" aria-label="Review pages">
+          <button className="button quiet" type="button" disabled={pageIndex === 0}
+            onClick={() => setPageIndex(pageIndex - 1)}>Previous</button>
+          <button className="button quiet" type="button" disabled={!page.next_cursor}
+            onClick={() => {
+              const next = page.next_cursor;
+              if (!next) return;
+              setHistory((previous) => [...previous.slice(0, pageIndex + 1), next]);
+              setPageIndex(pageIndex + 1);
+            }}>Next</button>
+        </nav>
+      )}
+    </section>
+  );
+}

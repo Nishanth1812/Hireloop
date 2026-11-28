@@ -62,6 +62,11 @@ function historyText(event: ApplicationEvent): string {
   if (event.event_type === "created") {
     return event.to_status ? `Created — stage: ${stageLabel(event.to_status)}` : "Created";
   }
+  if (event.event_type === "evidence_confirmed") {
+    // A reviewed update is not a stage change. Show its recorded note rather
+    // than inventing a transition that never happened.
+    return event.note ? `Confirmed from review: ${event.note}` : "Confirmed from review";
+  }
   const from = event.from_status ? stageLabel(event.from_status) : "";
   const to = event.to_status ? stageLabel(event.to_status) : "";
   if (from && to) return `Stage: ${from} → ${to}`;

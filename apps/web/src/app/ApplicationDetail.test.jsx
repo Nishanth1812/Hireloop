@@ -439,3 +439,18 @@ test("a task can be added bound to this application", async () => {
   expect(noticeText()).toContain("Task added.");
   expect(container.textContent).toContain("Submit assessment");
 });
+
+test("a reviewed update is shown as a confirmed note, not a stage change", async () => {
+  responder = (url, options) => {
+    if (url === "/api/applications/app-1" && !options.method) return Response.json(application());
+    if (url.startsWith("/api/applications/app-1/events")) return Response.json({
+      items: [event({ id: "ev-review", event_type: "evidence_confirmed", note: "interview: Review interview update" })],
+      page_size: 25, next_cursor: null,
+    });
+    if (url.startsWith("/api/tasks")) return Response.json(emptyPage());
+    return Response.json({});
+  };
+  await render();
+  expect(container.textContent).toContain("Confirmed from review: interview: Review interview update");
+  expect(container.textContent).not.toContain("Stage changed");
+});

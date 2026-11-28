@@ -8,6 +8,11 @@ import {
   createApplication,
   createTask,
   captureIntakeEvidence,
+  approveIntakeProposal,
+  dismissIntakeProposal,
+  editIntakeProposal,
+  listIntakeProposals,
+  prepareIntakeProposal,
   csvConfirm,
   csvHeaders,
   csvPreview,
@@ -25,7 +30,7 @@ import {
 } from "@/lib/api";
 import type {
   Application, ApplicationFilters, ApplicationPage, ApplicationPatch, IntakeCapturePayload, IntakeEvidence,
-  Task, TaskInput, TaskPage, TaskPatch, TaskStatus,
+  ReviewProposal, ReviewProposalPage, ReviewProposalPatch, Task, TaskInput, TaskPage, TaskPatch, TaskStatus,
 } from "@/lib/api";
 import { browserTimeZone, localDeadlineIssue } from "@/lib/tasks";
 import type { TodayView } from "@/lib/tasks";
@@ -36,6 +41,7 @@ import type {
   CSVImportConfirmPayload, CSVImportField, CSVImportHeadersRequest, CSVImportPreview, CSVImportPreviewRequest, CSVImportResult,
 } from "./_components/CSVImportReview";
 import { IntakePanel } from "./_components/IntakePanel";
+import { ReviewInboxPanel } from "./_components/ReviewInboxPanel";
 import { SignInPanel } from "./_components/SignInPanel";
 
 const noFilters: ApplicationFilters = { q: "", status: "", channel: "" };
@@ -146,6 +152,9 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
   // Capture-only intake is keyed by session too: a sign-out or account switch
   // discards any open panel and its pasted content.
   const [intakeOpen, setIntakeOpen] = useState(false);
+  // The review inbox is keyed by session too: an open decision can never be
+  // carried into another account when sessions switch.
+  const [reviewOpen, setReviewOpen] = useState(false);
 
   async function sessionToken(): Promise<string> {
     const token = await session?.getToken();
@@ -347,6 +356,31 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
 
   async function listIntake(): Promise<IntakeEvidence[]> {
     return (await listIntakeEvidence(await sessionToken())).items;
+  }
+
+  // Review reads and decisions resolve the session token per call. Only after
+  // an approved decision do the application and Today feeds reload: a review
+  // on its own changes no application data.
+  async function listReviews(cursor: string | null): Promise<ReviewProposalPage> {
+    return listIntakeProposals(await sessionToken(), cursor);
+  }
+
+  async function prepareReview(evidenceID: string): Promise<ReviewProposal> {
+    return prepareIntakeProposal(await sessionToken(), evidenceID);
+  }
+
+  async function editReview(id: string, patch: ReviewProposalPatch): Promise<ReviewProposal> {
+    return editIntakeProposal(await sessionToken(), id, patch);
+  }
+
+  async function approveReview(id: string): Promise<ReviewProposal> {
+    // The panel calls onCommitted after this resolves, which reloads both
+    // applications and Today from the API rather than trusting local state.
+    return approveIntakeProposal(await sessionToken(), id);
+  }
+
+  async function dismissReview(id: string): Promise<ReviewProposal> {
+    return dismissIntakeProposal(await sessionToken(), id);
   }
 
   function goPrevious() {
@@ -716,6 +750,18 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     />
   ) : null;
   const intakePanel = intakeOpen ? <IntakePanel onCapture={captureIntake} onList={listIntake} /> : null;
+  const reviewPanel = reviewOpen ? (
+    <ReviewInboxPanel
+      applications={result.items}
+      onListEvidence={listIntake}
+      onListProposals={listReviews}
+      onPrepare={prepareReview}
+      onEdit={editReview}
+      onApprove={approveReview}
+      onDismiss={dismissReview}
+      onCommitted={() => { reload(); restartTasks(); }}
+    />
+  ) : null;
 
   return <ApplicationDashboard
     email={session.user.emailAddresses[0]?.emailAddress ?? ""}
@@ -778,5 +824,8 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     intakeOpen={intakeOpen}
     onOpenIntake={() => setIntakeOpen(true)}
     intakePanel={intakePanel}
+    reviewOpen={reviewOpen}
+    onOpenReview={() => setReviewOpen(true)}
+    reviewPanel={reviewPanel}
   />;
 }

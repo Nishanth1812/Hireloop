@@ -812,48 +812,66 @@ func (s PostgresStore) syncReminderJobs(ctx context.Context, tx *sql.Tx, userID,
 }
 
 func (s PostgresStore) Create(ctx context.Context, userID string, in Input) (Task, error) {
-	precision, deadline, ok := in.resolve()
-	if !ok {
-		return Task{}, ErrInvalid
-	}
-	insert := func(q reminders.Executor) (Task, error) {
-		// The INSERT selects only when the linked application belongs to this
-		// owner, so a guessed application id cannot attach a task to another
-		// account's record. No row means 404, never a database error.
-		row := q.QueryRowContext(ctx, `INSERT INTO tasks
-			(user_id, application_id, title, status, category, due_precision, due_date, due_at, time_zone, reminder_zone)
-			SELECT $1, $2, $3, '`+StatusOpen+`', $4, $5, $6, $7, $8, $9
-			WHERE EXISTS (SELECT 1 FROM applications WHERE id = $2 AND user_id = $1)
-			RETURNING `+taskColumns,
-			userID, in.ApplicationID, in.Title, nullableCategory(in.Category), precision,
-			deadline.date, deadline.instant, deadline.zone, deadline.reminderZone)
-		task, err := scanTask(row)
-		if errors.Is(err, sql.ErrNoRows) {
-			return Task{}, ErrNotFound
-		}
-		return task, err
-	}
-	if s.Jobs == nil {
-		return insert(s.DB)
-	}
 	// Schedule the reminder inside the same transaction as the task write so
-	// the job and the task cannot disagree.
+	// the job and the task cannot disagree. With no jobs store the transaction
+	// is still harmless and keeps one creation path for every caller.
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return Task{}, err
 	}
 	defer tx.Rollback()
-	task, err := insert(tx)
+	task, err := s.CreateInTx(ctx, tx, userID, in)
 	if err != nil {
-		return Task{}, err
-	}
-	if err := s.applySchedule(ctx, tx, userID, task.ID, deadline); err != nil {
 		return Task{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return Task{}, err
 	}
 	return task, nil
+}
+
+// CreateInTx writes one task and its reminder jobs using an existing
+// transaction. It exists so a review approval can commit the event, task and
+// reminder set atomically: every task invariant (owner-scoped application,
+// validated deadline shape and lease-safe scheduling) stays owned here.
+func (s PostgresStore) CreateInTx(ctx context.Context, tx *sql.Tx, userID string, in Input) (Task, error) {
+	precision, deadline, ok := in.resolve()
+	if !ok {
+		return Task{}, ErrInvalid
+	}
+	if tx == nil {
+		return Task{}, errors.New("tasks: transaction required")
+	}
+	// The INSERT selects only when the linked application belongs to this
+	// owner, so a guessed application id cannot attach a task to another
+	// account's record. No row means 404, never a database error.
+	row := tx.QueryRowContext(ctx, `INSERT INTO tasks
+		(user_id, application_id, title, status, category, due_precision, due_date, due_at, time_zone, reminder_zone)
+		SELECT $1, $2, $3, '`+StatusOpen+`', $4, $5, $6, $7, $8, $9
+		WHERE EXISTS (SELECT 1 FROM applications WHERE id = $2 AND user_id = $1)
+		RETURNING `+taskColumns,
+		userID, in.ApplicationID, in.Title, nullableCategory(in.Category), precision,
+		deadline.date, deadline.instant, deadline.zone, deadline.reminderZone)
+	task, err := scanTask(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Task{}, ErrNotFound
+	}
+	if err != nil {
+		return Task{}, err
+	}
+	if err := s.applySchedule(ctx, tx, userID, task.ID, deadline); err != nil {
+		return Task{}, err
+	}
+	return task, nil
+}
+
+// ValidateDeadline is the single deadline-shape check shared with evidence
+// review. It reuses the same resolver as task creation so a reviewed deadline
+// can never be one the task store would reject.
+func ValidateDeadline(precision, date, local, zone, reminderZone string) bool {
+	_, ok := resolveDeadline(strings.TrimSpace(precision), strings.TrimSpace(date),
+		strings.TrimSpace(local), strings.TrimSpace(zone), strings.TrimSpace(reminderZone))
+	return ok
 }
 
 func (s PostgresStore) List(ctx context.Context, userID string, filter Filter) (ListResult, error) {

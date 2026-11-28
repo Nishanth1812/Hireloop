@@ -39,6 +39,13 @@ const (
 	SourceKindEmail = "email"
 	SourceKindText  = "text"
 
+	// Review states are set only by an explicit user action on a proposal.
+	// Capture never advances one, and approval/dismissal never overwrites a
+	// decision already recorded.
+	ReviewCaptured  = "CAPTURED"
+	ReviewVerified  = "SOURCE_VERIFIED_BY_USER"
+	ReviewDismissed = "DISMISSED"
+
 	// MaxContentBytes is the authoritative bound on the submitted text. The
 	// JSON envelope is bounded separately at the HTTP layer.
 	MaxContentBytes = 100 << 10
@@ -126,6 +133,7 @@ type Evidence struct {
 	Metadata       Metadata `json:"metadata"`
 	RetentionUntil string   `json:"retention_until"`
 	CreatedAt      string   `json:"created_at"`
+	ReviewStatus   string   `json:"review_status"`
 	OwnerID        string   `json:"-"`
 }
 
@@ -168,6 +176,7 @@ func Parse(in Input, now time.Time) (Evidence, error) {
 		},
 		RetentionUntil: stamp.Add(RetentionWindow).Format(time.RFC3339),
 		CreatedAt:      stamp.Format(time.RFC3339),
+		ReviewStatus:   ReviewCaptured,
 	}, nil
 }
 

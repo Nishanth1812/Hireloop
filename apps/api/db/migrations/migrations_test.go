@@ -983,3 +983,60 @@ func TestIntakeEvidenceMigrationIsAdditive(t *testing.T) {
 		}
 	}
 }
+
+// TestIntakeReviewMigrationIsAdditive pins migration 023: review state and
+// proposals are added without rewriting an existing row, a proposal cannot be
+// duplicated for one evidence row, and the down migration refuses to discard
+// decisions that a user already made.
+func TestIntakeReviewMigrationIsAdditive(t *testing.T) {
+	applied := migrationStatements(t, 23)
+	for _, fragment := range []string{
+		"ALTER TABLE public.intake_evidence",
+		"review_status text NOT NULL DEFAULT 'CAPTURED'",
+		"evidence_confirmed",
+		"CREATE TABLE public.intake_proposals",
+		"CONSTRAINT intake_proposals_evidence_key UNIQUE (user_id, evidence_id)",
+		"CREATE TRIGGER account_deletion_guard",
+		"CREATE TABLE public.intake_proposal_matches",
+		"ENABLE ROW LEVEL SECURITY",
+	} {
+		if !strings.Contains(applied, fragment) {
+			t.Errorf("migration 023 is missing %q", fragment)
+		}
+	}
+	for _, forbidden := range []string{
+		"UPDATE public.",
+		"DELETE FROM",
+		"DROP TABLE public.applications",
+	} {
+		if strings.Contains(applied, forbidden) {
+			t.Errorf("migration 023 must not rewrite or discard existing data: %q", forbidden)
+		}
+	}
+
+	source, err := NewSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	reader, _, err := source.ReadDown(23)
+	if err != nil {
+		t.Fatalf("migration 023 must have a down migration: %v", err)
+	}
+	defer reader.Close()
+	down, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fragment := range []string{
+		"Rollback:",
+		"RAISE EXCEPTION",
+		"DROP TABLE IF EXISTS public.intake_proposals",
+		"DROP TABLE IF EXISTS public.intake_proposal_matches",
+		"DROP COLUMN IF EXISTS review_status",
+	} {
+		if !strings.Contains(string(down), fragment) {
+			t.Errorf("migration 023 down is missing %q", fragment)
+		}
+	}
+}

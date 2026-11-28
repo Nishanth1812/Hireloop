@@ -87,6 +87,54 @@ test("intake capture posts the bounded payload with the session token", async ()
   }
 });
 
+test("review client sends explicit confirmation and never an owner field", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options });
+    return Response.json({ id: "p1", status: "proposed", matches: [] }, { status: 200 });
+  };
+  try {
+    await api.prepareIntakeProposal("access-token", "ev-1");
+    await api.editIntakeProposal("access-token", "p1", { title: "Choose the slot" });
+    await api.approveIntakeProposal("access-token", "p1");
+    await api.dismissIntakeProposal("access-token", "p1");
+    assert.deepEqual(requests.map((item) => item.url), [
+      "/api/intake/proposals",
+      "/api/intake/proposals/p1",
+      "/api/intake/proposals/p1/approve",
+      "/api/intake/proposals/p1/dismiss",
+    ]);
+    assert.deepEqual(JSON.parse(requests[0].options.body), { evidence_id: "ev-1" });
+    assert.deepEqual(JSON.parse(requests[1].options.body), { title: "Choose the slot" });
+    assert.deepEqual(JSON.parse(requests[2].options.body), { confirm: true });
+    assert.deepEqual(JSON.parse(requests[3].options.body), { confirm: true });
+    for (const request of requests) {
+      assert.equal(request.options.headers.Authorization, "Bearer access-token");
+      assert.ok(!JSON.stringify(request.options.body).includes("owner"));
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("review list sends the status and keyset cursor together", async () => {
+  const originalFetch = globalThis.fetch;
+  let request;
+  globalThis.fetch = async (url, options) => {
+    request = { url, options };
+    return Response.json({ items: [], page_size: 25, next_cursor: null }, { status: 200 });
+  };
+  try {
+    const page = await api.listIntakeProposals("access-token", "cursor-1", "approved");
+    assert.equal(request.url, "/api/intake/proposals?status=approved&cursor=cursor-1");
+    assert.equal(request.options.headers.Authorization, "Bearer access-token");
+    assert.equal(page.next_cursor, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("intake list reads the owner-scoped recent evidence", async () => {
   const originalFetch = globalThis.fetch;
   let request;

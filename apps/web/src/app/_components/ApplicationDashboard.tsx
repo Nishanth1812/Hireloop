@@ -79,6 +79,9 @@ type Props = {
   intakeOpen: boolean;
   onOpenIntake: () => void;
   intakePanel: ReactNode;
+  reviewOpen: boolean;
+  onOpenReview: () => void;
+  reviewPanel: ReactNode;
 };
 
 export function ApplicationDashboard({
@@ -90,6 +93,7 @@ export function ApplicationDashboard({
   onPrevious, onNext, onToggleFinished, onTaskGroupChange, onTaskPrevious, onTaskNext, onRetryApplications, onRetryTasks, onEditTask, onSaveTask, onCancelTaskEdit, onCompleteTask, onCancelTask, onExport,
   csvImportOpen, onOpenCsvImport, csvImportPanel,
   intakeOpen, onOpenIntake, intakePanel,
+  reviewOpen, onOpenReview, reviewPanel,
 }: Props) {
   // The list total respects every active filter; stage counts span all stages.
   const total = result.total;
@@ -163,11 +167,23 @@ export function ApplicationDashboard({
         >
           Capture an update
         </button>
+        <button
+          className="button quiet review-cta"
+          type="button"
+          disabled={captureUnavailable}
+          aria-expanded={reviewOpen}
+          aria-controls="review-panel-container"
+          aria-describedby={captureUnavailable ? "review-disabled" : undefined}
+          onClick={onOpenReview}
+        >
+          Review inbox
+        </button>
         {captureUnavailable && (
           <>
             <span id="add-application-disabled" className="visually-hidden">Close the current form before adding an application.</span>
             <span id="csv-import-disabled" className="visually-hidden">Close the current form before importing a CSV.</span>
             <span id="intake-disabled" className="visually-hidden">Close the current form before capturing an update.</span>
+            <span id="review-disabled" className="visually-hidden">Close the current form before reviewing updates.</span>
           </>
         )}
       </section>
@@ -185,6 +201,7 @@ export function ApplicationDashboard({
 
       {csvImportOpen && <div id="csv-import-panel">{csvImportPanel}</div>}
       {intakeOpen && <div id="intake-panel-container">{intakePanel}</div>}
+      {reviewOpen && <div id="review-panel-container">{reviewPanel}</div>}
 
       {error && <p className="message error-message" role="alert">{error}</p>}
       {notice && <p className="message success-message" role="status">{notice}</p>}

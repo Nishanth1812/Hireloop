@@ -28,8 +28,9 @@ import (
 // retained CSV import operation records; version 3 adds the optional,
 // unverified application email on each application; version 4 adds each task's
 // explicit category (an empty string for uncategorized tasks); version 5 adds
-// manual intake evidence (bounded metadata and excerpt, never the raw message).
-const ExportSchemaVersion = 5
+// manual intake evidence (bounded metadata and excerpt, never the raw message);
+// version 6 adds review proposals with their deterministic signals and status.
+const ExportSchemaVersion = 6
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -78,6 +79,7 @@ type Export struct {
 	NotificationSettings []NotificationSetting      `json:"notification_settings"`
 	CSVImportOperations  []CSVImportOperationExport `json:"csv_import_operations"`
 	IntakeEvidence       []intake.Evidence          `json:"intake_evidence"`
+	IntakeProposals      []intake.Proposal          `json:"intake_proposals"`
 }
 
 // ExportApplication embeds the application's fields and adds its full stage
@@ -182,6 +184,7 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		NotificationSettings: []NotificationSetting{},
 		CSVImportOperations:  []CSVImportOperationExport{},
 		IntakeEvidence:       []intake.Evidence{},
+		IntakeProposals:      []intake.Proposal{},
 	}
 
 	apps, err := exportApplications(ctx, tx, owners)
@@ -217,6 +220,10 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		return Export{}, err
 	}
 	export.IntakeEvidence, err = exportIntakeEvidence(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.IntakeProposals, err = intake.ExportProposals(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}
@@ -407,7 +414,7 @@ func exportCSVImportOperations(ctx context.Context, tx *sql.Tx, owners []string)
 func exportIntakeEvidence(ctx context.Context, tx *sql.Tx, owners []string) ([]intake.Evidence, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id::text, source_type, subject, from_address, date_header, message_id,
-		       excerpt, content_hash, metadata::text, retention_until, created_at
+		       excerpt, content_hash, metadata::text, retention_until, created_at, review_status
 		FROM intake_evidence
 		WHERE user_id = ANY($1::text[]) AND retention_until > now()
 		ORDER BY created_at, id`, owners)
@@ -422,7 +429,7 @@ func exportIntakeEvidence(ctx context.Context, tx *sql.Tx, owners []string) ([]i
 		var retention, created time.Time
 		if err := rows.Scan(&item.ID, &item.SourceType, &item.Subject, &item.FromAddress,
 			&item.DateHeader, &item.MessageID, &item.Excerpt, &item.ContentHash,
-			&metadata, &retention, &created); err != nil {
+			&metadata, &retention, &created, &item.ReviewStatus); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(metadata), &item.Metadata); err != nil {

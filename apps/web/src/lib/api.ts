@@ -359,7 +359,7 @@ export function getApplication(token: string, id: string): Promise<Application> 
 export type ApplicationEvent = {
   id: string;
   application_id: string;
-  event_type: "created" | "stage_changed";
+  event_type: "created" | "stage_changed" | "evidence_confirmed";
   from_status: "" | ApplicationStatus;
   to_status: "" | ApplicationStatus;
   note: string;
@@ -531,6 +531,8 @@ export type IntakeEvidence = {
   };
   retention_until: string;
   created_at: string;
+  // Set only by an explicit review decision. Capture never advances it.
+  review_status: "CAPTURED" | "SOURCE_VERIFIED_BY_USER" | "DISMISSED";
 };
 
 export type IntakeEvidenceList = { items: IntakeEvidence[]; count: number };
@@ -568,6 +570,95 @@ export function captureIntakeEvidence(token: string, payload: IntakeCapturePaylo
 
 export function listIntakeEvidence(token: string): Promise<IntakeEvidenceList> {
   return request("/api/intake/evidence", token);
+}
+
+// Review is explicitly separate from capture. Preparing a proposal records a
+// position only; an event, task and reminder exist only after a confirmed
+// approval. Field names mirror the wire format exactly.
+export type ReviewConfidence = "high" | "ambiguous" | "none";
+export type ReviewEventType = "interview" | "offer" | "rejection" | "reschedule" | "cancellation" | "update";
+export type ReviewStatus = "proposed" | "approved" | "dismissed";
+
+export type ReviewSignal = { name: string; detail: string };
+export type ReviewMatch = { application_id: string; signals: ReviewSignal[] };
+export type ReviewDeadline = {
+  due_precision: "none" | "date" | "instant";
+  due_date: string;
+  due_local: string;
+  time_zone: string;
+  reminder_zone: string;
+};
+
+export type ReviewProposal = {
+  id: string;
+  evidence_id: string;
+  evidence_subject: string;
+  evidence_excerpt: string;
+  status: ReviewStatus;
+  kind: "match" | "new";
+  confidence: ReviewConfidence;
+  reason: string;
+  event_type: ReviewEventType;
+  title: string;
+  application_id: string;
+  matches: ReviewMatch[];
+  new_company: string;
+  new_role: string;
+  deadline: ReviewDeadline;
+  event_id?: string;
+  task_id?: string;
+  created_at: string;
+  decided_at?: string;
+};
+
+export type ReviewProposalPage = {
+  items: ReviewProposal[];
+  page_size: number;
+  next_cursor: string | null;
+};
+
+export function prepareIntakeProposal(token: string, evidenceID: string): Promise<ReviewProposal> {
+  return request("/api/intake/proposals", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ evidence_id: evidenceID }),
+  });
+}
+
+export function listIntakeProposals(token: string, cursor: string | null = null, status = "proposed"): Promise<ReviewProposalPage> {
+  const params = new URLSearchParams();
+  if (status) params.set("status", status);
+  if (cursor) params.set("cursor", cursor);
+  const query = params.toString();
+  return request(`/api/intake/proposals${query ? `?${query}` : ""}`, token);
+}
+
+export type ReviewProposalPatch = Partial<Pick<ReviewProposal,
+  "application_id" | "event_type" | "title" | "new_company" | "new_role">> & Partial<ReviewDeadline>;
+
+export function editIntakeProposal(token: string, id: string, patch: ReviewProposalPatch): Promise<ReviewProposal> {
+  return request(`/api/intake/proposals/${encodeURIComponent(id)}`, token, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+}
+
+// The body is the explicit confirmation. A bare POST is rejected by the API.
+export function approveIntakeProposal(token: string, id: string): Promise<ReviewProposal> {
+  return request(`/api/intake/proposals/${encodeURIComponent(id)}/approve`, token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ confirm: true }),
+  });
+}
+
+export function dismissIntakeProposal(token: string, id: string): Promise<ReviewProposal> {
+  return request(`/api/intake/proposals/${encodeURIComponent(id)}/dismiss`, token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ confirm: true }),
+  });
 }
 
 export function patchNotificationSettings(token: string, enabled: boolean): Promise<NotificationSettings> {
