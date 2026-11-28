@@ -1040,3 +1040,57 @@ func TestIntakeReviewMigrationIsAdditive(t *testing.T) {
 		}
 	}
 }
+
+// TestIntakeDedupeMigrationIsAdditive pins migration 025: one nullable,
+// deterministically derived owner-scoped key and a unique index. Existing rows
+// are backfilled but never deleted, the deletion guard and retention cleanup
+// are untouched, and rollback refuses to discard recorded dedupe links.
+func TestIntakeDedupeMigrationIsAdditive(t *testing.T) {
+	applied := migrationStatements(t, 25)
+	for _, fragment := range []string{
+		"ALTER TABLE public.intake_evidence",
+		"ADD COLUMN dedupe_key text",
+		"sha256(convert_to(",
+		"CREATE UNIQUE INDEX intake_evidence_owner_dedupe_key",
+		"ON public.intake_evidence (user_id, dedupe_key)",
+	} {
+		if !strings.Contains(applied, fragment) {
+			t.Errorf("migration 025 is missing %q", fragment)
+		}
+	}
+	for _, forbidden := range []string{
+		"DELETE FROM public.intake_evidence",
+		"DROP TRIGGER",
+		"DROP FUNCTION",
+		"ALTER TABLE public.applications",
+	} {
+		if strings.Contains(applied, forbidden) {
+			t.Errorf("migration 025 must not rewrite existing data or weaken guards: %q", forbidden)
+		}
+	}
+
+	source, err := NewSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	reader, _, err := source.ReadDown(25)
+	if err != nil {
+		t.Fatalf("migration 025 must have a down migration: %v", err)
+	}
+	defer reader.Close()
+	down, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fragment := range []string{
+		"RAISE EXCEPTION",
+		"dedupe_key IS NOT NULL",
+		"DROP INDEX IF EXISTS public.intake_evidence_owner_dedupe_key",
+		"DROP COLUMN IF EXISTS dedupe_key",
+	} {
+		if !strings.Contains(string(down), fragment) {
+			t.Errorf("migration 025 down is missing %q", fragment)
+		}
+	}
+}

@@ -180,6 +180,47 @@ func Parse(in Input, now time.Time) (Evidence, error) {
 	}, nil
 }
 
+const (
+	dedupeMessageIDPrefix = "message-id:"
+	dedupeContentPrefix   = "content:"
+	// dedupeSeparator is ASCII unit separator. cleanField() removes control
+	// characters from stored headers, so it cannot occur inside a field. The
+	// same separator is used by migration 025's backfill.
+	dedupeSeparator = "\x1f"
+)
+
+// DedupeKey returns a stable identity for a capture. Owner scoping is supplied
+// by the (user_id, dedupe_key) unique index: the digest deliberately contains
+// no owner, so the same text from two owners can never collide, and no
+// transport-only detail (Date, relay headers, source type, filename) changes
+// the key. A normalized provider Message-ID wins, because it survives copies
+// that only rewrite envelope identifiers; without one the fallback digests the
+// normalized subject, from address and the already-computed content hash.
+// Nothing here stores a message body or introduces PII beyond what Evidence
+// already holds.
+func DedupeKey(evidence Evidence) string {
+	canonical := dedupeKeyCanonical(evidence)
+	sum := sha256.Sum256([]byte(canonical))
+	return hex.EncodeToString(sum[:])
+}
+
+func dedupeKeyCanonical(evidence Evidence) string {
+	if messageID := normalizeMessageID(evidence.MessageID); messageID != "" {
+		return dedupeMessageIDPrefix + messageID
+	}
+	return dedupeContentPrefix +
+		strings.ToLower(cleanField(evidence.Subject)) + dedupeSeparator +
+		strings.ToLower(cleanField(evidence.FromAddress)) + dedupeSeparator +
+		evidence.ContentHash
+}
+
+// normalizeMessageID strips the RFC 5322 angle brackets, surrounding space and
+// case differences. Those are transport decorations, not part of the provider
+// identity, and must not split retries into two captures.
+func normalizeMessageID(value string) string {
+	return strings.ToLower(strings.TrimSpace(strings.Trim(cleanField(value), "<>")))
+}
+
 // splitMessage separates a real RFC 5322 header block from the body. A pasted
 // note that happens to contain a colon is never mistaken for an email: at
 // least one recognized mail header must appear before the first blank line.

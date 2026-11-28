@@ -30,6 +30,16 @@ type PostgresStore struct {
 	Tasks *tasks.PostgresStore
 }
 
+// evidenceQuerier is satisfied by both *sql.DB and *sql.Tx.
+type evidenceQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// Create is idempotent for a given owner and dedupe key. A repeat capture
+// returns the stored row instead of inserting another one: retention and any
+// review decision already made are never reset. The owner advisory lock
+// serializes concurrent captures for the same owner and the unique index is
+// the final guard; ON CONFLICT resolves the race by returning the winner.
 func (s *PostgresStore) Create(ctx context.Context, owner string, in Input) (Evidence, error) {
 	if s == nil || s.DB == nil {
 		return Evidence{}, errors.New("intake: store unavailable")
@@ -50,26 +60,84 @@ func (s *PostgresStore) Create(ctx context.Context, owner string, in Input) (Evi
 	if err != nil {
 		return Evidence{}, err
 	}
+	key := DedupeKey(evidence)
 
-	var created, retention time.Time
-	err = s.DB.QueryRowContext(ctx, `
-		INSERT INTO public.intake_evidence
-			(user_id, source_type, subject, from_address, date_header, message_id,
-			 excerpt, content_hash, metadata, retention_until, review_status)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)
-		RETURNING id::text, created_at, retention_until`,
-		owner, evidence.SourceType, evidence.Subject, evidence.FromAddress,
-		evidence.DateHeader, evidence.MessageID, evidence.Excerpt,
-		evidence.ContentHash, string(metadata), retainUntil, evidence.ReviewStatus,
-	).Scan(&evidence.ID, &created, &retention)
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return Evidence{}, err
 	}
+	defer tx.Rollback()
+	if err := lockOwnerInTx(ctx, tx, owner); err != nil {
+		return Evidence{}, err
+	}
+
+	var created, retention time.Time
+	var reviewStatus string
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO public.intake_evidence
+			(user_id, source_type, subject, from_address, date_header, message_id,
+			 excerpt, content_hash, metadata, retention_until, review_status, dedupe_key)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12)
+		ON CONFLICT (user_id, dedupe_key) DO NOTHING
+		RETURNING id::text, created_at, retention_until, review_status`,
+		owner, evidence.SourceType, evidence.Subject, evidence.FromAddress,
+		evidence.DateHeader, evidence.MessageID, evidence.Excerpt,
+		evidence.ContentHash, string(metadata), retainUntil, evidence.ReviewStatus, key,
+	).Scan(&evidence.ID, &created, &retention, &reviewStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		existing, loadErr := loadEvidenceByDedupe(ctx, tx, owner, key)
+		if loadErr != nil {
+			return Evidence{}, loadErr
+		}
+		if err := tx.Commit(); err != nil {
+			return Evidence{}, err
+		}
+		return existing, nil
+	}
+	if err != nil {
+		return Evidence{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Evidence{}, err
+	}
 	evidence.OwnerID = owner
-	evidence.ReviewStatus = ReviewCaptured
+	evidence.ReviewStatus = reviewStatus
 	evidence.CreatedAt = created.UTC().Format(time.RFC3339)
 	evidence.RetentionUntil = retention.UTC().Format(time.RFC3339)
 	return evidence, nil
+}
+
+// loadEvidenceByDedupe returns the row that won an insert race. Its stored
+// values are returned verbatim so a retry can never extend retention or undo
+// a review decision.
+func loadEvidenceByDedupe(ctx context.Context, q evidenceQuerier, owner, key string) (Evidence, error) {
+	item, err := scanEvidence(q.QueryRowContext(ctx, `
+		SELECT id::text, source_type, subject, from_address, date_header, message_id,
+		       excerpt, content_hash, metadata::text, retention_until, created_at, review_status
+		FROM public.intake_evidence
+		WHERE user_id = $1 AND dedupe_key = $2`, owner, key))
+	if err != nil {
+		return Evidence{}, err
+	}
+	item.OwnerID = owner
+	return item, nil
+}
+
+func scanEvidence(row interface{ Scan(...any) error }) (Evidence, error) {
+	var item Evidence
+	var metadata string
+	var retention, created time.Time
+	if err := row.Scan(&item.ID, &item.SourceType, &item.Subject, &item.FromAddress,
+		&item.DateHeader, &item.MessageID, &item.Excerpt, &item.ContentHash,
+		&metadata, &retention, &created, &item.ReviewStatus); err != nil {
+		return Evidence{}, err
+	}
+	if err := json.Unmarshal([]byte(metadata), &item.Metadata); err != nil {
+		return Evidence{}, err
+	}
+	item.RetentionUntil = retention.UTC().Format(time.RFC3339)
+	item.CreatedAt = created.UTC().Format(time.RFC3339)
+	return item, nil
 }
 
 // List returns the owner's most recent evidence that has not passed its
@@ -99,20 +167,11 @@ func (s *PostgresStore) List(ctx context.Context, owner string, limit int) ([]Ev
 
 	items := []Evidence{}
 	for rows.Next() {
-		var item Evidence
-		var metadata string
-		var retention, created time.Time
-		if err := rows.Scan(&item.ID, &item.SourceType, &item.Subject, &item.FromAddress,
-			&item.DateHeader, &item.MessageID, &item.Excerpt, &item.ContentHash,
-			&metadata, &retention, &created, &item.ReviewStatus); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal([]byte(metadata), &item.Metadata); err != nil {
+		item, err := scanEvidence(rows)
+		if err != nil {
 			return nil, err
 		}
 		item.OwnerID = owner
-		item.RetentionUntil = retention.UTC().Format(time.RFC3339)
-		item.CreatedAt = created.UTC().Format(time.RFC3339)
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
