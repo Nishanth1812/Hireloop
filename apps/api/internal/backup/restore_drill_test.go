@@ -57,7 +57,7 @@ type drillOwner struct {
 // delivery tables and the webhook event ledger that earlier drills omitted.
 type drillCounts struct {
 	applications, events, tasks, jobs, settings, identities, authUsers int
-	providerEmails, payloads, webhookEvents                            int
+	providerEmails, payloads, webhookEvents, intakeEvidence            int
 }
 
 func drillURLs(t *testing.T) (string, string) {
@@ -196,6 +196,13 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string) dril
 	if _, err := db.ExecContext(ctx, `INSERT INTO public.user_notification_settings (user_id, reminders_enabled) VALUES ($1, true)`, o.subject); err != nil {
 		t.Fatalf("seed notification setting: %v", err)
 	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO public.intake_evidence
+			(user_id, source_type, excerpt, content_hash, metadata, retention_until)
+		VALUES ($1, 'paste', 'Drill excerpt', repeat('a', 64), '{"source_kind":"text"}'::jsonb, now() + interval '7 days')`,
+		o.subject); err != nil {
+		t.Fatalf("seed intake evidence: %v", err)
+	}
 	return o
 }
 
@@ -217,6 +224,7 @@ func countOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) dri
 		{`SELECT count(*) FROM public.reminder_provider_emails WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.providerEmails},
 		{`SELECT count(*) FROM public.reminder_delivery_payloads WHERE job_id = $1`, []any{o.jobID}, &c.payloads},
 		{`SELECT count(*) FROM public.reminder_email_events WHERE job_id = $1 OR provider_email_id = $2`, []any{o.jobID, o.emailID}, &c.webhookEvents},
+		{`SELECT count(*) FROM public.intake_evidence WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.intakeEvidence},
 	}
 	for _, q := range queries {
 		if err := db.QueryRowContext(ctx, q.query, q.args...).Scan(q.dest); err != nil {
@@ -241,6 +249,7 @@ func cleanupOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) {
 		{`DELETE FROM public.tasks WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.applications WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.user_notification_settings WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.intake_evidence WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.user_identities WHERE clerk_subject = $1`, o.subject},
 		{`DELETE FROM auth.users WHERE id = $1`, o.authID},
 		{`DELETE FROM public.account_deletions WHERE clerk_subject = $1`, o.subject},

@@ -14,9 +14,9 @@ import (
 // leases; the same worker recovers jobs whose lease expired when a previous
 // worker stopped.
 //
-// The worker also runs periodic retention cleanup (cleanup_reminder_retention)
-// regardless of whether a dispatcher is configured, so PII payloads and stale
-// pending events are bounded even in no-send deployments.
+// The worker also runs periodic retention cleanup (reminder payloads, CSV
+// operations and manual intake evidence) regardless of whether a dispatcher is
+// configured, so stored PII is bounded even in no-send deployments.
 type Worker struct {
 	store      *Store
 	dispatcher Dispatcher
@@ -157,9 +157,7 @@ func (w *Worker) runCleanup(ctx context.Context) {
 	if err != nil {
 		// Redact any potential PII from the error message
 		log.Printf("retention cleanup failed (will retry next interval): %v", err)
-		return
-	}
-	if deletedPayloads > 0 || deletedEvents > 0 {
+	} else if deletedPayloads > 0 || deletedEvents > 0 {
 		log.Printf("retention cleanup: deleted %d payloads, %d pending events", deletedPayloads, deletedEvents)
 	}
 
@@ -169,10 +167,20 @@ func (w *Worker) runCleanup(ctx context.Context) {
 	var deletedOperations int
 	if err := w.store.DB.QueryRowContext(ctx, `SELECT cleanup_csv_import_operations()`).Scan(&deletedOperations); err != nil {
 		log.Printf("csv import retention cleanup failed (will retry next interval): %v", err)
+	} else if deletedOperations > 0 {
+		log.Printf("csv import retention cleanup: deleted %d operation records", deletedOperations)
+	}
+
+	// Manual intake evidence is retained for seven days. The cleanup function
+	// deletes only expired rows and takes the same owner lock as capture and
+	// deletion; failures are logged without text and retried next interval.
+	var deletedEvidence int
+	if err := w.store.DB.QueryRowContext(ctx, `SELECT cleanup_intake_evidence_retention()`).Scan(&deletedEvidence); err != nil {
+		log.Printf("intake evidence retention cleanup failed (will retry next interval): %v", err)
 		return
 	}
-	if deletedOperations > 0 {
-		log.Printf("csv import retention cleanup: deleted %d operation records", deletedOperations)
+	if deletedEvidence > 0 {
+		log.Printf("intake evidence retention cleanup: deleted %d expired captures", deletedEvidence)
 	}
 }
 

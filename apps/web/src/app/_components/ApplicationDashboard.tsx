@@ -76,6 +76,9 @@ type Props = {
   csvImportOpen: boolean;
   onOpenCsvImport: () => void;
   csvImportPanel: ReactNode;
+  intakeOpen: boolean;
+  onOpenIntake: () => void;
+  intakePanel: ReactNode;
 };
 
 export function ApplicationDashboard({
@@ -86,6 +89,7 @@ export function ApplicationDashboard({
   onCreate, onStatusChange, onEdit, onCancelEdit, onSaveEdit, onRemove, onAddTask, onApplyFilters, onClearFilters,
   onPrevious, onNext, onToggleFinished, onTaskGroupChange, onTaskPrevious, onTaskNext, onRetryApplications, onRetryTasks, onEditTask, onSaveTask, onCancelTaskEdit, onCompleteTask, onCancelTask, onExport,
   csvImportOpen, onOpenCsvImport, csvImportPanel,
+  intakeOpen, onOpenIntake, intakePanel,
 }: Props) {
   // The list total respects every active filter; stage counts span all stages.
   const total = result.total;
@@ -148,10 +152,22 @@ export function ApplicationDashboard({
         >
           Import CSV
         </button>
+        <button
+          className="button quiet intake-cta"
+          type="button"
+          disabled={captureUnavailable}
+          aria-expanded={intakeOpen}
+          aria-controls="intake-panel-container"
+          aria-describedby={captureUnavailable ? "intake-disabled" : undefined}
+          onClick={onOpenIntake}
+        >
+          Capture an update
+        </button>
         {captureUnavailable && (
           <>
             <span id="add-application-disabled" className="visually-hidden">Close the current form before adding an application.</span>
             <span id="csv-import-disabled" className="visually-hidden">Close the current form before importing a CSV.</span>
+            <span id="intake-disabled" className="visually-hidden">Close the current form before capturing an update.</span>
           </>
         )}
       </section>
@@ -168,6 +184,7 @@ export function ApplicationDashboard({
       <AccountDataControls getToken={accountGetToken} onDeletionAccepted={onAccountDeletionAccepted} />
 
       {csvImportOpen && <div id="csv-import-panel">{csvImportPanel}</div>}
+      {intakeOpen && <div id="intake-panel-container">{intakePanel}</div>}
 
       {error && <p className="message error-message" role="alert">{error}</p>}
       {notice && <p className="message success-message" role="status">{notice}</p>}

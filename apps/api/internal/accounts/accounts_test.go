@@ -87,6 +87,9 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string, many
 		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM account_deletions WHERE clerk_subject = $1`, f.subject); err != nil {
 			t.Errorf("cleanup tombstone: %v", err)
 		}
+		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM intake_evidence WHERE user_id = ANY($1::text[])`, f.owners); err != nil {
+			t.Errorf("cleanup intake evidence: %v", err)
+		}
 	})
 
 	// Mix both ownership key variants so deletion must erase rows keyed by
@@ -187,12 +190,23 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string, many
 		`INSERT INTO user_notification_settings (user_id, reminders_enabled) VALUES ($1, false)`, f.subject); err != nil {
 		t.Fatalf("seed settings: %v", err)
 	}
+	// Evidence is seeded under both ownership key variants, like applications,
+	// so export and deletion must cover both.
+	for _, owner := range f.owners {
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO intake_evidence
+				(user_id, source_type, excerpt, content_hash, metadata, retention_until)
+			VALUES ($1, 'paste', $2, repeat('a', 64), '{"source_kind":"text"}'::jsonb, now() + interval '7 days')`,
+			owner, "Seeded evidence for "+label); err != nil {
+			t.Fatalf("seed intake evidence: %v", err)
+		}
+	}
 	return f
 }
 
 type rowCounts struct {
 	applications, events, tasks, jobs, settings, identities, authUsers int
-	providerEmails, payloads, webhookEvents                            int
+	providerEmails, payloads, webhookEvents, intakeEvidence            int
 }
 
 func countRows(t *testing.T, ctx context.Context, db *sql.DB, f fixture) rowCounts {
@@ -213,6 +227,7 @@ func countRows(t *testing.T, ctx context.Context, db *sql.DB, f fixture) rowCoun
 		{`SELECT count(*) FROM reminder_provider_emails WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.providerEmails},
 		{`SELECT count(*) FROM reminder_delivery_payloads WHERE job_id = $1`, []any{f.jobID}, &c.payloads},
 		{`SELECT count(*) FROM reminder_email_events WHERE job_id = $1 OR provider_email_id = $2`, []any{f.jobID, f.emailID}, &c.webhookEvents},
+		{`SELECT count(*) FROM intake_evidence WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.intakeEvidence},
 	}
 	for _, q := range queries {
 		if err := db.QueryRowContext(ctx, q.query, q.args...).Scan(q.dest); err != nil {
@@ -314,14 +329,25 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 	if len(export.NotificationSettings) != 1 || export.NotificationSettings[0].RemindersEnabled {
 		t.Fatalf("notification settings = %+v", export.NotificationSettings)
 	}
+	if len(export.IntakeEvidence) != 2 {
+		t.Fatalf("intake evidence = %d, want 2 (both owner-key variants)", len(export.IntakeEvidence))
+	}
+	for _, item := range export.IntakeEvidence {
+		if !strings.Contains(item.Excerpt, "Seeded evidence for export_target") || len(item.ContentHash) != 64 {
+			t.Fatalf("intake evidence missing from export: %+v", item)
+		}
+		if item.OwnerID != "" || item.Metadata.SourceKind != "text" {
+			t.Fatalf("export exposed an owner key or lost metadata: %+v", item)
+		}
+	}
 	raw, err := json.Marshal(export)
 	if err != nil {
 		t.Fatal(err)
 	}
 	body := string(raw)
-	for _, forbidden := range []string{"provider_email_id", "text_body", "recipient", "lease_token", "delivery_payloads"} {
+	for _, forbidden := range []string{"provider_email_id", "text_body", "recipient", "lease_token", "delivery_payloads", "Seeded evidence for export_control"} {
 		if strings.Contains(body, forbidden) {
-			t.Errorf("export leaks operational internals: %q", forbidden)
+			t.Errorf("export leaks operational internals or another owner's evidence: %q", forbidden)
 		}
 	}
 	if strings.Contains(body, control.subject) || strings.Contains(body, control.supabaseID) {
@@ -347,6 +373,34 @@ func TestExportEmptyAccountIsValid(t *testing.T) {
 	}
 	if export.Applications == nil || export.Tasks == nil || export.NotificationSettings == nil {
 		t.Fatal("empty arrays must be present, not null")
+	}
+}
+
+func TestExportOmitsExpiredIntakeEvidence(t *testing.T) {
+	db := testDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	f := seedOwner(t, ctx, db, "expired_evidence", false)
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO intake_evidence
+			(user_id, source_type, excerpt, content_hash, metadata, retention_until)
+		VALUES ($1, 'paste', 'expired capture', repeat('a', 64), '{"source_kind":"text"}'::jsonb, now() - interval '1 minute')`,
+		f.subject); err != nil {
+		t.Fatalf("seed expired evidence: %v", err)
+	}
+
+	store := &Store{DB: db, VerifiedEmail: stubEmail("expired@example.test")}
+	export, err := store.Export(ctx, f.subject)
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	if len(export.IntakeEvidence) != 2 {
+		t.Fatalf("intake evidence = %d, want 2 fresh rows only", len(export.IntakeEvidence))
+	}
+	for _, item := range export.IntakeEvidence {
+		if item.Excerpt == "expired capture" {
+			t.Fatalf("export included expired evidence: %+v", item)
+		}
 	}
 }
 

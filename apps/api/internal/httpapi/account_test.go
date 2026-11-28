@@ -86,7 +86,7 @@ func accountHandler(t *testing.T, subject, owner string, life accounts.Lifecycle
 	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid-1": &key.PublicKey})
 	verifier.SetNow(func() time.Time { return now })
 	mapper := testMapper{bindings: map[string]string{subject: owner}}
-	handler := NewHandlerWithAccount(verifier, mapper, &isolationStore{owner: owner}, nil, nil, nil, life, deleter)
+	handler := NewHandlerWithAccount(verifier, mapper, &isolationStore{owner: owner}, nil, nil, nil, life, deleter, nil)
 	return handler, token
 }
 

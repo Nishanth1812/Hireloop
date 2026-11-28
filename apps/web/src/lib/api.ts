@@ -504,6 +504,72 @@ export function getNotificationSettings(token: string): Promise<NotificationSett
   return request("/api/notification-settings", token);
 }
 
+// Manual Phase 2 intake is capture-only: the server stores a bounded excerpt
+// and metadata, never a proposal or a critical state change. Field names
+// mirror the wire format exactly.
+export type IntakeSourceType = "paste" | "upload";
+
+export type IntakeCapturePayload = {
+  content: string;
+  source_type: IntakeSourceType;
+  file_name?: string;
+};
+
+export type IntakeEvidence = {
+  id: string;
+  source_type: IntakeSourceType;
+  subject: string;
+  from_address: string;
+  date_header: string;
+  message_id: string;
+  excerpt: string;
+  content_hash: string;
+  metadata: {
+    source_kind: "email" | "text";
+    file_name: string;
+    attachments_ignored: boolean;
+  };
+  retention_until: string;
+  created_at: string;
+};
+
+export type IntakeEvidenceList = { items: IntakeEvidence[]; count: number };
+
+// The server's authoritative bound. The browser rejects larger files before a
+// request is sent, and decodes strictly so malformed bytes are never guessed.
+export const INTAKE_MAX_BYTES = 100 << 10;
+
+export async function readIntakeFile(file: File): Promise<string> {
+  const name = file.name.toLowerCase();
+  const textFile = /\.(eml|txt|text)$/.test(name)
+    || file.type === "message/rfc822"
+    || file.type === "text/plain";
+  if (!textFile) {
+    throw new Error("Only .eml files and plain text files can be captured.");
+  }
+  const bytes = await file.arrayBuffer();
+  if (bytes.byteLength > INTAKE_MAX_BYTES) {
+    throw new Error("This file is too large. The limit is 100 KB.");
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error("This file is not valid UTF-8. Save it as UTF-8 and try again.");
+  }
+}
+
+export function captureIntakeEvidence(token: string, payload: IntakeCapturePayload): Promise<IntakeEvidence> {
+  return request("/api/intake/evidence", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function listIntakeEvidence(token: string): Promise<IntakeEvidenceList> {
+  return request("/api/intake/evidence", token);
+}
+
 export function patchNotificationSettings(token: string, enabled: boolean): Promise<NotificationSettings> {
   return request("/api/notification-settings", token, {
     method: "PATCH",

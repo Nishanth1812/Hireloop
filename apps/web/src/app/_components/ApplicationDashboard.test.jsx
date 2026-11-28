@@ -80,6 +80,9 @@ function props(overrides = {}) {
     csvImportOpen: false,
     onOpenCsvImport: noop,
     csvImportPanel: null,
+    intakeOpen: false,
+    onOpenIntake: noop,
+    intakePanel: null,
     ...overrides,
   };
 }

@@ -7,10 +7,12 @@ import {
   CSVImportRejectedError,
   createApplication,
   createTask,
+  captureIntakeEvidence,
   csvConfirm,
   csvHeaders,
   csvPreview,
   deleteApplication,
+  listIntakeEvidence,
   getNotificationSettings,
   listApplications,
   listTasks,
@@ -22,7 +24,8 @@ import {
   toChannel,
 } from "@/lib/api";
 import type {
-  Application, ApplicationFilters, ApplicationPage, ApplicationPatch, Task, TaskInput, TaskPage, TaskPatch, TaskStatus,
+  Application, ApplicationFilters, ApplicationPage, ApplicationPatch, IntakeCapturePayload, IntakeEvidence,
+  Task, TaskInput, TaskPage, TaskPatch, TaskStatus,
 } from "@/lib/api";
 import { browserTimeZone, localDeadlineIssue } from "@/lib/tasks";
 import type { TodayView } from "@/lib/tasks";
@@ -32,6 +35,7 @@ import { CSVImportReview } from "./_components/CSVImportReview";
 import type {
   CSVImportConfirmPayload, CSVImportField, CSVImportHeadersRequest, CSVImportPreview, CSVImportPreviewRequest, CSVImportResult,
 } from "./_components/CSVImportReview";
+import { IntakePanel } from "./_components/IntakePanel";
 import { SignInPanel } from "./_components/SignInPanel";
 
 const noFilters: ApplicationFilters = { q: "", status: "", channel: "" };
@@ -139,6 +143,9 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
   // Kept in SessionTracker (which is keyed by session id), so switching
   // accounts or signing out discards any open review and its file entirely.
   const [csvImportOpen, setCsvImportOpen] = useState(false);
+  // Capture-only intake is keyed by session too: a sign-out or account switch
+  // discards any open panel and its pasted content.
+  const [intakeOpen, setIntakeOpen] = useState(false);
 
   async function sessionToken(): Promise<string> {
     const token = await session?.getToken();
@@ -331,6 +338,15 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     applyFilters(noFilters);
     reload();
     return { createdRows: outcome.created_rows, skippedRows: outcome.skipped_rows };
+  }
+
+  // Intake capture and reads resolve the token per call, just like CSV import.
+  async function captureIntake(payload: IntakeCapturePayload): Promise<IntakeEvidence> {
+    return captureIntakeEvidence(await sessionToken(), payload);
+  }
+
+  async function listIntake(): Promise<IntakeEvidence[]> {
+    return (await listIntakeEvidence(await sessionToken())).items;
   }
 
   function goPrevious() {
@@ -699,6 +715,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
       onCancel={() => setCsvImportOpen(false)}
     />
   ) : null;
+  const intakePanel = intakeOpen ? <IntakePanel onCapture={captureIntake} onList={listIntake} /> : null;
 
   return <ApplicationDashboard
     email={session.user.emailAddresses[0]?.emailAddress ?? ""}
@@ -758,5 +775,8 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     csvImportOpen={csvImportOpen}
     onOpenCsvImport={() => setCsvImportOpen(true)}
     csvImportPanel={csvImportPanel}
+    intakeOpen={intakeOpen}
+    onOpenIntake={() => setIntakeOpen(true)}
+    intakePanel={intakePanel}
   />;
 }

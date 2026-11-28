@@ -60,6 +60,62 @@ test("account deletion distinguishes completed and pending provider deletion", a
   }
 });
 
+test("intake capture posts the bounded payload with the session token", async () => {
+  const originalFetch = globalThis.fetch;
+  let request;
+  globalThis.fetch = async (url, options) => {
+    request = { url, options };
+    return Response.json({
+      id: "ev-1", source_type: "paste", excerpt: "captured", content_hash: "a".repeat(64),
+      metadata: { source_kind: "text", file_name: "", attachments_ignored: false },
+      retention_until: "2026-12-05T09:30:00Z", created_at: "2026-11-28T09:30:00Z",
+    }, { status: 201 });
+  };
+  try {
+    const result = await api.captureIntakeEvidence("access-token", {
+      content: "Subject: Hi\n\nPlease confirm.", source_type: "paste",
+    });
+    assert.equal(request.url, "/api/intake/evidence");
+    assert.equal(request.options.method, "POST");
+    assert.equal(request.options.headers.Authorization, "Bearer access-token");
+    assert.deepEqual(JSON.parse(request.options.body), {
+      content: "Subject: Hi\n\nPlease confirm.", source_type: "paste",
+    });
+    assert.equal(result.id, "ev-1");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("intake list reads the owner-scoped recent evidence", async () => {
+  const originalFetch = globalThis.fetch;
+  let request;
+  globalThis.fetch = async (url, options) => {
+    request = { url, options };
+    return Response.json({ items: [{ id: "ev-1" }], count: 1 });
+  };
+  try {
+    const result = await api.listIntakeEvidence("access-token");
+    assert.equal(request.url, "/api/intake/evidence");
+    assert.equal(request.options.headers.Authorization, "Bearer access-token");
+    assert.equal(result.count, 1);
+    assert.equal(result.items[0].id, "ev-1");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("readIntakeFile accepts text files and rejects other types or oversized files", async () => {
+  const text = await api.readIntakeFile(new File(["Subject: Hi"], "note.eml", { type: "message/rfc822" }));
+  assert.equal(text, "Subject: Hi");
+  await assert.rejects(
+    api.readIntakeFile(new File(["binary"], "cv.pdf", { type: "application/pdf" })),
+    /Only \.eml files/,
+  );
+  const big = new File([new Uint8Array(api.INTAKE_MAX_BYTES + 1)], "big.txt", { type: "text/plain" });
+  await assert.rejects(api.readIntakeFile(big), /too large/i);
+});
+
 test("taskIcsUrl builds the owner-scoped export path", () => {
   assert.ok(api, "application API client is missing");
   assert.equal(typeof api.taskIcsUrl, "function");

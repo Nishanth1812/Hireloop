@@ -10,6 +10,7 @@ package accounts
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/lib/pq"
 
 	"hireloop/api/internal/applications"
+	"hireloop/api/internal/intake"
 	"hireloop/api/internal/tasks"
 )
 
@@ -25,8 +27,9 @@ import (
 // can use it to decide how to read an older archive. Version 2 adds the
 // retained CSV import operation records; version 3 adds the optional,
 // unverified application email on each application; version 4 adds each task's
-// explicit category (an empty string for uncategorized tasks).
-const ExportSchemaVersion = 4
+// explicit category (an empty string for uncategorized tasks); version 5 adds
+// manual intake evidence (bounded metadata and excerpt, never the raw message).
+const ExportSchemaVersion = 5
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -74,6 +77,7 @@ type Export struct {
 	Tasks                []tasks.Task               `json:"tasks"`
 	NotificationSettings []NotificationSetting      `json:"notification_settings"`
 	CSVImportOperations  []CSVImportOperationExport `json:"csv_import_operations"`
+	IntakeEvidence       []intake.Evidence          `json:"intake_evidence"`
 }
 
 // ExportApplication embeds the application's fields and adds its full stage
@@ -177,6 +181,7 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		Tasks:                []tasks.Task{},
 		NotificationSettings: []NotificationSetting{},
 		CSVImportOperations:  []CSVImportOperationExport{},
+		IntakeEvidence:       []intake.Evidence{},
 	}
 
 	apps, err := exportApplications(ctx, tx, owners)
@@ -208,6 +213,10 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		return Export{}, err
 	}
 	export.CSVImportOperations, err = exportCSVImportOperations(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.IntakeEvidence, err = exportIntakeEvidence(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}
@@ -386,6 +395,42 @@ func exportCSVImportOperations(ctx context.Context, tx *sql.Tx, owners []string)
 		}
 		op.CreatedAt = createdAt.UTC().Format(time.RFC3339)
 		result = append(result, op)
+	}
+	return result, rows.Err()
+}
+
+// exportIntakeEvidence includes every manual capture still inside its
+// retention window. Expired rows are filtered here as well as in the list
+// store so an archive never surfaces a stale excerpt when the worker is late.
+// Only bounded metadata and the excerpt leave the database; the submitted
+// body was never stored and the owner key is not serialized.
+func exportIntakeEvidence(ctx context.Context, tx *sql.Tx, owners []string) ([]intake.Evidence, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id::text, source_type, subject, from_address, date_header, message_id,
+		       excerpt, content_hash, metadata::text, retention_until, created_at
+		FROM intake_evidence
+		WHERE user_id = ANY($1::text[]) AND retention_until > now()
+		ORDER BY created_at, id`, owners)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []intake.Evidence{}
+	for rows.Next() {
+		var item intake.Evidence
+		var metadata string
+		var retention, created time.Time
+		if err := rows.Scan(&item.ID, &item.SourceType, &item.Subject, &item.FromAddress,
+			&item.DateHeader, &item.MessageID, &item.Excerpt, &item.ContentHash,
+			&metadata, &retention, &created); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(metadata), &item.Metadata); err != nil {
+			return nil, err
+		}
+		item.RetentionUntil = retention.UTC().Format(time.RFC3339)
+		item.CreatedAt = created.UTC().Format(time.RFC3339)
+		result = append(result, item)
 	}
 	return result, rows.Err()
 }

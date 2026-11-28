@@ -35,6 +35,7 @@ Variables are loaded per file; there is no global dotenv.
 - Root `.env` (ignored, read by the API): `DATABASE_URL`, `CLERK_ISSUER`, `CLERK_JWKS_URL`, `CLERK_SECRET_KEY` (server-side Backend API key for account export/deletion and worker retries), optional `CLERK_AUTHORIZED_PARTIES` (comma-separated allowed origins), optional `HIRELOOP_API_ADDR` (default `127.0.0.1:8080`). The worker also reads `CLERK_SECRET_KEY` from its environment; without it pending deletions stay blocked and are reported as unavailable rather than silently dropped.
 - `apps/web/.env.local` (ignored, read by the web app and by `bun run start`): `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, optional `HIRELOOP_API_URL` (default `http://127.0.0.1:8080`).
 - `HIRELOOP_TEST_DATABASE_URL` — test only, never a runtime setting (see [Tests](#tests-and-data-safety)).
+- `HIRELOOP_INTAKE_ENABLED` — set to `false` to disable new manual evidence capture; restart the API to apply a change. Existing unexpired evidence remains readable and exportable. The worker removes expired evidence, so it must remain running.
 
 `CLERK_ISSUER` and `CLERK_JWKS_URL` must be set together, both over HTTPS and sharing a host; `CLERK_JWKS_URL` points at the instance's `/.well-known/jwks.json`. Without Clerk configuration, authenticated requests fail closed with 503. Next.js rewrites `/api/*` to `HIRELOOP_API_URL`, so browser calls keep the app's origin; when changing the port, set `HIRELOOP_API_ADDR` and `HIRELOOP_API_URL` to the same address.
 
@@ -72,7 +73,7 @@ bun run build
 
 `go test ./...` and `bun run test` use local mocks and need no database. Two Go test groups are opt-in through `HIRELOOP_TEST_DATABASE_URL`: the migration idempotence test and the SQL-backed `PostgresStore` integration tests. The account lifecycle SQL tests additionally accept `HIRELOOP_ACCOUNTS_TEST_DATABASE_URL` (falling back to `HIRELOOP_TEST_DATABASE_URL`). **All of them apply pending migrations to the configured database**, so point these variables only at disposable test databases — never production. Integration tests write only temporary rows under freshly generated random owners and delete exactly those rows in cleanup; they never read or write another owner's data. Use dedicated test databases to avoid affecting user data. Web component tests use Happy DOM and need no browser.
 
-The restore drill (`TestRestoreDrillDeletedAccountDoesNotReturn`) is opt-in and destructive. It requires two separate newly created disposable databases via `HIRELOOP_BACKUP_SOURCE_URL` and `HIRELOOP_BACKUP_RESTORE_URL`, plus `pg_dump`/`pg_restore` (optionally `HIRELOOP_PG_DUMP`/`HIRELOOP_PG_RESTORE`). It proves that a naive logical restore resurrects a deleted account, then proves that importing the live deletion journal and reconciling erases it from all ten data tables while preserving an unrelated owner. See [docs/backup-restore-and-deletion.md](docs/backup-restore-and-deletion.md). Run Go test packages serially (`go test -p 1 ./...`) when several SQL suites share a disposable cluster.
+The restore drill (`TestRestoreDrillDeletedAccountDoesNotReturn`) is opt-in and destructive. It requires two separate newly created disposable databases via `HIRELOOP_BACKUP_SOURCE_URL` and `HIRELOOP_BACKUP_RESTORE_URL`, plus `pg_dump`/`pg_restore` (optionally `HIRELOOP_PG_DUMP`/`HIRELOOP_PG_RESTORE`). It proves that a naive logical restore resurrects a deleted account, then proves that importing the live deletion journal and reconciling erases it from all eleven data tables while preserving an unrelated owner. See [docs/backup-restore-and-deletion.md](docs/backup-restore-and-deletion.md). Run Go test packages serially (`go test -p 1 ./...`) when several SQL suites share a disposable cluster.
 
 ## API
 
@@ -95,6 +96,8 @@ All `/api/*` routes except `/health` require `Authorization: Bearer <Clerk sessi
 | `GET /api/tasks/{id}/ics` | Export one task as a single-task calendar entry (`text/calendar`). |
 | `GET /api/notification-settings` | Read the caller's notification controls: `{"reminders_enabled": true\|false}` (default `true`). |
 | `PATCH /api/notification-settings` | Set the caller's `reminders_enabled` boolean. |
+| `POST /api/intake/evidence` | Capture bounded text evidence for review without changing an application. |
+| `GET /api/intake/evidence` | List the caller's recent, unexpired evidence. |
 | `GET /api/account/export` | Download the caller's complete account archive (`200`, `application/json`, `no-store`, attachment). |
 | `DELETE /api/account` | Erase the caller's account: `204` only after Clerk deletion is confirmed, otherwise `202` while pending. |
 | `POST /api/webhook/resend` | Receive verified Resend delivery events (webhook, not authenticated). |

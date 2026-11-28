@@ -48,6 +48,34 @@ func openStore(t *testing.T) (*Store, *sql.DB, string) {
 	return &Store{DB: db}, db, owner
 }
 
+func TestCleanupContinuesAfterEarlierFailure(t *testing.T) {
+	store, db, owner := openStore(t)
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	schema := "cleanup_test_" + strings.ReplaceAll(owner, "-", "")
+	if _, err := db.ExecContext(ctx, `CREATE SCHEMA `+schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.ExecContext(context.Background(), `DROP SCHEMA `+schema+` CASCADE`) })
+	for _, stmt := range []string{
+		`CREATE TEMP TABLE cleanup_probe (name text)`,
+		`CREATE FUNCTION ` + schema + `.cleanup_reminder_retention() RETURNS TABLE(a int, b int) LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic failure'; END $$`,
+		`CREATE FUNCTION ` + schema + `.cleanup_csv_import_operations() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic failure'; END $$`,
+		`CREATE FUNCTION ` + schema + `.cleanup_intake_evidence_retention() RETURNS int LANGUAGE plpgsql AS $$ BEGIN INSERT INTO cleanup_probe VALUES ('intake'); RETURN 1; END $$`,
+		`SET search_path TO ` + schema + `, public`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	NewWorker(store, Config{}).runCleanup(ctx)
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM cleanup_probe WHERE name = 'intake'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("intake cleanup calls = %d, err = %v", count, err)
+	}
+}
+
 func randomOwner(t *testing.T) string {
 	t.Helper()
 	b := make([]byte, 16)
@@ -1377,7 +1405,7 @@ func TestLegacyAtDeadlineJobDispatchesAtDeadline(t *testing.T) {
 	// Manually insert a legacy at_deadline job with due_at = true_deadline = slightly in the future
 	// Set due_at to past so it's claimable, true_deadline to future so deadline guard allows dispatch.
 	now := time.Now()
-	dueAt := now.Add(-time.Second)     // claimable now
+	dueAt := now.Add(-time.Second)          // claimable now
 	trueDeadlineJob := now.Add(time.Second) // deadline guard allows dispatch
 	var jobID string
 	err := db.QueryRowContext(ctx,

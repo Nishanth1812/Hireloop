@@ -917,3 +917,69 @@ func TestApplicationEmailMigrationIsAdditive(t *testing.T) {
 		t.Error("an additive column has no history to protect on rollback")
 	}
 }
+
+// TestIntakeEvidenceMigrationIsAdditive pins migration 022: one new owner-scoped
+// table with bounded metadata, a 2 KB excerpt and a seven-day retention
+// deadline, covered by the deletion guard and a retention cleanup function. It
+// never rewrites an existing row and its only DELETE is inside the cleanup
+// function body.
+func TestIntakeEvidenceMigrationIsAdditive(t *testing.T) {
+	applied := migrationStatements(t, 22)
+	for _, fragment := range []string{
+		"CREATE TABLE public.intake_evidence",
+		"user_id text NOT NULL",
+		"source_type text NOT NULL CHECK (source_type IN ('paste', 'upload'))",
+		"excerpt text NOT NULL CHECK (length(excerpt) BETWEEN 1 AND 2048)",
+		"content_hash text NOT NULL CHECK (content_hash ~ '^[0-9a-f]{64}$')",
+		"retention_until timestamptz NOT NULL",
+		"metadata jsonb NOT NULL",
+		"ENABLE ROW LEVEL SECURITY",
+		"CREATE TRIGGER account_deletion_guard",
+		"CREATE OR REPLACE FUNCTION public.cleanup_intake_evidence_retention",
+	} {
+		if !strings.Contains(applied, fragment) {
+			t.Errorf("migration 022 is missing %q", fragment)
+		}
+	}
+	for _, forbidden := range []string{
+		"ALTER TABLE public.applications",
+		"UPDATE public.",
+		"INSERT INTO public.intake_evidence",
+	} {
+		if strings.Contains(applied, forbidden) {
+			t.Errorf("migration 022 must not change or rewrite existing data: %q", forbidden)
+		}
+	}
+	raw := rawMigration(t, 22)
+	if idx := strings.Index(raw, "DELETE FROM"); idx >= 0 && idx < strings.Index(raw, "$$") {
+		t.Error("migration 022 must not contain a top-level DELETE FROM")
+	}
+	if !strings.Contains(raw, "Rollback:") {
+		t.Error("migration 022 must document how to reverse it")
+	}
+
+	source, err := NewSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	reader, _, err := source.ReadDown(22)
+	if err != nil {
+		t.Fatalf("migration 022 must have a down migration: %v", err)
+	}
+	defer reader.Close()
+	down, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	downBody := string(down)
+	for _, fragment := range []string{
+		"RAISE EXCEPTION",
+		"DROP TRIGGER IF EXISTS account_deletion_guard ON public.intake_evidence",
+		"DROP TABLE IF EXISTS public.intake_evidence",
+	} {
+		if !strings.Contains(downBody, fragment) {
+			t.Errorf("migration 022 down is missing %q", fragment)
+		}
+	}
+}

@@ -69,22 +69,32 @@ func NewHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 }
 
 func NewHandlerWithTasks(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier) http.Handler {
-	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, nil, nil)
+	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, nil, nil, nil, defaultIntakePolicy())
 }
 
 // NewHandlerWithAccount is the production constructor. It adds the account
-// export/deletion routes and the tombstone guard on every protected route.
-// The lifecycle store is required. Without a Clerk deletion capability the
-// local erasure still runs and stays pending rather than claiming completion.
-func NewHandlerWithAccount(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter) http.Handler {
-	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter)
+// export/deletion routes, manual intake capture, and the tombstone guard on
+// every protected route. The lifecycle store is required. Without a Clerk
+// deletion capability the local erasure still runs and stays pending rather
+// than claiming completion.
+func NewHandlerWithAccount(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore) http.Handler {
+	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, defaultIntakePolicy())
 }
 
-func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter) http.Handler {
+// NewHandlerWithIntakePolicy is the production constructor for deployments
+// that configure the capture kill switch and per-owner rate limit. Other
+// constructors use a permissive default so callers without an intake store
+// keep their existing behavior.
+func NewHandlerWithIntakePolicy(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, policy IntakePolicy) http.Handler {
+	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy)
+}
+
+func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, intakePolicy IntakePolicy) http.Handler {
 	// The CSV slice needs the concrete match/confirm methods. Read-only
 	// preview degrades to no matches when a simple test store is supplied;
 	// confirmation fails closed with 503.
 	csvStore, _ := store.(csvImportStore)
+	intakeLimiter := newIntakeLimiter(intakePolicy)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -210,6 +220,24 @@ func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 			return
 		}
 		writeCSVConfirm(w, r, csvStore, u.ID)
+	})
+
+	// Manual paste/text intake. Capture stores evidence only; it never
+	// matches an application or commits an event, task or deadline. The owner
+	// is the verified session identity, never a body or query field.
+	mux.HandleFunc("POST /api/intake/evidence", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeIntakeCapture(w, r, intakeStore, u.ID, intakePolicy, intakeLimiter)
+	})
+	mux.HandleFunc("GET /api/intake/evidence", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeIntakeList(w, r, intakeStore, u.ID)
 	})
 
 	mux.HandleFunc("GET /api/applications", func(w http.ResponseWriter, r *http.Request) {

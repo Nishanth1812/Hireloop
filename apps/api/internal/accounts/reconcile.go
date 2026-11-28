@@ -352,7 +352,7 @@ func (s *Store) Reconcile(ctx context.Context) (int, error) {
 	return len(targets), nil
 }
 
-// eraseOwner removes all eleven Hireloop-owned data tables in dependency order.
+// eraseOwner removes all twelve Hireloop-owned data tables in dependency order.
 // Provider event rows are deleted by owned job id and known provider email id
 // before the mapping and job rows they point at; payloads cascade with jobs
 // and are also removed explicitly so a missing cascade cannot retain PII.
@@ -379,6 +379,9 @@ func eraseOwner(ctx context.Context, tx *sql.Tx, subject, supabaseID string) err
 		// of the applications. They are owner-scoped and must be erased with
 		// the rest of the account, on both Delete and Reconcile.
 		{`DELETE FROM csv_import_operations WHERE user_id = ANY($1::text[])`, []any{owners}},
+		// Manual intake evidence is owner-scoped and holds a bounded excerpt;
+		// it must be erased on both Delete and Reconcile like all other data.
+		{`DELETE FROM intake_evidence WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM user_notification_settings WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM user_identities WHERE clerk_subject = $1`, []any{subject}},
 	}

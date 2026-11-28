@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"hireloop/api/internal/clerk"
 	"hireloop/api/internal/httpapi"
 	"hireloop/api/internal/identities"
+	"hireloop/api/internal/intake"
 	"hireloop/api/internal/reminders"
 	"hireloop/api/internal/resend"
 	"hireloop/api/internal/tasks"
@@ -27,6 +29,7 @@ func main() {
 	var store applications.Store
 	var taskStore tasks.Store
 	var reminderStore *reminders.Store
+	var intakeStore intake.Store
 	var db *sql.DB
 	if databaseURL := os.Getenv("DATABASE_URL"); databaseURL != "" {
 		var err error
@@ -38,6 +41,7 @@ func main() {
 		reminderStore = &reminders.Store{DB: db}
 		store = applications.PostgresStore{DB: db, Jobs: reminderStore}
 		taskStore = tasks.PostgresStore{DB: db, Jobs: reminderStore}
+		intakeStore = &intake.PostgresStore{DB: db}
 	}
 
 	// Clerk authentication (migration target). Supabase remains the database.
@@ -110,13 +114,32 @@ func main() {
 		webhookVerifier = v
 	}
 
+	// Manual capture has a process-level kill switch and a per-owner rate
+	// limit. HIRELOOP_INTAKE_ENABLED=false disables capture on the next
+	// process start; it is not an instant runtime switch because this codebase
+	// has no global dynamic settings store. Invalid values fail closed.
+	intakePolicy := intakePolicyFromEnv(os.Getenv)
 	server := &http.Server{
 		Addr:              address,
-		Handler:           httpapi.NewHandlerWithAccount(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, accountClerk),
+		Handler:           httpapi.NewHandlerWithIntakePolicy(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, accountClerk, intakeStore, intakePolicy),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("Hireloop API listening on http://%s", server.Addr)
 	log.Fatal(server.ListenAndServe())
+}
+
+func intakePolicyFromEnv(getenv func(string) string) httpapi.IntakePolicy {
+	policy := httpapi.IntakePolicy{Enabled: true, Limit: 10, Window: time.Minute}
+	if raw := strings.TrimSpace(getenv("HIRELOOP_INTAKE_ENABLED")); raw != "" {
+		enabled, err := strconv.ParseBool(raw)
+		if err != nil || !enabled {
+			policy.Enabled = false
+			if err != nil {
+				log.Printf("invalid HIRELOOP_INTAKE_ENABLED; intake capture is disabled")
+			}
+		}
+	}
+	return policy
 }
 
 func prepareDatabase(databaseURL string, apply func(*sql.DB) error) (*sql.DB, error) {
