@@ -1030,7 +1030,26 @@ func (s PostgresStore) Patch(ctx context.Context, userID, id string, input Patch
 		return Task{}, err
 	}
 	defer tx.Rollback()
+	updated, err := s.PatchInTx(ctx, tx, userID, id, input)
+	if err != nil {
+		return Task{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Task{}, err
+	}
+	return updated, nil
+}
 
+// PatchInTx is Patch inside a caller's transaction. Review approval uses it to
+// reschedule or cancel an existing task in the same transaction that records
+// the evidence-confirmed event, so a deadline change and its reminder jobs can
+// never disagree with the event that caused them. Every task invariant (owner
+// scope, merged deadline validation and lease-safe job sync) stays owned here.
+// The caller owns commit and rollback.
+func (s PostgresStore) PatchInTx(ctx context.Context, tx *sql.Tx, userID, id string, input PatchInput) (Task, error) {
+	if tx == nil {
+		return Task{}, errors.New("tasks: transaction required")
+	}
 	current, err := scanTask(tx.QueryRowContext(ctx,
 		`SELECT `+taskColumns+` FROM tasks WHERE user_id = $1 AND id = $2 FOR UPDATE`, userID, id))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1120,9 +1139,6 @@ func (s PostgresStore) Patch(ctx context.Context, userID, id string, input Patch
 		return Task{}, err
 	}
 	if err := s.syncReminderJobs(ctx, tx, userID, id, current, status, deadline); err != nil {
-		return Task{}, err
-	}
-	if err := tx.Commit(); err != nil {
 		return Task{}, err
 	}
 	return updated, nil

@@ -340,6 +340,11 @@ type Event struct {
 	ToStatus      string `json:"to_status"`
 	Note          string `json:"note"`
 	OccurredAt    string `json:"occurred_at"`
+	// SupersedesEventID is set on a new confirmed event that replaces an
+	// earlier one. Superseded is derived from that link on the earlier event,
+	// so history is labelled without ever being rewritten.
+	SupersedesEventID string `json:"supersedes_event_id,omitempty"`
+	Superseded        bool   `json:"superseded"`
 }
 
 const (
@@ -910,8 +915,11 @@ func (s PostgresStore) Patch(ctx context.Context, userID, id string, input Patch
 // with COALESCE so a missing value becomes "not recorded" instead of failing a
 // scan. occurred_at is appended by the page query as a real timestamp because
 // the keyset cursor needs it.
-const eventColumns = `id, application_id, event_type,
-	COALESCE(from_status, ''), COALESCE(to_status, ''), COALESCE(note, '')`
+const eventColumns = `e.id, e.application_id, e.event_type,
+	COALESCE(e.from_status, ''), COALESCE(e.to_status, ''), COALESCE(e.note, ''),
+	COALESCE(e.supersedes_event_id::text, ''),
+	EXISTS (SELECT 1 FROM application_events s
+		WHERE s.user_id = e.user_id AND s.supersedes_event_id = e.id)`
 
 type eventPageRow struct {
 	Event      Event
@@ -939,8 +947,8 @@ func (s PostgresStore) Events(ctx context.Context, userID, applicationID string,
 		return EventListResult{}, err
 	}
 
-	pageSQL := `SELECT ` + eventColumns + `, occurred_at FROM application_events
-		WHERE user_id = $1 AND application_id = $2`
+	pageSQL := `SELECT ` + eventColumns + `, e.occurred_at FROM application_events e
+		WHERE e.user_id = $1 AND e.application_id = $2`
 	args := []any{userID, applicationID}
 	if query.After != nil {
 		args = append(args, query.After.OccurredAt, query.After.ID)
@@ -958,7 +966,8 @@ func (s PostgresStore) Events(ctx context.Context, userID, applicationID string,
 	for rows.Next() {
 		var row eventPageRow
 		if err := rows.Scan(&row.Event.ID, &row.Event.ApplicationID, &row.Event.EventType,
-			&row.Event.FromStatus, &row.Event.ToStatus, &row.Event.Note, &row.OccurredAt); err != nil {
+			&row.Event.FromStatus, &row.Event.ToStatus, &row.Event.Note,
+			&row.Event.SupersedesEventID, &row.Event.Superseded, &row.OccurredAt); err != nil {
 			return EventListResult{}, err
 		}
 		row.Event.OccurredAt = row.OccurredAt.UTC().Format(time.RFC3339Nano)

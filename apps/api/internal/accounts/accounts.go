@@ -295,10 +295,13 @@ func exportApplications(ctx context.Context, tx *sql.Tx, owners []string) ([]app
 }
 
 func exportEvents(ctx context.Context, tx *sql.Tx, owners []string) ([]applications.Event, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, application_id, event_type,
-		COALESCE(from_status, ''), COALESCE(to_status, ''), COALESCE(note, ''), occurred_at
-		FROM application_events WHERE user_id = ANY($1::text[])
-		ORDER BY application_id, occurred_at DESC, id DESC`, owners)
+	rows, err := tx.QueryContext(ctx, `SELECT e.id, e.application_id, e.event_type,
+		COALESCE(e.from_status, ''), COALESCE(e.to_status, ''), COALESCE(e.note, ''),
+		COALESCE(e.supersedes_event_id::text, ''),
+		EXISTS (SELECT 1 FROM application_events s
+			WHERE s.user_id = e.user_id AND s.supersedes_event_id = e.id), e.occurred_at
+		FROM application_events e WHERE e.user_id = ANY($1::text[])
+		ORDER BY e.application_id, e.occurred_at DESC, e.id DESC`, owners)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +311,7 @@ func exportEvents(ctx context.Context, tx *sql.Tx, owners []string) ([]applicati
 		var e applications.Event
 		var occurredAt time.Time
 		if err := rows.Scan(&e.ID, &e.ApplicationID, &e.EventType, &e.FromStatus,
-			&e.ToStatus, &e.Note, &occurredAt); err != nil {
+			&e.ToStatus, &e.Note, &e.SupersedesEventID, &e.Superseded, &occurredAt); err != nil {
 			return nil, err
 		}
 		e.OccurredAt = occurredAt.UTC().Format(time.RFC3339)

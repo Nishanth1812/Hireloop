@@ -88,6 +88,10 @@ type Draft struct {
 	Reason     string
 	Deadline   Deadline
 	Matches    []Match
+	// UpdateOldDate is the earlier explicit date in a "from A to B" reschedule
+	// text. It is evidence already present in the message, never an inference.
+	// It is carried into the reason only; no new deadline is invented from it.
+	UpdateOldDate string
 }
 
 var (
@@ -128,10 +132,25 @@ func BuildDraft(evidence Evidence, candidates []Candidate) Draft {
 		return matches[i].ApplicationID < matches[j].ApplicationID
 	})
 
+	eventType := detectEvent(text)
+	deadline := detectDeadline(text)
+	oldDate := ""
+	switch eventType {
+	case EventReschedule:
+		// A reschedule may name both the old and the new date. Only the date
+		// following an explicit "to" becomes the new deadline; everything else
+		// is left for the reviewer to choose.
+		deadline, oldDate = detectReschedule(text)
+	case EventCancellation:
+		// Cancellation closes an existing task. A date in the message is not a
+		// new deadline and must never create one.
+		deadline = Deadline{Precision: "none"}
+	}
 	draft := Draft{
-		EventType: detectEvent(text),
-		Deadline:  detectDeadline(text),
-		Matches:   matches,
+		EventType:     eventType,
+		Deadline:      deadline,
+		Matches:       matches,
+		UpdateOldDate: oldDate,
 	}
 	draft.Title = defaultTitle(draft.EventType)
 	byID := make(map[string]Candidate, len(candidates))
@@ -150,8 +169,30 @@ func BuildDraft(evidence Evidence, candidates []Candidate) Draft {
 		draft.Kind, draft.Confidence = KindMatch, ConfidenceAmbiguous
 		draft.Reason = describeAmbiguity(matches, byID)
 	}
+	draft.Reason = appendUpdateReason(draft)
 	draft.Reason = truncateBytes(draft.Reason, 1000)
 	return draft
+}
+
+// appendUpdateReason states the proposed action and its source in plain words.
+// It names only dates that were written explicitly in the evidence or read from
+// an existing task; it never supplies a time, zone or stage change.
+func appendUpdateReason(draft Draft) string {
+	switch draft.EventType {
+	case EventReschedule:
+		if draft.Deadline.Precision != "date" {
+			return draft.Reason + " No single unambiguous new date was found in this update; choose the new deadline explicitly before approving."
+		}
+		if draft.UpdateOldDate != "" {
+			return draft.Reason + " This update says move from " + draft.UpdateOldDate + " to " + draft.Deadline.Date +
+				"; the date after \"to\" is proposed as the new deadline."
+		}
+		return draft.Reason + " This update explicitly states " + draft.Deadline.Date + " as the new deadline."
+	case EventCancellation:
+		return draft.Reason + " Cancellation would close the linked task and suppress its unsent reminders; it creates no new deadline."
+	default:
+		return draft.Reason
+	}
 }
 
 func strongCount(signals []Signal) int {
@@ -330,31 +371,92 @@ func defaultTitle(eventType string) string {
 	return defaultTitles[EventUpdate]
 }
 
+type datedPhrase struct {
+	value string // normalized YYYY-MM-DD
+	start int
+	end   int
+}
+
+// explicitDates lists only calendar dates written in the text, with their
+// positions. Header dates and relative words are never included. Positions are
+// kept so a reschedule can tell which date follows "to" without guessing.
+func explicitDates(text string) []datedPhrase {
+	type span struct{ start, end int }
+	seen := map[span]bool{}
+	found := []datedPhrase{}
+	for _, pattern := range []*regexp.Regexp{isoDate, monthDate, dayMonth} {
+		for _, location := range pattern.FindAllStringIndex(text, -1) {
+			key := span{location[0], location[1]}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			clean := strings.Trim(strings.TrimSpace(text[location[0]:location[1]]), ".,;:")
+			for _, layout := range dateLayouts {
+				if parsed, err := time.Parse(layout, clean); err == nil {
+					found = append(found, datedPhrase{
+						value: parsed.Format("2006-01-02"), start: location[0], end: location[1],
+					})
+					break
+				}
+			}
+		}
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].start < found[j].start })
+	return found
+}
+
 // detectDeadline accepts only an explicit calendar date in the subject or the
 // sanitized body. Relative words ("tomorrow", "Tuesday") and header dates do
 // not become deadlines. Two or more explicit dates are left for the reviewer
 // rather than picking one at random. No time or zone is ever inferred.
 func detectDeadline(text string) Deadline {
 	found := map[string]bool{}
-	matches := append(isoDate.FindAllString(text, -1), monthDate.FindAllString(text, -1)...)
-	matches = append(matches, dayMonth.FindAllString(text, -1)...)
-	for _, candidate := range matches {
-		clean := strings.Trim(strings.TrimSpace(candidate), ".,;:")
-		for _, layout := range dateLayouts {
-			if parsed, err := time.Parse(layout, clean); err == nil {
-				found[parsed.Format("2006-01-02")] = true
-				break
-			}
-		}
+	for _, date := range explicitDates(text) {
+		found[date.value] = true
 	}
 	if len(found) != 1 {
 		return Deadline{Precision: "none"}
 	}
-	date := ""
 	for value := range found {
-		date = value
+		return Deadline{Precision: "date", Date: value}
 	}
-	return Deadline{Precision: "date", Date: date}
+	return Deadline{Precision: "none"}
+}
+
+// detectReschedule reads a "from A to B" style update. Only an explicit date
+// after "to" (or an arrow) is proposed as the new deadline, and only when the
+// preceding explicit date is present. Any other shape leaves the deadline for
+// the reviewer instead of choosing between two dates.
+func detectReschedule(text string) (Deadline, string) {
+	dates := explicitDates(text)
+	if len(dates) == 0 {
+		return Deadline{Precision: "none"}, ""
+	}
+	if len(dates) == 1 {
+		// A lone date introduced as the *old* time must not become the new
+		// deadline. Without an explicit "to" date, ask the reviewer instead.
+		before := strings.ToLower(text[:dates[0].start])
+		for _, marker := range []string{"from ", "was ", "previously ", "currently ", "old "} {
+			if strings.HasSuffix(before, marker) {
+				return Deadline{Precision: "none"}, dates[0].value
+			}
+		}
+		return Deadline{Precision: "date", Date: dates[0].value}, ""
+	}
+	if dates[0].value == dates[1].value {
+		return Deadline{Precision: "date", Date: dates[0].value}, ""
+	}
+	if len(dates) == 2 {
+		// Pad with spaces so a bare "to" between the dates is found without
+		// matching a word that merely contains those letters.
+		between := " " + strings.ToLower(text[dates[0].end:dates[1].start]) + " "
+		if strings.Contains(between, " to ") || strings.Contains(between, " -> ") ||
+			strings.Contains(between, "→") {
+			return Deadline{Precision: "date", Date: dates[1].value}, dates[0].value
+		}
+	}
+	return Deadline{Precision: "none"}, ""
 }
 
 func describe(signals []Signal) string {

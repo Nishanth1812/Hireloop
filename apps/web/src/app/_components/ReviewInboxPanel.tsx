@@ -62,6 +62,23 @@ function deadlineLabel(deadline: ReviewDeadline): string {
   }
 }
 
+// Reschedule and cancellation are state-changing positions, not ordinary notes.
+// The label states what approval would do and where the old/new dates came from;
+// the full plain-language source is in the proposal reason.
+function updateContext(proposal: ReviewProposal): string | null {
+  if (proposal.event_type === "reschedule") {
+    return proposal.supersedes_event_id
+      ? "Reschedule: approval moves the existing task to the stated deadline and marks the earlier event superseded. No stage is changed."
+      : "Reschedule: no earlier event with a deadline was found, so approval would create a new task from the stated deadline.";
+  }
+  if (proposal.event_type === "cancellation") {
+    return proposal.supersedes_event_id
+      ? "Cancellation: approval marks the linked task CANCELLED and suppresses its unsent reminders. No new deadline is created."
+      : "Cancellation: no linked task with a deadline was found. Choose an application with an open task or dismiss this proposal.";
+  }
+  return null;
+}
+
 /**
  * The review inbox shows evidence-derived positions and the exact signals
  * behind them. It never applies a change on its own: both approval and
@@ -255,7 +272,9 @@ export function ReviewInboxPanel({
       <h3>Proposals</h3>
       {!loading && page.items.length === 0 && <p className="muted">No proposals need a decision.</p>}
       <ul className="review-list">
-        {page.items.map((proposal) => (
+        {page.items.map((proposal) => {
+          const context = updateContext(proposal);
+          return (
           <li key={proposal.id} className="review-card">
             <p className="review-card-meta">
               <strong>{proposal.title}</strong>
@@ -264,6 +283,7 @@ export function ReviewInboxPanel({
             <blockquote className="intake-excerpt">{proposal.evidence_excerpt}</blockquote>
             <p className="muted">{proposal.reason}</p>
             <p className="muted">{deadlineLabel(proposal.deadline)}</p>
+            {context && <p className="muted" role="note">{context}</p>}
             {proposal.matches.length > 0 && (
               <ul>
                 {proposal.matches.map((match) => (
@@ -386,7 +406,8 @@ export function ReviewInboxPanel({
               )}
             </div>
           </li>
-        ))}
+          );
+        })}
       </ul>
 
       {(pageIndex > 0 || page.next_cursor) && (

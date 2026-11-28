@@ -99,6 +99,36 @@ test("shows the application email as an unverified record, not a delivery addres
   expect(text).toMatch(/never.*notifications/i);
 });
 
+test("labels superseded and superseding events without rewriting their original text", async () => {
+  responder = (url, options) => {
+    if (url === "/api/applications/app-1" && !options.method) return Response.json(application());
+    if (url === "/api/applications/app-1/events") {
+      return Response.json({
+        items: [
+          event({
+            id: "ev-2", event_type: "evidence_confirmed", note: "reschedule: interview",
+            occurred_at: "2026-11-19T10:00:00Z", supersedes_event_id: "ev-1", superseded: false,
+          }),
+          event({
+            id: "ev-1", event_type: "evidence_confirmed", note: "interview: original",
+            occurred_at: "2026-11-18T09:00:00Z", superseded: true,
+          }),
+        ],
+        page_size: 25,
+        next_cursor: null,
+      });
+    }
+    if (url.startsWith("/api/tasks")) return Response.json(emptyPage());
+    return Response.json({});
+  };
+  await render();
+  const entries = [...container.querySelectorAll(".history-entry")].map((item) => item.textContent).join("\n");
+  expect(entries).toContain("superseded by a later confirmed update");
+  expect(entries).toContain("supersedes an earlier confirmed update");
+  expect(entries).toContain("interview: original");
+  expect(entries).toContain("reschedule: interview");
+});
+
 function historyEntries() {
   return [...container.querySelectorAll(".history-entry")];
 }

@@ -122,6 +122,32 @@ test("proposals show the bounded excerpt as text and never as markup", async () 
   expect(excerpt.querySelector("img")).toBeNull();
 });
 
+test("reschedule and cancellation proposals explain what approval will change", async () => {
+  const reschedule = {
+    ...proposal,
+    id: "p2",
+    event_type: "reschedule",
+    supersedes_event_id: "ev-1",
+    reason: "Move from 2026-12-01 (existing deadline) to 2026-12-15 (this update).",
+  };
+  const cancellation = {
+    ...proposal,
+    id: "p3",
+    event_type: "cancellation",
+    supersedes_event_id: "ev-2",
+    reason: "Cancel the task with deadline 2026-12-01.",
+  };
+  await render({
+    onListEvidence: async () => [],
+    onListProposals: async () => ({ items: [reschedule, cancellation], page_size: 25, next_cursor: null }),
+  });
+  const text = container.textContent;
+  expect(text).toContain("Move from 2026-12-01");
+  expect(text).toContain("Reschedule: approval moves the existing task");
+  expect(text).toContain("Cancellation: approval marks the linked task CANCELLED");
+  expect(text).toContain("No new deadline is created");
+});
+
 test("captured evidence without a proposal can be prepared for review", async () => {
   await render();
   const prepareButtons = [...container.querySelectorAll("button")].filter((item) => item.textContent.includes("Prepare review"));

@@ -59,18 +59,23 @@ function formatOccurredAt(value: string): string {
 }
 
 function historyText(event: ApplicationEvent): string {
+  let text: string;
   if (event.event_type === "created") {
-    return event.to_status ? `Created — stage: ${stageLabel(event.to_status)}` : "Created";
-  }
-  if (event.event_type === "evidence_confirmed") {
+    text = event.to_status ? `Created — stage: ${stageLabel(event.to_status)}` : "Created";
+  } else if (event.event_type === "evidence_confirmed") {
     // A reviewed update is not a stage change. Show its recorded note rather
     // than inventing a transition that never happened.
-    return event.note ? `Confirmed from review: ${event.note}` : "Confirmed from review";
+    text = event.note ? `Confirmed from review: ${event.note}` : "Confirmed from review";
+  } else {
+    const from = event.from_status ? stageLabel(event.from_status) : "";
+    const to = event.to_status ? stageLabel(event.to_status) : "";
+    text = from && to ? `Stage: ${from} → ${to}` : to ? `Stage: ${to}` : "Stage changed";
   }
-  const from = event.from_status ? stageLabel(event.from_status) : "";
-  const to = event.to_status ? stageLabel(event.to_status) : "";
-  if (from && to) return `Stage: ${from} → ${to}`;
-  return to ? `Stage: ${to}` : "Stage changed";
+  // Supersession is derived from the event chain. It never rewrites the
+  // original entry: the earlier event is only labelled as replaced.
+  if (event.superseded) text += " — superseded by a later confirmed update";
+  if (event.supersedes_event_id) text += " — supersedes an earlier confirmed update";
+  return text;
 }
 
 export function ApplicationDetail({ id, session }: { id: string; session: Session | null }) {

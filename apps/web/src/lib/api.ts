@@ -364,6 +364,10 @@ export type ApplicationEvent = {
   to_status: "" | ApplicationStatus;
   note: string;
   occurred_at: string;
+  /** Set on a confirmed event that replaces an earlier event. */
+  supersedes_event_id?: string;
+  /** True on an earlier event that a later confirmed event supersedes. */
+  superseded: boolean;
 };
 
 // ApplicationEventPage mirrors the tasks page envelope: the API returns
@@ -607,6 +611,8 @@ export type ReviewProposal = {
   deadline: ReviewDeadline;
   event_id?: string;
   task_id?: string;
+  /** Existing event this proposal would supersede, when one was identified. */
+  supersedes_event_id?: string;
   created_at: string;
   decided_at?: string;
 };
