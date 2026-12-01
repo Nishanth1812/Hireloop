@@ -730,6 +730,53 @@ export type ResumeSections = {
 };
 
 export type ResumeMaster = { sections: ResumeSections; updated_at: string };
+
+export type JobSnapshot = { id: string; application_id: string; text: string; source_kind: string; fetched_at: string };
+export type TailoringSuggestion = {
+  id: string; request_id: string;
+  suggestion: { type: string; section: string; original: string; proposed: string; evidence_refs: string[]; matched_keywords: string[]; confidence: string; reason: string };
+  decision?: { decision: string; edited_proposed?: string };
+};
+export type TailoringRequest = { id: string; generated_at: string; suggestions: TailoringSuggestion[] };
+export type TailoredVersion = { id: string; request_id: string; created_at: string; sections: ResumeSections };
+export type TailoringEstimate = { estimate_id: string; provider_id: string; model: string; tokens_in: number; tokens_out: number; units: number; cost_display: string; expires_at: string };
+export type TailoringProvider = { id: string; model: string; available: boolean; operations: { operation: string; enabled: boolean }[] };
+export type AIBudget = { month: string; limit_units: number; spent_units: number };
+
+export function getTailoringProviders(token: string) { return request<{ providers: TailoringProvider[] }>('/api/resume/providers', token); }
+export function setTailoringConsent(token: string, provider: string, operation: string, enabled: boolean) {
+  return request(`/api/resume/providers/${encodeURIComponent(provider)}/operations/${encodeURIComponent(operation)}/consent`, token, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) });
+}
+export function getAIBudget(token: string) { return request<AIBudget>('/api/resume/budget', token); }
+export function setAIBudget(token: string, month: string, limit_units: number) {
+  return request<AIBudget>('/api/resume/budget', token, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ month, limit_units }) });
+}
+export function createJobSnapshot(token: string, application_id: string, text: string) {
+  return request<JobSnapshot>('/api/resume/jobs/snapshot', token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ application_id, source: 'paste', text, confirm: true }) });
+}
+export function createTailoringEstimate(token: string, application_id: string, snapshot_id: string, master_updated_at: string) {
+  return request<TailoringEstimate>('/api/resume/tailoring/estimate', token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ application_id, snapshot_id, master_updated_at }) });
+}
+export function generateTailoring(token: string, estimate_id: string, application_id: string, snapshot_id: string) {
+  return request<TailoringRequest>('/api/resume/tailoring/generate', token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ estimate_id, consent: true, application_id, snapshot_id }) });
+}
+export function listTailoringRequests(token: string, application_id: string) {
+  return request<{ items: TailoringRequest[] }>(`/api/resume/tailoring/requests?application_id=${encodeURIComponent(application_id)}`, token);
+}
+export function decideTailoringSuggestion(token: string, id: string, decision: 'accepted' | 'rejected' | 'edited', edited_proposed = '') {
+  return request<TailoringSuggestion>(`/api/resume/tailoring/suggestions/${encodeURIComponent(id)}/decision`, token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision, edited_proposed, confirm: true }) });
+}
+export function createTailoredVersion(token: string, request_id: string) {
+  return request<TailoredVersion>('/api/resume/tailoring/versions', token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request_id, confirm: true }) });
+}
+export function listTailoredVersions(token: string, application_id: string) {
+  return request<{ items: TailoredVersion[] }>(`/api/resume/tailoring/versions?application_id=${encodeURIComponent(application_id)}`, token);
+}
+export async function downloadTailoredMarkdown(token: string, id: string): Promise<Blob> {
+  const response = await authenticatedResponse(`/api/resume/tailoring/versions/${encodeURIComponent(id)}/markdown`, token);
+  if (response.status !== 200) { throwRequestError(response); throw new Error('The Markdown export could not be read.'); }
+  return response.blob();
+}
 export type ResumeExtractInput = { text: string; file_name?: string };
 
 export const RESUME_MAX_BYTES = 1 << 20;

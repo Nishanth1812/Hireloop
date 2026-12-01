@@ -13,6 +13,7 @@ import { browserTimeZone, deadlineText, formatDateOnly, localDeadlineIssue } fro
 import { SignInPanel } from "./SignInPanel";
 import { ThemeControl } from "./ThemeControl";
 import { TaskForm } from "./TaskForm";
+import { TailoringPanel } from "./TailoringPanel";
 
 type Session = NonNullable<ReturnType<typeof useSession>["session"]>;
 
@@ -289,6 +290,7 @@ function ApplicationDetailView({ id, session }: { id: string; session: Session }
         </div>
       ) : (
         application && (
+          <>
           <div className="detail-grid">
             <section className="capture-panel" aria-labelledby="detail-form-title">
               <h2 id="detail-form-title">Stage</h2>
@@ -392,6 +394,8 @@ function ApplicationDetailView({ id, session }: { id: string; session: Session }
               />
             </section>
           </div>
+          <TailoringPanel applicationId={application.id} getToken={sessionToken} />
+          </>
         )
       )}
       <footer className="footer-note">Hireloop keeps your job search organized, one next step at a time.</footer>
