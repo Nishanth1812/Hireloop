@@ -26,6 +26,7 @@ test("posts signed plain text and omits attachment bytes and markup", async () =
   const body = await request!.text();
   const data = JSON.parse(body);
   expect(request!.url).toBe("https://api.example.test/internal/intake/email");
+  expect(request!.redirect).toBe("error");
   expect(data.content).toContain("Please confirm");
   expect(data.content).not.toContain("<p>");
   expect(body).not.toContain("ATTACHMENT_BYTES_SHOULD_NOT_LEAVE");
@@ -44,4 +45,15 @@ test("rejects oversized mail and API failures", async () => {
   const failed = email("From: test@example.test\r\nContent-Type: text/plain\r\n\r\nHello");
   await expect(forwardEmail(failed.message, env, async () => new Response(null, { status: 503 }))).rejects.toThrow(/503/);
   expect(failed.rejected()).toMatch(/503/);
+});
+
+test("rejects an API URL without HTTPS before forwarding mail", async () => {
+  const input = email("From: test@example.test\r\nContent-Type: text/plain\r\n\r\nHello");
+  let requests = 0;
+  await expect(forwardEmail(input.message, { ...env, HIRELOOP_API_URL: "http://api.example.test" }, async () => {
+    requests++;
+    return new Response(null, { status: 201 });
+  })).rejects.toThrow(/HTTPS/);
+  expect(input.rejected()).toMatch(/HTTPS/);
+  expect(requests).toBe(0);
 });

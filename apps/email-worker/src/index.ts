@@ -65,6 +65,8 @@ export async function forwardEmail(message: EmailMessage, env: Env, fetcher: typ
   try {
     const domain = env.HIRELOOP_FORWARDING_DOMAIN.toLowerCase();
     if (!RECIPIENT.test(message.to) || message.to.toLowerCase().split("@")[1] !== domain) throw new Error("Invalid forwarding recipient.");
+    const apiURL = new URL(env.HIRELOOP_API_URL);
+    if (apiURL.protocol !== "https:") throw new Error("Hireloop API URL must use HTTPS.");
     const raw = await readBounded(message.raw);
     const parsed = await new PostalMime().parse(raw);
     if ((parsed.attachments?.length ?? 0) > 64) throw new Error("Email exceeds the MIME part limit.");
@@ -84,8 +86,9 @@ export async function forwardEmail(message: EmailMessage, env: Env, fetcher: typ
     const secret = decodeSecret(env.HIRELOOP_FORWARDING_SECRET);
     if (secret.byteLength < 32) throw new Error("Forwarding secret must contain at least 32 bytes.");
     const timestamp = Math.floor(Date.now() / 1000).toString();
-    const response = await fetcher(new URL("/internal/intake/email", env.HIRELOOP_API_URL), {
+    const response = await fetcher(new URL("/internal/intake/email", apiURL), {
       method: "POST",
+      redirect: "error",
       headers: { "Content-Type": "application/json", "X-Hireloop-Timestamp": timestamp, "X-Hireloop-Signature": await sign(secret, timestamp, body) },
       body,
     });
