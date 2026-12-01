@@ -78,7 +78,7 @@ const csvFields: CSVImportField[] = [
   { key: "channel", label: "Channel" },
   { key: "job_id", label: "Job ID" },
   { key: "applied_on", label: "Applied on (YYYY-MM-DD)" },
-  { key: "application_email", label: "Application email (unverified)" },
+  { key: "application_email", label: "Application email" },
   { key: "notes", label: "Notes" },
 ];
 

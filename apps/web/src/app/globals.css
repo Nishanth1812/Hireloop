@@ -116,6 +116,11 @@ h2 { margin-bottom: 6px; font-size: 1.2rem; letter-spacing: -0.025em; }
 h3 { margin-bottom: 8px; font-size: 1rem; }
 .welcome-row .muted, .capture-panel > .muted { margin-bottom: 0; }
 .notification-control { margin-bottom: 22px; padding: 20px 24px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.email-identity-list { display: grid; gap: 16px; padding-left: 20px; }
+.email-identity-verify { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 10px; }
+.email-identity-verify label { flex-basis: 100%; }
+.email-identity-verify input { max-width: 18rem; }
+.email-identity-add { margin-top: 16px; }
 .notification-heading .muted { margin-bottom: 0; font-size: 0.88rem; }
 .notification-toggle { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
 .notification-toggle input { width: 18px; height: 18px; margin: 0; accent-color: var(--focus-ring); cursor: pointer; }

@@ -6,8 +6,8 @@ import Link from "next/link";
 import { SignOutButton, useSession } from "@clerk/nextjs";
 import {
   STAGE_CHOICES, createTask, getApplication, listEvents, listTasksByApplication,
-  patchApplication, stageLabel, toCategory,
-  type Application, type ApplicationEvent, type ApplicationPatch, type Task, type TaskInput,
+  listEmailIdentities, patchApplication, stageLabel, toCategory,
+  type Application, type ApplicationEvent, type ApplicationPatch, type EmailIdentity, type Task, type TaskInput,
 } from "@/lib/api";
 import { browserTimeZone, deadlineText, formatDateOnly, localDeadlineIssue } from "@/lib/tasks";
 import { SignInPanel } from "./SignInPanel";
@@ -79,6 +79,13 @@ function historyText(event: ApplicationEvent): string {
   return text;
 }
 
+function applicationEmailStatus(email: string, identities: EmailIdentity[] | null | undefined): string {
+  if (identities === undefined) return "verification status checking";
+  if (identities === null) return "verification status unavailable";
+  const verified = identities.some((identity) => identity.verified && identity.email_address.trim().toLowerCase() === email.trim().toLowerCase());
+  return verified ? "verified; never used for notifications" : "unverified; never used for notifications";
+}
+
 export function ApplicationDetail({ id, session }: { id: string; session: Session | null }) {
   if (!session) {
     return <SignInPanel />;
@@ -95,6 +102,7 @@ function ApplicationDetailView({ id, session }: { id: string; session: Session }
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [emailIdentities, setEmailIdentities] = useState<EmailIdentity[] | null | undefined>(undefined);
   // The stage draft and note mirror the select; while the select differs from
   // the saved status, the optional note appears so it can be recorded with
   // the change.
@@ -102,6 +110,16 @@ function ApplicationDetailView({ id, session }: { id: string; session: Session }
   const [stageNote, setStageNote] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [tasksReloadKey, setTasksReloadKey] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    void session.getToken().then((token) => {
+      if (!token) throw new Error("Your session is unavailable. Please sign in again.");
+      return listEmailIdentities(token);
+    }).then((items) => { if (!cancelled) setEmailIdentities(items); })
+      .catch(() => { if (!cancelled) setEmailIdentities(null); });
+    return () => { cancelled = true; };
+  }, [session]);
 
   async function sessionToken(): Promise<string> {
     const token = await session?.getToken();
@@ -330,7 +348,7 @@ function ApplicationDetailView({ id, session }: { id: string; session: Session }
               {application.address && <p className="detail-meta">Address: {application.address}</p>}
               {application.application_email && (
                 <p className="detail-meta">
-                  Applied with: {application.application_email} (unverified — never used for notifications)
+                  Applied with: {application.application_email} ({applicationEmailStatus(application.application_email, emailIdentities)})
                 </p>
               )}
               {application.url && (

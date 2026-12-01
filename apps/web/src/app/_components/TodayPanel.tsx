@@ -1,6 +1,6 @@
 "use client";
 
-import type { Application, ReminderJobStatus, Task } from "@/lib/api";
+import type { Application, EmailIdentity, ReminderJobStatus, Task } from "@/lib/api";
 import { categoryLabel, deadlineText, taskGroup, TODAY_GROUPS } from "@/lib/tasks";
 import type { TodayView } from "@/lib/tasks";
 
@@ -38,9 +38,17 @@ function reminderDeliveryLabel(status: ReminderJobStatus): string {
   }
 }
 
-function TaskCard({ task, application, busy, reminderStatusAvailable, reminderStatuses, onEdit, onComplete, onCancel, onExport }: {
+function applicationEmailStatus(application: Application, identities: EmailIdentity[] | null | undefined): string {
+  if (identities === undefined) return "verification status checking";
+  if (identities === null) return "verification status unavailable";
+  const verified = identities.some((identity) => identity.verified && identity.email_address.trim().toLowerCase() === application.application_email.trim().toLowerCase());
+  return verified ? "verified; never used for notifications" : "unverified; never used for notifications";
+}
+
+function TaskCard({ task, application, emailIdentities, busy, reminderStatusAvailable, reminderStatuses, onEdit, onComplete, onCancel, onExport }: {
   task: Task;
   application?: Application;
+  emailIdentities: EmailIdentity[] | null | undefined;
   busy: boolean;
   reminderStatusAvailable: boolean;
   reminderStatuses?: ReminderJobStatus[];
@@ -63,7 +71,7 @@ function TaskCard({ task, application, busy, reminderStatusAvailable, reminderSt
         {application?.address && <span className="task-detail">Address used: {application.address}</span>}
         {application?.application_email && (
           <span className="task-detail">
-            Application email: {application.application_email} (unverified; never used for notifications)
+            Application email: {application.application_email} ({applicationEmailStatus(application, emailIdentities)})
           </span>
         )}
         <span className="task-deadline">{deadline.when}</span>
@@ -93,9 +101,10 @@ function TaskCard({ task, application, busy, reminderStatusAvailable, reminderSt
   );
 }
 
-export function TodayPanel({ tasks, applications, total, page, hasPrevious, hasNext, loading, loadError, showAll, group, groupCounts, busyId, reminderStatus, reminderStatusAvailable, onToggleFinished, onGroupChange, onPrevious, onNext, onEdit, onComplete, onCancel, onExport, onRetry }: {
+export function TodayPanel({ tasks, applications, emailIdentities, total, page, hasPrevious, hasNext, loading, loadError, showAll, group, groupCounts, busyId, reminderStatus, reminderStatusAvailable, onToggleFinished, onGroupChange, onPrevious, onNext, onEdit, onComplete, onCancel, onExport, onRetry }: {
   tasks: Task[];
   applications: Application[];
+  emailIdentities: EmailIdentity[] | null | undefined;
   total: number;
   page: number;
   hasPrevious: boolean;
@@ -193,7 +202,7 @@ export function TodayPanel({ tasks, applications, total, page, hasPrevious, hasN
           </div>
           <ul className="task-list">
             {group.tasks.map((task) => (
-              <TaskCard key={task.id} task={task} application={applicationsByID.get(task.application_id)}
+              <TaskCard key={task.id} task={task} application={applicationsByID.get(task.application_id)} emailIdentities={emailIdentities}
                 reminderStatusAvailable={reminderStatusAvailable} reminderStatuses={reminderStatus?.[task.id]}
                 busy={busyId === task.id} onEdit={onEdit} onComplete={onComplete} onCancel={onCancel} onExport={onExport} />
             ))}
@@ -208,7 +217,7 @@ export function TodayPanel({ tasks, applications, total, page, hasPrevious, hasN
           ) : (
             <ul className="task-list">
               {finished.map((task) => (
-                <TaskCard key={task.id} task={task} application={applicationsByID.get(task.application_id)}
+                <TaskCard key={task.id} task={task} application={applicationsByID.get(task.application_id)} emailIdentities={emailIdentities}
                   reminderStatusAvailable={reminderStatusAvailable} reminderStatuses={reminderStatus?.[task.id]}
                   busy={busyId === task.id} onEdit={onEdit} onComplete={onComplete} onCancel={onCancel} onExport={onExport} />
               ))}

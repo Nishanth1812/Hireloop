@@ -55,6 +55,7 @@ function emptyPage() {
 function defaultResponder(url, options) {
   if (url === "/api/applications/app-1" && !options.method) return Response.json(application());
   if (url === "/api/applications/app-1/events") return Response.json({ items: [], page_size: 25, next_cursor: null });
+  if (url === "/api/account/email-identities") return Response.json({ items: [] });
   if (url.startsWith("/api/tasks")) return Response.json(emptyPage());
   return Response.json({});
 }
@@ -81,21 +82,22 @@ async function render() {
   await act(async () => { root.render(<ApplicationDetail id="app-1" session={session} />); });
 }
 
-// The detail view must name the unverified address honestly: it is a record of
-// which email was used to apply, never a verified identity or a delivery target.
-test("shows the application email as an unverified record, not a delivery address", async () => {
+// Verification applies to address control only; the recorded application address
+// remains separate from reminder delivery.
+test("shows the application email as verified when it matches an identity", async () => {
   responder = (url, options) => {
     if (url === "/api/applications/app-1" && !options.method) {
       return Response.json(application({ application_email: "me@example.com" }));
     }
     if (url === "/api/applications/app-1/events") return Response.json({ items: [], page_size: 25, next_cursor: null });
+    if (url === "/api/account/email-identities") return Response.json({ items: [{ id: "id-1", email_address: "ME@example.com", label: "Personal", verified: true }] });
     if (url.startsWith("/api/tasks")) return Response.json(emptyPage());
     return Response.json({});
   };
   await render();
   const text = [...container.querySelectorAll(".detail-meta")].map((element) => element.textContent).join("\n");
   expect(text).toContain("me@example.com");
-  expect(text).toMatch(/unverified/i);
+  expect(text).toMatch(/verified/i);
   expect(text).toMatch(/never.*notifications/i);
 });
 

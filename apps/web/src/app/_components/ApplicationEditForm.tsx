@@ -54,7 +54,7 @@ export function ApplicationEditForm({ application, saving, onSave, onCancel }: {
           aria-describedby="edit-application_email-help"
         />
         <p className="muted" id="edit-application_email-help">
-          The email you used to apply. Unverified — Hireloop does not check it, connect an inbox, or use it to send notifications.
+          The email you used to apply. Verify address control under Verified application emails; Hireloop does not connect an inbox or use it for notifications.
         </p>
         <label htmlFor="edit-notes">Notes <span className="optional">optional</span></label>
         <textarea id="edit-notes" name="notes" rows={3} maxLength={2000} defaultValue={application.notes} placeholder="Anything worth remembering about this application." />

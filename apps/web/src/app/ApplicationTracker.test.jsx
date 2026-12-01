@@ -221,7 +221,7 @@ test("application email is sent on create and only patched when it changes", asy
     }, "app-1");
   });
   // The partial patch leaves every untouched field alone, including the
-  // unverified address when it has not changed.
+  // recorded address when it has not changed.
   expect(JSON.parse(requests.find((item) => item.method === "PATCH").body)).toEqual({ application_email: "new@example.com" });
 });
 

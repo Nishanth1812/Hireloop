@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import Link from "next/link";
 import { SignOutButton } from "@clerk/nextjs";
-import type { Application, ApplicationFilters, ApplicationPage, Task, TaskPage } from "@/lib/api";
+import type { Application, ApplicationFilters, ApplicationPage, EmailIdentity, Task, TaskPage } from "@/lib/api";
 import type { TodayView } from "@/lib/tasks";
 import { ApplicationCaptureForm } from "./ApplicationCaptureForm";
 import { ApplicationEditForm } from "./ApplicationEditForm";
@@ -16,7 +16,8 @@ import { TaskForm } from "./TaskForm";
 import { TodayPanel } from "./TodayPanel";
 import { ThemeControl } from "./ThemeControl";
 import { ForwardingAliasPanel } from "./ForwardingAliasPanel";
-import { createForwardingAlias, getForwardingAlias, revokeForwardingAlias, rotateForwardingAlias } from "@/lib/api";
+import { EmailIdentityPanel } from "./EmailIdentityPanel";
+import { addEmailIdentity, createForwardingAlias, getForwardingAlias, listEmailIdentities, resendEmailIdentityVerification, revokeForwardingAlias, rotateForwardingAlias, verifyEmailIdentity } from "@/lib/api";
 
 export type TaskDraft = { application: Application; task: Task | null };
 
@@ -108,6 +109,7 @@ export function ApplicationDashboard({
   // The list total respects every active filter; stage counts span all stages.
   const total = result.total;
   const lastEditingId = useRef("");
+  const [emailIdentities, setEmailIdentities] = useState<EmailIdentity[] | null | undefined>(undefined);
   const editingId = editingApplication?.id ?? "";
   const captureUnavailable = saving || !!editingApplication || !!taskDraft;
 
@@ -233,6 +235,13 @@ export function ApplicationDashboard({
       />
 
       <AccountDataControls getToken={accountGetToken} onDeletionAccepted={onAccountDeletionAccepted} />
+      <EmailIdentityPanel
+        get={async () => listEmailIdentities(await accountGetToken())}
+        add={async (address, label) => addEmailIdentity(await accountGetToken(), address, label)}
+        verify={async (id, code) => verifyEmailIdentity(await accountGetToken(), id, code)}
+        resend={async (id) => resendEmailIdentityVerification(await accountGetToken(), id)}
+        onIdentitiesChange={setEmailIdentities}
+      />
       <ForwardingAliasPanel
         get={async () => getForwardingAlias(await accountGetToken())}
         create={async () => createForwardingAlias(await accountGetToken())}
@@ -254,6 +263,7 @@ export function ApplicationDashboard({
         reminderStatus={taskPage.reminder_status}
         reminderStatusAvailable={taskPage.reminder_status !== undefined}
         applications={result.items}
+        emailIdentities={emailIdentities}
         total={taskPage.total}
         page={taskPageIndex + 1}
         hasPrevious={taskHasPrevious}

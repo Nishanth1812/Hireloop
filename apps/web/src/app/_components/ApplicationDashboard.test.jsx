@@ -13,7 +13,7 @@ mock.module("@clerk/nextjs", () => ({ SignOutButton: ({ children }) => children 
 mock.module("./ApplicationCaptureForm", () => ({
   ApplicationCaptureForm: ({ hidden }) => <aside hidden={hidden}><input id="company" /></aside>,
 }));
-for (const name of ["ApplicationEditForm", "ApplicationFilterBar", "ApplicationList", "NotificationControl", "TaskForm", "TodayPanel", "ThemeControl"]) {
+for (const name of ["ApplicationEditForm", "ApplicationFilterBar", "ApplicationList", "NotificationControl", "TaskForm", "TodayPanel", "ThemeControl", "EmailIdentityPanel"]) {
   mock.module(`./${name}`, () => ({ [name]: () => null }));
 }
 

@@ -49,7 +49,7 @@ export function ApplicationCaptureForm({ saving, hidden, onSubmit }: {
           aria-describedby="application_email-help"
         />
         <p className="muted" id="application_email-help">
-          The email you used to apply. Unverified — Hireloop does not check it, connect an inbox, or use it to send notifications.
+          The email you used to apply. Verify address control under Verified application emails; Hireloop does not connect an inbox or use it for notifications.
         </p>
         <label htmlFor="notes">Notes <span className="optional">optional</span></label>
         <textarea id="notes" name="notes" rows={3} maxLength={2000} placeholder="Anything worth remembering about this application." />

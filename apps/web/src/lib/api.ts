@@ -83,6 +83,56 @@ export type ForwardingAlias = {
 };
 export type ForwardingAliasResponse = { alias: ForwardingAlias; address?: string };
 
+export type EmailIdentity = {
+  id: string;
+  email_address: string;
+  label: string;
+  verified: boolean;
+  created_at: string;
+  verified_at?: string;
+};
+
+async function emailIdentityRequest<T>(path: string, token: string, init?: RequestInit): Promise<T> {
+  const response = await authenticatedResponse(path, token, init);
+  if (!response.ok) {
+    if (response.status === 401) throw new Error("Your session has expired. Sign out and sign in again.");
+    if (response.status === 400) {
+      const detail = await response.text();
+      throw new Error(detail.includes("verification code")
+        ? "That verification code is invalid or expired. Request a new code and try again."
+        : "The email address or label is invalid. Check the values and try again.");
+    }
+    if (response.status === 409) throw new Error("This email address is already verified.");
+    if (response.status === 429) throw new Error("Verification email rate limit reached. Wait before requesting another code.");
+    if (response.status === 503) throw new Error("Email verification is unavailable right now. Try again later.");
+    if (response.status === 404) throw new Error("This email identity could not be found. Reload the page and try again.");
+    throw new Error(`Could not update the email identity (${response.status}).`);
+  }
+  return response.json();
+}
+
+export async function listEmailIdentities(token: string): Promise<EmailIdentity[]> {
+  const result = await emailIdentityRequest<{ items: EmailIdentity[] }>("/api/account/email-identities", token);
+  if (!Array.isArray(result.items)) throw new Error("Email verification status is unavailable. Reload the page and try again.");
+  return result.items;
+}
+
+export function addEmailIdentity(token: string, email_address: string, label: string): Promise<EmailIdentity> {
+  return emailIdentityRequest("/api/account/email-identities", token, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email_address, label }),
+  });
+}
+
+export function verifyEmailIdentity(token: string, id: string, code: string): Promise<EmailIdentity> {
+  return emailIdentityRequest(`/api/account/email-identities/${encodeURIComponent(id)}/verify`, token, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }),
+  });
+}
+
+export function resendEmailIdentityVerification(token: string, id: string): Promise<EmailIdentity> {
+  return emailIdentityRequest(`/api/account/email-identities/${encodeURIComponent(id)}/resend`, token, { method: "POST" });
+}
+
 export async function getForwardingAlias(token: string): Promise<ForwardingAliasResponse | null> {
   const response = await authenticatedResponse("/api/intake/alias", token);
   if (response.status === 404) return null;

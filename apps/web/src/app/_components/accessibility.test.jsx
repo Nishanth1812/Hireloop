@@ -308,14 +308,14 @@ test("capture form labels every field and marks company and role required", asyn
   expect(container.querySelector("#channel").tagName).toBe("SELECT");
   // The date field is date-only: no time can be recorded here.
   expect(container.querySelector("#applied_on").getAttribute("type")).toBe("date");
-  // The application email is explicitly unverified and described to assistive
-  // technology; it is never presented as a verified identity or inbox link.
+  // The recorded address explains how to verify address control, without
+  // implying that Hireloop connects an inbox or uses it for notifications.
   const captureEmail = container.querySelector("#application_email");
   expect(captureEmail.getAttribute("type")).toBe("email");
   expect(captureEmail.getAttribute("aria-describedby")).toBe("application_email-help");
   const captureHelp = container.querySelector("#application_email-help");
   expect(captureHelp).not.toBeNull();
-  expect(captureHelp.textContent).toMatch(/unverified/i);
+  expect(captureHelp.textContent).toMatch(/verify address control/i);
   expect(captureHelp.textContent).toMatch(/does not.*notifications/i);
 });
 
@@ -357,6 +357,7 @@ function todayProps(overrides = {}) {
   return {
     tasks,
     applications: [taskApplication],
+    emailIdentities: [],
     total: overrides.total ?? tasks.length,
     page: 1,
     hasPrevious: false,
@@ -555,7 +556,7 @@ test("Today cards name every action control and state the date-only precision", 
   expect(toggle.getAttribute("aria-pressed")).toBe("false");
 });
 
-test("Today cards show the linked application source and unverified address details", async () => {
+test("Today cards show the linked application source and identity verification status", async () => {
   const application = {
     ...taskApplication,
     source: "Campus career portal",
@@ -567,6 +568,8 @@ test("Today cards show the linked application source and unverified address deta
   expect(row.textContent).toContain("Source: Campus career portal");
   expect(row.textContent).toContain("Address used: recruiting@example.com");
   expect(row.textContent).toContain("Application email: apply@example.com (unverified; never used for notifications)");
+  await render(<TodayPanel {...todayProps({ applications: [application], emailIdentities: [{ id: "id-1", email_address: "APPLY@example.com", label: "Work", verified: true }] })} />);
+  expect(container.querySelector(".task-row").textContent).toContain("Application email: apply@example.com (verified; never used for notifications)");
 });
 
 test("Today keeps provider acceptance distinct from confirmed delivery", async () => {
@@ -737,7 +740,7 @@ test("the edit form labels every field, pre-fills values, and offers save and ca
   expect(editEmail.getAttribute("aria-describedby")).toBe("edit-application_email-help");
   const editHelp = container.querySelector("#edit-application_email-help");
   expect(editHelp).not.toBeNull();
-  expect(editHelp.textContent).toMatch(/unverified/i);
+  expect(editHelp.textContent).toMatch(/verify address control/i);
   expect(editHelp.textContent).toMatch(/does not.*notifications/i);
   expect(container.querySelector("#edit-url").value).toBe("https://jobs.example.com/42");
   expect(container.querySelector("#edit-channel").value).toBe("campus");

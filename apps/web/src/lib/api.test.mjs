@@ -176,6 +176,31 @@ test("forwarding alias client keeps one-time addresses out of reads and confirms
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test("email identity client uses owner-authenticated routes and reports expired and rate-limited codes", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push({ url, options });
+    if (requests.length === 1) return Response.json({ items: [{ id: "id-1", email_address: "apply@example.test", label: "Personal", verified: false }] });
+    if (requests.length === 2) return Response.json({ id: "id-1", email_address: "apply@example.test", label: "Personal", verified: false }, { status: 201 });
+    if (requests.length === 3) return new Response("invalid or expired verification code", { status: 400 });
+    return new Response("verification email rate limited", { status: 429 });
+  };
+  try {
+    assert.equal((await api.listEmailIdentities("token"))[0].id, "id-1");
+    await api.addEmailIdentity("token", "apply@example.test", "Personal");
+    await assert.rejects(api.verifyEmailIdentity("token", "id-1", "123456"), /invalid or expired/i);
+    await assert.rejects(api.resendEmailIdentityVerification("token", "id-1"), /rate limit/i);
+    assert.deepEqual(requests.map(({ url }) => url), [
+      "/api/account/email-identities", "/api/account/email-identities",
+      "/api/account/email-identities/id-1/verify", "/api/account/email-identities/id-1/resend",
+    ]);
+    assert.ok(requests.every(({ options }) => options.headers.Authorization === "Bearer token"));
+    assert.deepEqual(JSON.parse(requests[1].options.body), { email_address: "apply@example.test", label: "Personal" });
+    assert.deepEqual(JSON.parse(requests[2].options.body), { code: "123456" });
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("readIntakeFile accepts text files and rejects other types or oversized files", async () => {
   const text = await api.readIntakeFile(new File(["Subject: Hi"], "note.eml", { type: "message/rfc822" }));
   assert.equal(text, "Subject: Hi");
