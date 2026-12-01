@@ -172,7 +172,7 @@ func (f *forwarding) alias(w http.ResponseWriter, r *http.Request, owner, action
 		if token == "" {
 			return ""
 		}
-		return token + "@" + f.domain
+		return token
 	}()})
 }
 func (f *forwarding) receive(w http.ResponseWriter, r *http.Request, store intakeStore, review intakeReviewStore, enabled bool) {

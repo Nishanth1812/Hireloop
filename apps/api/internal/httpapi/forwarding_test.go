@@ -110,7 +110,7 @@ func (s *forwardAliases) Active(_ context.Context, _ string) (intake.Alias, erro
 	return intake.Alias{Status: "active"}, nil
 }
 func (s *forwardAliases) Create(_ context.Context, _ string) (intake.Alias, string, error) {
-	return intake.Alias{Status: "active"}, "f1-" + strings.Repeat("a", 52), nil
+	return intake.Alias{Status: "active"}, "f1-" + strings.Repeat("a", 52) + "@in.example.com", nil
 }
 func (s *forwardAliases) Rotate(_ context.Context, _ string) (intake.Alias, string, error) {
 	return s.Create(context.Background(), "")
@@ -125,7 +125,7 @@ func TestForwardAliasConfirmationAndOneTimeAddress(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	f.alias(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"confirm":true}`)), "owner", "rotate")
-	if w.Code != 201 || !strings.Contains(w.Body.String(), "@in.example.com") {
+	if w.Code != 201 || !strings.Contains(w.Body.String(), `"address":"f1-`+strings.Repeat("a", 52)+`@in.example.com"`) {
 		t.Fatalf("rotation: %d %s", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
