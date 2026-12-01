@@ -153,6 +153,29 @@ test("intake list reads the owner-scoped recent evidence", async () => {
   }
 });
 
+test("forwarding alias client keeps one-time addresses out of reads and confirms mutations", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push({ url, options });
+    if (requests.length === 1) return new Response(null, { status: 404 });
+    return Response.json({ alias: { id: "a1", masked: "f1-••••", status: "active", created_at: "now" }, address: "f1-once@example.test" }, { status: requests.length === 2 ? 201 : 200 });
+  };
+  try {
+    assert.equal(await api.getForwardingAlias("token"), null);
+    const created = await api.createForwardingAlias("token");
+    await api.rotateForwardingAlias("token");
+    await api.revokeForwardingAlias("token");
+    assert.equal(created.address, "f1-once@example.test");
+    assert.deepEqual(requests.map(({ url }) => url), [
+      "/api/intake/alias", "/api/intake/alias", "/api/intake/alias/rotate", "/api/intake/alias/revoke",
+    ]);
+    assert.equal(requests[0].options.headers.Authorization, "Bearer token");
+    assert.deepEqual(JSON.parse(requests[2].options.body), { confirm: true });
+    assert.deepEqual(JSON.parse(requests[3].options.body), { confirm: true });
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("readIntakeFile accepts text files and rejects other types or oversized files", async () => {
   const text = await api.readIntakeFile(new File(["Subject: Hi"], "note.eml", { type: "message/rfc822" }));
   assert.equal(text, "Subject: Hi");

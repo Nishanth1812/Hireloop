@@ -1,6 +1,6 @@
 # Hireloop web
 
-Next.js front end for [Hireloop](../../README.md): Clerk Google sign-in, the manual application tracker (list, add, edit, search/filter, paginate and delete), per-application stage history and linked tasks, and a Today panel for open tasks with explicit deadline precision.
+Next.js front end for [Hireloop](../../README.md): Clerk Google sign-in, the manual application tracker (list, add, edit, search/filter, paginate and delete), per-application stage history and linked tasks, a Today panel for open tasks with explicit deadline precision, and owner-managed email forwarding aliases. Alias creation and rotation reveal the recipient once; review remains explicit and no email is applied automatically.
 
 ## Local development
 

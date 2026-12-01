@@ -15,6 +15,8 @@ import { NotificationControl } from "./NotificationControl";
 import { TaskForm } from "./TaskForm";
 import { TodayPanel } from "./TodayPanel";
 import { ThemeControl } from "./ThemeControl";
+import { ForwardingAliasPanel } from "./ForwardingAliasPanel";
+import { createForwardingAlias, getForwardingAlias, revokeForwardingAlias, rotateForwardingAlias } from "@/lib/api";
 
 export type TaskDraft = { application: Application; task: Task | null };
 
@@ -231,6 +233,12 @@ export function ApplicationDashboard({
       />
 
       <AccountDataControls getToken={accountGetToken} onDeletionAccepted={onAccountDeletionAccepted} />
+      <ForwardingAliasPanel
+        get={async () => getForwardingAlias(await accountGetToken())}
+        create={async () => createForwardingAlias(await accountGetToken())}
+        rotate={async () => rotateForwardingAlias(await accountGetToken())}
+        revoke={async () => revokeForwardingAlias(await accountGetToken())}
+      />
 
       {csvImportOpen && <div id="csv-import-panel">{csvImportPanel}</div>}
       {intakeOpen && <div id="intake-panel-container">{intakePanel}</div>}

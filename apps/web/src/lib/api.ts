@@ -74,6 +74,38 @@ export type ApplicationPage = {
   next_cursor: string | null;
 };
 
+export type ForwardingAlias = {
+  id: string;
+  masked: string;
+  status: string;
+  created_at: string;
+  retired_at?: string;
+};
+export type ForwardingAliasResponse = { alias: ForwardingAlias; address?: string };
+
+export async function getForwardingAlias(token: string): Promise<ForwardingAliasResponse | null> {
+  const response = await authenticatedResponse("/api/intake/alias", token);
+  if (response.status === 404) return null;
+  throwRequestError(response);
+  return response.json();
+}
+
+export function createForwardingAlias(token: string): Promise<ForwardingAliasResponse> {
+  return request("/api/intake/alias", token, { method: "POST" });
+}
+
+export function rotateForwardingAlias(token: string): Promise<ForwardingAliasResponse> {
+  return request("/api/intake/alias/rotate", token, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm: true }),
+  });
+}
+
+export function revokeForwardingAlias(token: string): Promise<void> {
+  return request("/api/intake/alias/revoke", token, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm: true }),
+  });
+}
+
 async function authenticatedResponse(path: string, token: string, init: RequestInit = {}): Promise<Response> {
   // No request may be sent without a verified session token. Callers resolve
   // the token before reading a file, so an expired session cannot upload CSV
