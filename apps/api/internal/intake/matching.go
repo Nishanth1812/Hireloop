@@ -212,7 +212,9 @@ func signalsFor(evidence Evidence, text string, candidate Candidate) []Signal {
 	}
 	normalizedEvidenceURLs := map[string]bool{}
 	for _, raw := range urlPattern.FindAllString(evidence.Subject+" "+evidence.Excerpt, -1) {
-		if normalized := normalizeJobURL(raw); normalized != "" {
+		// Sentence punctuation after a link in free text is not part of it; a
+		// stored application URL is compared exactly as saved.
+		if normalized := normalizeJobURL(strings.TrimRight(raw, ".,;:!?")); normalized != "" {
 			normalizedEvidenceURLs[normalized] = true
 		}
 	}
@@ -274,10 +276,6 @@ func urlHost(raw string) string {
 // leading www., the trailing slash and common tracking parameters are dropped.
 // Everything else is kept so two genuinely different postings never collapse.
 func normalizeJobURL(raw string) string {
-	// A URL at the end of a sentence carries closing punctuation that is not
-	// part of the address. Drop it before comparing so a pasted link still
-	// produces an exact signal.
-	raw = strings.TrimRight(strings.TrimSpace(raw), ".,;:!?")
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
 		return ""

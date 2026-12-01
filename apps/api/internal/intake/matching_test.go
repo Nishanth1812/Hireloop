@@ -143,3 +143,9 @@ func TestSameInputsProduceSameDraft(t *testing.T) {
 		t.Fatalf("non-deterministic: %+v vs %+v", first, second)
 	}
 }
+
+func TestStoredJobURLKeepsTrailingPunctuation(t *testing.T) {
+	if normalizeJobURL("https://example.com/jobs?id=a!") == normalizeJobURL("https://example.com/jobs?id=a") {
+		t.Fatal("distinct stored job URLs collapsed")
+	}
+}
