@@ -10,21 +10,25 @@ import (
 
 const appID = "11111111-1111-4111-8111-111111111111"
 
-type pageScanner struct{ created time.Time }
+type pageScanner struct {
+	created                  time.Time
+	applicationEmailVerified bool
+}
 
 func (s pageScanner) Scan(dest ...any) error {
-	if len(dest) != 12 {
-		return fmt.Errorf("expected 12 scan destinations, got %d", len(dest))
+	if len(dest) != 13 {
+		return fmt.Errorf("expected 13 scan destinations, got %d", len(dest))
 	}
 	*dest[10].(*time.Time) = s.created
-	*dest[11].(*string) = "infinity"
+	*dest[11].(*bool) = s.applicationEmailVerified
+	*dest[12].(*string) = "infinity"
 	return nil
 }
 
 func TestScanTaskPageUsesCreatedAtAsCursorKey(t *testing.T) {
 	created := time.Date(2026, 11, 1, 1, 2, 3, 456, time.UTC)
-	page, err := scanTaskPage(pageScanner{created: created})
-	if err != nil || !page.CreatedAt.Equal(created) || page.Day != "infinity" {
+	page, err := scanTaskPage(pageScanner{created: created, applicationEmailVerified: true})
+	if err != nil || !page.CreatedAt.Equal(created) || page.Day != "infinity" || !page.Task.ApplicationEmailVerified {
 		t.Fatalf("page = %+v, error = %v", page, err)
 	}
 }

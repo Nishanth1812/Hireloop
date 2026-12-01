@@ -374,6 +374,8 @@ func eraseOwner(ctx context.Context, tx *sql.Tx, subject, supabaseID string) err
 		{`DELETE FROM reminder_jobs WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM application_events WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM tasks WHERE user_id = ANY($1::text[])`, []any{owners}},
+		{`DELETE FROM application_email_identity_sends WHERE user_id = ANY($1::text[])`, []any{owners}},
+		{`DELETE FROM application_email_identities WHERE user_id = ANY($1::text[])`, []any{owners}},
 		// Tailoring decisions and immutable versions contain owner-authored
 		// résumé text; erase them before suggestions and their request parents.
 		{`DELETE FROM resume_tailored_versions WHERE user_id = ANY($1::text[])`, []any{owners}},

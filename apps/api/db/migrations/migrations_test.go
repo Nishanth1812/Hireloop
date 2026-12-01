@@ -689,6 +689,122 @@ func TestAccountDeletionsMigrationIsAdditive(t *testing.T) {
 	}
 }
 
+func TestApplicationEmailIdentitiesMigrationIsAdditive(t *testing.T) {
+	applied := migrationStatements(t, 31)
+	for _, fragment := range []string{
+		"CREATE TABLE public.application_email_identities",
+		"user_id text NOT NULL",
+		"email_address text NOT NULL",
+		"label text NOT NULL",
+		"verified_at timestamptz",
+		"verification_code_hash bytea",
+		"verification_expires_at timestamptz",
+		"verification_attempts integer NOT NULL DEFAULT 0",
+		"verification_sent_at timestamptz",
+		"CREATE UNIQUE INDEX application_email_identities_owner_email_idx",
+		"CREATE TABLE public.application_email_identity_sends",
+		"user_id text NOT NULL",
+		"sent_at timestamptz NOT NULL DEFAULT now()",
+		"ENABLE ROW LEVEL SECURITY",
+		"CREATE TRIGGER account_deletion_guard",
+		"ON public.application_email_identities",
+		"ON public.application_email_identity_sends",
+	} {
+		if !strings.Contains(applied, fragment) {
+			t.Errorf("migration 031 is missing %q", fragment)
+		}
+	}
+	for _, forbidden := range []string{"verification_code text", "raw_code", "plaintext_code"} {
+		if strings.Contains(strings.ToLower(applied), forbidden) {
+			t.Errorf("migration 031 must not store %q", forbidden)
+		}
+	}
+
+	raw := rawMigration(t, 31)
+	if !strings.Contains(raw, "Rollback:") || !strings.Contains(raw, "refuses to discard") {
+		t.Error("migration 031 must document that rollback preserves existing identities")
+	}
+	source, err := NewSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	downReader, _, err := source.ReadDown(31)
+	if err != nil {
+		t.Fatalf("migration 031 must have a down migration: %v", err)
+	}
+	defer downReader.Close()
+	down, err := io.ReadAll(downReader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	downBody := string(down)
+	for _, fragment := range []string{
+		"RAISE EXCEPTION",
+		"refusing to roll back",
+		"DROP TABLE IF EXISTS public.application_email_identities",
+		"DROP TABLE IF EXISTS public.application_email_identity_sends",
+	} {
+		if !strings.Contains(downBody, fragment) {
+			t.Errorf("migration 031 down is missing %q", fragment)
+		}
+	}
+}
+
+func TestApplicationEmailIdentitiesRollbackRefusesUserData(t *testing.T) {
+	databaseURL := os.Getenv("HIRELOOP_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("set HIRELOOP_TEST_DATABASE_URL to a disposable database to exercise migration 031 rollback")
+	}
+	db, err := sql.Open("pgx", databaseURL)
+	if err != nil {
+		t.Fatalf("open disposable database: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		t.Fatalf("connect to disposable database: %v", err)
+	}
+	if err := Apply(db); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	owner := "migration_email_rollback_" + time.Now().UTC().Format("20060102150405.000000000")
+	if _, err := db.ExecContext(ctx, `INSERT INTO public.application_email_identities
+		(user_id, email_address, label, verified_at) VALUES ($1, $2, 'Test', now())`, owner, owner+"@example.test"); err != nil {
+		t.Fatalf("seed email identity: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.ExecContext(context.Background(), `DELETE FROM public.application_email_identity_sends WHERE user_id = $1`, owner); err != nil {
+			t.Errorf("cleanup send records: %v", err)
+		}
+		if _, err := db.ExecContext(context.Background(), `DELETE FROM public.application_email_identities WHERE user_id = $1`, owner); err != nil {
+			t.Errorf("cleanup email identity: %v", err)
+		}
+	})
+	source, err := NewSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	reader, _, err := source.ReadDown(31)
+	if err != nil {
+		t.Fatalf("read migration 031 down: %v", err)
+	}
+	defer reader.Close()
+	down, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, string(down)); err == nil || !strings.Contains(strings.ToLower(err.Error()), "refusing to roll back") {
+		t.Fatalf("rollback error = %v, want refusal while identity data exists", err)
+	}
+	var exists bool
+	if err := db.QueryRowContext(ctx, `SELECT to_regclass('public.application_email_identities') IS NOT NULL`).Scan(&exists); err != nil || !exists {
+		t.Fatalf("identity table exists after refused rollback = %v, %v", exists, err)
+	}
+}
+
 // TestAccountDeletionsRollbackRefusesHistoryAgainstDisposableDatabase proves
 // the real down migration aborts while any tombstone remains. Opt-in and only
 // for a freshly created disposable database.

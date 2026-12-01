@@ -19,6 +19,7 @@ import (
 	"github.com/lib/pq"
 
 	"hireloop/api/internal/applications"
+	"hireloop/api/internal/emailidentities"
 	"hireloop/api/internal/intake"
 	"hireloop/api/internal/resume"
 	"hireloop/api/internal/tasks"
@@ -31,8 +32,8 @@ import (
 // proposals; version 7 adds the reviewed master résumé and evidence; version
 // 8 adds forwarding aliases; version 9 adds job snapshots; version 10 adds
 // tailoring consent, budgets, calls and suggestions; version 11 adds decisions
-// and immutable tailored versions.
-const ExportSchemaVersion = 11
+// and immutable tailored versions; version 12 adds application email identities.
+const ExportSchemaVersion = 12
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -86,6 +87,7 @@ type Export struct {
 	Identity             ExportIdentity               `json:"identity"`
 	Applications         []ExportApplication          `json:"applications"`
 	Tasks                []tasks.Task                 `json:"tasks"`
+	EmailIdentities      []emailidentities.Identity   `json:"email_identities"`
 	NotificationSettings []NotificationSetting        `json:"notification_settings"`
 	CSVImportOperations  []CSVImportOperationExport   `json:"csv_import_operations"`
 	IntakeEvidence       []intake.Evidence            `json:"intake_evidence"`
@@ -201,6 +203,7 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		Identity:             ExportIdentity{ClerkSubject: subject, PrimaryEmail: email},
 		Applications:         []ExportApplication{},
 		Tasks:                []tasks.Task{},
+		EmailIdentities:      []emailidentities.Identity{},
 		NotificationSettings: []NotificationSetting{},
 		CSVImportOperations:  []CSVImportOperationExport{},
 		IntakeEvidence:       []intake.Evidence{},
@@ -237,6 +240,10 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 	}
 
 	export.Tasks, err = exportTasks(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.EmailIdentities, err = emailidentities.Export(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}

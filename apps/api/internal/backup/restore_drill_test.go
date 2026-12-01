@@ -57,6 +57,7 @@ type drillOwner struct {
 // delivery tables and the webhook event ledger that earlier drills omitted.
 type drillCounts struct {
 	applications, events, tasks, jobs, settings, identities, authUsers int
+	emailIdentities, emailIdentitySends                                int
 	providerEmails, payloads, webhookEvents, intakeEvidence            int
 	masterResume, resumeEvidence, intakeAliases, jobSnapshots          int
 	aiConsents, aiBudgets, aiCalls, tailoringRequests, suggestions     int
@@ -156,6 +157,15 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string) dril
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO public.user_identities (clerk_subject, supabase_user_id) VALUES ($1, $2)`, o.subject, o.authID); err != nil {
 		t.Fatalf("seed identity mapping: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO public.application_email_identities (user_id, email_address, label, verified_at) VALUES ($1, $2, 'Work', now())`,
+		o.subject, o.syntheticEmail); err != nil {
+		t.Fatalf("seed application email identity: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO public.application_email_identity_sends (user_id) VALUES ($1)`, o.subject); err != nil {
+		t.Fatalf("seed application email send record: %v", err)
 	}
 	if err := db.QueryRowContext(ctx,
 		`INSERT INTO public.applications (user_id, company, role, status) VALUES ($1, 'Drill Corp', 'Engineer', 'saved') RETURNING id`,
@@ -276,6 +286,8 @@ func countOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) dri
 		{`SELECT count(*) FROM public.reminder_jobs WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.jobs},
 		{`SELECT count(*) FROM public.user_notification_settings WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.settings},
 		{`SELECT count(*) FROM public.user_identities WHERE clerk_subject = $1`, []any{o.subject}, &c.identities},
+		{`SELECT count(*) FROM public.application_email_identities WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.emailIdentities},
+		{`SELECT count(*) FROM public.application_email_identity_sends WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.emailIdentitySends},
 		{`SELECT count(*) FROM auth.users WHERE id = $1`, []any{o.authID}, &c.authUsers},
 		{`SELECT count(*) FROM public.reminder_provider_emails WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.providerEmails},
 		{`SELECT count(*) FROM public.reminder_delivery_payloads WHERE job_id = $1`, []any{o.jobID}, &c.payloads},
@@ -323,6 +335,8 @@ func cleanupOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) {
 		{`DELETE FROM public.resume_ai_budgets WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.resume_provider_consents WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.applications WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.application_email_identity_sends WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.application_email_identities WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.user_notification_settings WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.intake_evidence WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.intake_aliases WHERE user_id = ANY($1::text[])`, o.owners},
@@ -383,7 +397,7 @@ func TestRestoreDrillDeletedAccountDoesNotReturn(t *testing.T) {
 	})
 
 	wantControl := countOwner(t, ctx, source, control)
-	if wantControl.applications == 0 || wantControl.events == 0 || wantControl.jobs == 0 ||
+	if wantControl.applications == 0 || wantControl.events == 0 || wantControl.jobs == 0 || wantControl.emailIdentities == 0 || wantControl.emailIdentitySends == 0 ||
 		wantControl.providerEmails == 0 || wantControl.payloads == 0 || wantControl.webhookEvents == 0 ||
 		wantControl.masterResume == 0 || wantControl.resumeEvidence == 0 || wantControl.aiConsents == 0 ||
 		wantControl.aiBudgets == 0 || wantControl.aiCalls == 0 || wantControl.tailoringRequests == 0 || wantControl.suggestions == 0 {

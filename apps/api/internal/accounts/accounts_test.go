@@ -77,6 +77,17 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string, many
 		`INSERT INTO user_identities (clerk_subject, supabase_user_id) VALUES ($1, $2)`, f.subject, f.supabaseID); err != nil {
 		t.Fatalf("seed identity: %v", err)
 	}
+	for i, owner := range f.owners {
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO application_email_identities (user_id, email_address, label, verified_at) VALUES ($1, $2, $3, now())`,
+			owner, fmt.Sprintf("%s-%d@example.test", suffix, i), "Test address"); err != nil {
+			t.Fatalf("seed application email identity: %v", err)
+		}
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO application_email_identity_sends (user_id, sent_at) VALUES ($1, now())`, owner); err != nil {
+			t.Fatalf("seed application email send record: %v", err)
+		}
+	}
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -86,6 +97,12 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string, many
 		}
 		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM account_deletions WHERE clerk_subject = $1`, f.subject); err != nil {
 			t.Errorf("cleanup tombstone: %v", err)
+		}
+		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM application_email_identities WHERE user_id = ANY($1::text[])`, f.owners); err != nil {
+			t.Errorf("cleanup application email identities: %v", err)
+		}
+		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM application_email_identity_sends WHERE user_id = ANY($1::text[])`, f.owners); err != nil {
+			t.Errorf("cleanup application email send records: %v", err)
 		}
 		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM intake_evidence WHERE user_id = ANY($1::text[])`, f.owners); err != nil {
 			t.Errorf("cleanup intake evidence: %v", err)
@@ -268,6 +285,8 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string, many
 
 type rowCounts struct {
 	applications, events, tasks, jobs, settings, identities, authUsers int
+	emailIdentities                                                    int
+	emailIdentitySends                                                 int
 	providerEmails, payloads, webhookEvents, intakeEvidence            int
 	masterResume, resumeEvidence, jobSnapshots                         int
 	aiConsents, aiBudgets, aiCalls, tailoringRequests, suggestions     int
@@ -288,6 +307,8 @@ func countRows(t *testing.T, ctx context.Context, db *sql.DB, f fixture) rowCoun
 		{`SELECT count(*) FROM reminder_jobs WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.jobs},
 		{`SELECT count(*) FROM user_notification_settings WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.settings},
 		{`SELECT count(*) FROM user_identities WHERE clerk_subject = $1`, []any{f.subject}, &c.identities},
+		{`SELECT count(*) FROM application_email_identities WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.emailIdentities},
+		{`SELECT count(*) FROM application_email_identity_sends WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.emailIdentitySends},
 		{`SELECT count(*) FROM auth.users WHERE id = $1`, []any{f.supabaseID}, &c.authUsers},
 		{`SELECT count(*) FROM reminder_provider_emails WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.providerEmails},
 		{`SELECT count(*) FROM reminder_delivery_payloads WHERE job_id = $1`, []any{f.jobID}, &c.payloads},
@@ -374,6 +395,9 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 	}
 	if export.SchemaVersion != ExportSchemaVersion {
 		t.Fatalf("schema version = %d", export.SchemaVersion)
+	}
+	if len(export.EmailIdentities) != 2 || !export.EmailIdentities[0].Verified || !export.EmailIdentities[1].Verified {
+		t.Fatalf("email identities = %+v, want both owner-key variants", export.EmailIdentities)
 	}
 	if export.Identity.ClerkSubject != target.subject || export.Identity.PrimaryEmail != "verified@example.test" {
 		t.Fatalf("identity = %+v", export.Identity)
@@ -478,7 +502,7 @@ func TestExportEmptyAccountIsValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("export empty account: %v", err)
 	}
-	if export.Applications == nil || export.Tasks == nil || export.NotificationSettings == nil ||
+	if export.Applications == nil || export.Tasks == nil || export.EmailIdentities == nil || export.NotificationSettings == nil ||
 		export.MasterResume == nil || export.ResumeEvidence == nil {
 		t.Fatal("empty arrays must be present, not null")
 	}
@@ -781,6 +805,11 @@ func TestConcurrentOwnerWriteCannotOutliveDeletion(t *testing.T) {
 		f.subject).Scan(&racingID); err != nil {
 		t.Fatalf("racing write: %v", err)
 	}
+	if _, err := writer.ExecContext(ctx,
+		`INSERT INTO application_email_identities (user_id, email_address, label, verified_at) VALUES ($1, 'racing@example.test', 'Racing', now())`,
+		f.subject); err != nil {
+		t.Fatalf("racing email identity write: %v", err)
+	}
 
 	done := make(chan error, 1)
 	go func() {
@@ -807,11 +836,25 @@ func TestConcurrentOwnerWriteCannotOutliveDeletion(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM applications WHERE id = $1`, racingID).Scan(&remaining); err != nil || remaining != 0 {
 		t.Fatalf("racing row outlived deletion: %d, %v", remaining, err)
 	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM application_email_identities WHERE user_id = $1`, f.subject).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("email identity outlived deletion: %d, %v", remaining, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM application_email_identity_sends WHERE user_id = $1`, f.subject).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("email send record outlived deletion: %d, %v", remaining, err)
+	}
 
 	// A write that starts after the tombstone is committed must be rejected.
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO applications (user_id, company, role, status) VALUES ($1, 'After', 'Engineer', 'saved')`, f.subject); err == nil {
 		t.Fatal("write after deletion was accepted")
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO application_email_identities (user_id, email_address, label, verified_at) VALUES ($1, 'after@example.test', 'After', now())`, f.subject); err == nil {
+		t.Fatal("email identity write after deletion was accepted")
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO application_email_identity_sends (user_id) VALUES ($1)`, f.subject); err == nil {
+		t.Fatal("email identity send record after deletion was accepted")
 	}
 }
 

@@ -74,6 +74,9 @@ func cleanupOwner(t *testing.T, db *sql.DB, owner string) {
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cleanupCancel()
+		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM application_email_identities WHERE user_id = $1`, owner); err != nil {
+			t.Errorf("cleanup application email identities: %v", err)
+		}
 		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM reminder_jobs WHERE user_id = $1`, owner); err != nil {
 			t.Errorf("cleanup reminder jobs for test owner: %v", err)
 		}
@@ -84,6 +87,38 @@ func cleanupOwner(t *testing.T, db *sql.DB, owner string) {
 			t.Errorf("cleanup applications for test owner: %v", err)
 		}
 	})
+}
+
+func TestTodayTaskExposesVerifiedApplicationEmailMatch(t *testing.T) {
+	store, db, owner := openIntegrationStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	appID := seedApplication(ctx, t, db, owner)
+	if _, err := db.ExecContext(ctx, `UPDATE applications SET application_email = 'Work@Example.test' WHERE id = $1`, appID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO application_email_identities (user_id, email_address, label, verified_at) VALUES ($1, 'work@example.test', 'Work', now())`, owner); err != nil {
+		t.Fatal(err)
+	}
+	taskID := seedTaskWithDate(ctx, t, db, owner, appID, "Follow up", "2026-12-02", time.Now().UTC())
+
+	task, err := store.Get(ctx, owner, taskID)
+	if err != nil || !task.ApplicationEmailVerified {
+		t.Fatalf("task detail = %+v, %v; want matching identity", task, err)
+	}
+	page, err := store.List(ctx, owner, Filter{ShowAll: true, PageSize: 10})
+	if err != nil || len(page.Items) != 1 || !page.Items[0].ApplicationEmailVerified {
+		t.Fatalf("Today tasks = %+v, %v; want matching identity", page, err)
+	}
+
+	if _, err := db.ExecContext(ctx, `UPDATE applications SET application_email = 'other@example.test' WHERE id = $1`, appID); err != nil {
+		t.Fatal(err)
+	}
+	task, err = store.Get(ctx, owner, taskID)
+	if err != nil || task.ApplicationEmailVerified {
+		t.Fatalf("task after application change = %+v, %v; want no match", task, err)
+	}
 }
 
 func seedApplication(ctx context.Context, t *testing.T, db *sql.DB, owner string) string {

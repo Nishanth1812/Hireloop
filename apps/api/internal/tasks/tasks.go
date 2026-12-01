@@ -185,19 +185,20 @@ type PatchInput struct {
 // Task is the wire record. DueLocal is derived from DueAt in the original
 // zone on read, so editing pre-fills the same wall time the user chose.
 type Task struct {
-	ID            string `json:"id"`
-	ApplicationID string `json:"application_id"`
-	Title         string `json:"title"`
-	Status        string `json:"status"`
-	Category      string `json:"category"`
-	TodayGroup    string `json:"today_group,omitempty"`
-	DuePrecision  string `json:"due_precision"`
-	DueDate       string `json:"due_date"`
-	DueLocal      string `json:"due_local"`
-	DueAt         string `json:"due_at"`
-	TimeZone      string `json:"time_zone"`
-	ReminderZone  string `json:"reminder_zone"`
-	CreatedAt     string `json:"created_at"`
+	ID                       string `json:"id"`
+	ApplicationID            string `json:"application_id"`
+	Title                    string `json:"title"`
+	Status                   string `json:"status"`
+	Category                 string `json:"category"`
+	TodayGroup               string `json:"today_group,omitempty"`
+	DuePrecision             string `json:"due_precision"`
+	DueDate                  string `json:"due_date"`
+	DueLocal                 string `json:"due_local"`
+	DueAt                    string `json:"due_at"`
+	TimeZone                 string `json:"time_zone"`
+	ReminderZone             string `json:"reminder_zone"`
+	CreatedAt                string `json:"created_at"`
+	ApplicationEmailVerified bool   `json:"application_email_verified"`
 }
 
 // Filter is a validated, bounded list query. ShowAll widens the default
@@ -616,22 +617,26 @@ func (i *PatchInput) Valid() bool {
 // inventing values: absent optional columns decode to zero values and render
 // as empty strings.
 type taskRow struct {
-	ID            string
-	ApplicationID string
-	Title         string
-	Status        string
-	Category      string
-	Precision     string
-	Date          string
-	At            sql.NullTime
-	Zone          string
-	ReminderZone  string
-	CreatedAt     time.Time
+	ID                       string
+	ApplicationID            string
+	Title                    string
+	Status                   string
+	Category                 string
+	Precision                string
+	Date                     string
+	At                       sql.NullTime
+	Zone                     string
+	ReminderZone             string
+	CreatedAt                time.Time
+	ApplicationEmailVerified bool
 }
 
 const taskColumns = `id, application_id, title, status, COALESCE(category, ''), due_precision,
 	COALESCE(to_char(due_date, 'YYYY-MM-DD'), ''), due_at, COALESCE(time_zone, ''),
-	COALESCE(reminder_zone, ''), created_at`
+	COALESCE(reminder_zone, ''), created_at,
+	EXISTS (SELECT 1 FROM public.applications a JOIN public.application_email_identities i ON i.user_id = a.user_id
+		WHERE a.id = tasks.application_id AND a.user_id = tasks.user_id AND i.verified_at IS NOT NULL
+		AND lower(btrim(i.email_address)) = lower(btrim(COALESCE(a.application_email, ''))))`
 
 // taskPageColumns adds the computed deadline day to the read projection. It is
 // ordered after taskColumns so the same base columns scan into the same places.
@@ -645,7 +650,7 @@ type scanner interface {
 func scanTask(row scanner) (Task, error) {
 	var raw taskRow
 	err := row.Scan(&raw.ID, &raw.ApplicationID, &raw.Title, &raw.Status, &raw.Category, &raw.Precision,
-		&raw.Date, &raw.At, &raw.Zone, &raw.ReminderZone, &raw.CreatedAt)
+		&raw.Date, &raw.At, &raw.Zone, &raw.ReminderZone, &raw.CreatedAt, &raw.ApplicationEmailVerified)
 	if err != nil {
 		return Task{}, err
 	}
@@ -654,16 +659,17 @@ func scanTask(row scanner) (Task, error) {
 
 func taskFromRow(raw taskRow) Task {
 	result := Task{
-		ID:            raw.ID,
-		ApplicationID: raw.ApplicationID,
-		Title:         raw.Title,
-		Status:        raw.Status,
-		Category:      raw.Category,
-		DuePrecision:  raw.Precision,
-		DueDate:       raw.Date,
-		TimeZone:      raw.Zone,
-		ReminderZone:  raw.ReminderZone,
-		CreatedAt:     raw.CreatedAt.UTC().Format(time.RFC3339),
+		ID:                       raw.ID,
+		ApplicationID:            raw.ApplicationID,
+		Title:                    raw.Title,
+		Status:                   raw.Status,
+		Category:                 raw.Category,
+		DuePrecision:             raw.Precision,
+		DueDate:                  raw.Date,
+		TimeZone:                 raw.Zone,
+		ReminderZone:             raw.ReminderZone,
+		CreatedAt:                raw.CreatedAt.UTC().Format(time.RFC3339),
+		ApplicationEmailVerified: raw.ApplicationEmailVerified,
 	}
 	if raw.Precision == PrecisionInstant && raw.At.Valid {
 		result.DueAt, result.DueLocal = renderInstant(raw.At.Time, raw.Zone)
@@ -684,7 +690,7 @@ func scanTaskPage(row scanner) (taskPageRow, error) {
 	var raw taskRow
 	var page taskPageRow
 	err := row.Scan(&raw.ID, &raw.ApplicationID, &raw.Title, &raw.Status, &raw.Category, &raw.Precision,
-		&raw.Date, &raw.At, &raw.Zone, &raw.ReminderZone, &raw.CreatedAt, &page.Day)
+		&raw.Date, &raw.At, &raw.Zone, &raw.ReminderZone, &raw.CreatedAt, &raw.ApplicationEmailVerified, &page.Day)
 	if err != nil {
 		return taskPageRow{}, err
 	}

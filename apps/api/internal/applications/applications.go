@@ -89,18 +89,19 @@ type Input struct {
 }
 
 type Application struct {
-	ID               string `json:"id"`
-	Company          string `json:"company"`
-	Role             string `json:"role"`
-	Status           string `json:"status"`
-	Source           string `json:"source"`
-	Address          string `json:"address"`
-	URL              string `json:"url"`
-	Channel          string `json:"channel"`
-	JobID            string `json:"job_id"`
-	AppliedOn        string `json:"applied_on"`
-	ApplicationEmail string `json:"application_email"`
-	Notes            string `json:"notes"`
+	ID                       string `json:"id"`
+	Company                  string `json:"company"`
+	Role                     string `json:"role"`
+	Status                   string `json:"status"`
+	Source                   string `json:"source"`
+	Address                  string `json:"address"`
+	URL                      string `json:"url"`
+	Channel                  string `json:"channel"`
+	JobID                    string `json:"job_id"`
+	AppliedOn                string `json:"applied_on"`
+	ApplicationEmail         string `json:"application_email"`
+	ApplicationEmailVerified bool   `json:"application_email_verified"`
+	Notes                    string `json:"notes"`
 }
 
 // PatchInput mirrors Input with pointer fields so a missing key means
@@ -642,14 +643,17 @@ type PostgresStore struct {
 const applicationColumns = `id, company, role, status,
 	COALESCE(source, ''), COALESCE(address, ''), COALESCE(url, ''),
 	COALESCE(channel, ''), COALESCE(job_id, ''), COALESCE(applied_on::text, ''),
-	COALESCE(application_email, ''), COALESCE(notes, '')`
+	COALESCE(application_email, ''), COALESCE(notes, ''),
+	EXISTS (SELECT 1 FROM public.application_email_identities i
+		WHERE i.user_id = applications.user_id AND i.verified_at IS NOT NULL
+		AND lower(btrim(i.email_address)) = lower(btrim(COALESCE(applications.application_email, ''))))`
 
 // applicationScanDest returns the scan destinations for the applicationColumns
 // projection, in column order. database/sql requires one pointer per selected
 // column, so these cannot be a shared string.
 func applicationScanDest(a *Application) []any {
 	return []any{&a.ID, &a.Company, &a.Role, &a.Status, &a.Source, &a.Address,
-		&a.URL, &a.Channel, &a.JobID, &a.AppliedOn, &a.ApplicationEmail, &a.Notes}
+		&a.URL, &a.Channel, &a.JobID, &a.AppliedOn, &a.ApplicationEmail, &a.Notes, &a.ApplicationEmailVerified}
 }
 
 func (s PostgresStore) Create(ctx context.Context, userID string, in Input) (Application, error) {

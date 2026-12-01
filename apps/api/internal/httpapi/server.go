@@ -12,6 +12,7 @@ import (
 	"hireloop/api/internal/accounts"
 	"hireloop/api/internal/applications"
 	"hireloop/api/internal/clerk"
+	"hireloop/api/internal/emailidentities"
 	"hireloop/api/internal/identities"
 	"hireloop/api/internal/reminders"
 	"hireloop/api/internal/resend"
@@ -29,6 +30,13 @@ type notificationSettingsStore interface {
 
 type taskReminderStatusStore interface {
 	ListStatusForTasks(ctx context.Context, userID string, taskIDs []string) (map[string][]reminders.TaskStatus, error)
+}
+
+type emailIdentityService interface {
+	List(context.Context, string) ([]emailidentities.Identity, error)
+	Add(context.Context, string, string, string) (emailidentities.Identity, error)
+	Resend(context.Context, string, string) (emailidentities.Identity, error)
+	Verify(context.Context, string, string, string) (emailidentities.Identity, error)
 }
 
 type user struct {
@@ -85,8 +93,8 @@ func NewHandlerWithForwarding(clerkVerifier *clerk.Verifier, identityMapper iden
 
 // NewHandlerWithForwardingAndTailoring adds the explicitly configured local
 // provider to the production handler. A nil provider keeps generation closed.
-func NewHandlerWithForwardingAndTailoring(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, policy IntakePolicy, resumeStore resumeStore, aliases aliasStore, domain string, secrets []string, provider resume.Provider) http.Handler {
-	return newHandlerWithProvider(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, resumeStore, newForwarding(aliases, domain, secrets), provider)
+func NewHandlerWithForwardingAndTailoring(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, policy IntakePolicy, resumeStore resumeStore, aliases aliasStore, domain string, secrets []string, provider resume.Provider, emailIdentities emailIdentityService) http.Handler {
+	return newHandlerWithProvider(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, resumeStore, newForwarding(aliases, domain, secrets), provider, emailIdentities)
 }
 
 func NewHandlerWithTasks(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier) http.Handler {
@@ -111,10 +119,10 @@ func NewHandlerWithIntakePolicy(clerkVerifier *clerk.Verifier, identityMapper id
 }
 
 func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, intakePolicy IntakePolicy, resumeStore resumeStore, forward *forwarding) http.Handler {
-	return newHandlerWithProvider(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, intakePolicy, resumeStore, forward, nil)
+	return newHandlerWithProvider(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, intakePolicy, resumeStore, forward, nil, nil)
 }
 
-func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, intakePolicy IntakePolicy, resumeStore resumeStore, forward *forwarding, provider resume.Provider) http.Handler {
+func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, intakePolicy IntakePolicy, resumeStore resumeStore, forward *forwarding, provider resume.Provider, emailIdentities emailIdentityService) http.Handler {
 	// The CSV slice needs the concrete match/confirm methods. Read-only
 	// preview degrades to no matches when a simple test store is supplied;
 	// confirmation fails closed with 503.
@@ -198,6 +206,106 @@ func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identi
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(u)
+	})
+	mux.HandleFunc("GET /api/account/email-identities", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		if emailIdentities == nil {
+			http.Error(w, "email identity verification unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		items, err := emailIdentities.List(r.Context(), u.ID)
+		if err != nil {
+			writeEmailIdentityError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			Items []emailidentities.Identity `json:"items"`
+		}{Items: items})
+	})
+	mux.HandleFunc("POST /api/account/email-identities", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		if emailIdentities == nil {
+			http.Error(w, "email identity verification unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		var input struct {
+			EmailAddress string `json:"email_address"`
+			Label        string `json:"label"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			http.Error(w, "invalid email identity", http.StatusBadRequest)
+			return
+		}
+		identity, err := emailIdentities.Add(r.Context(), u.ID, input.EmailAddress, input.Label)
+		if err != nil {
+			writeEmailIdentityError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(identity)
+	})
+	mux.HandleFunc("POST /api/account/email-identities/{id}/resend", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		if emailIdentities == nil {
+			http.Error(w, "email identity verification unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		id := r.PathValue("id")
+		if !applications.ValidID(id) {
+			http.Error(w, "email identity not found", http.StatusNotFound)
+			return
+		}
+		identity, err := emailIdentities.Resend(r.Context(), u.ID, id)
+		if err != nil {
+			writeEmailIdentityError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(identity)
+	})
+	mux.HandleFunc("POST /api/account/email-identities/{id}/verify", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		if emailIdentities == nil {
+			http.Error(w, "email identity verification unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		id := r.PathValue("id")
+		if !applications.ValidID(id) {
+			http.Error(w, "email identity not found", http.StatusNotFound)
+			return
+		}
+		var input struct {
+			Code string `json:"code"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			http.Error(w, "invalid verification code", http.StatusBadRequest)
+			return
+		}
+		identity, err := emailIdentities.Verify(r.Context(), u.ID, id, input.Code)
+		if err != nil {
+			writeEmailIdentityError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(identity)
 	})
 	mux.HandleFunc("POST /api/applications", func(w http.ResponseWriter, r *http.Request) {
 		u, ok := authenticate(w, r)
@@ -993,4 +1101,21 @@ func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identi
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return mux
+}
+
+func writeEmailIdentityError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, emailidentities.ErrInvalidInput):
+		http.Error(w, "invalid email identity", http.StatusBadRequest)
+	case errors.Is(err, emailidentities.ErrNotFound):
+		http.Error(w, "email identity not found", http.StatusNotFound)
+	case errors.Is(err, emailidentities.ErrAlreadyVerified):
+		http.Error(w, "email identity already verified", http.StatusConflict)
+	case errors.Is(err, emailidentities.ErrRateLimited):
+		http.Error(w, "verification email rate limited", http.StatusTooManyRequests)
+	case errors.Is(err, emailidentities.ErrInvalidCode), errors.Is(err, emailidentities.ErrExpiredCode):
+		http.Error(w, "invalid or expired verification code", http.StatusBadRequest)
+	default:
+		http.Error(w, "email identity verification unavailable", http.StatusServiceUnavailable)
+	}
 }

@@ -73,6 +73,9 @@ func openIntegrationStore(t *testing.T) (PostgresStore, *sql.DB, string) {
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cleanupCancel()
+		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM application_email_identities WHERE user_id = $1`, owner); err != nil {
+			t.Errorf("cleanup application email identities: %v", err)
+		}
 		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM reminder_jobs WHERE user_id = $1`, owner); err != nil {
 			t.Errorf("cleanup reminder jobs for test owner: %v", err)
 		}
@@ -81,6 +84,35 @@ func openIntegrationStore(t *testing.T) (PostgresStore, *sql.DB, string) {
 		}
 	})
 	return PostgresStore{DB: db, Jobs: &reminders.Store{DB: db}}, db, owner
+}
+
+func TestApplicationEmailVerifiedProjectionTracksMatchingIdentity(t *testing.T) {
+	store, db, owner := openIntegrationStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	appID := insertSeedRow(ctx, t, db, owner, "Acme", "Engineer", "saved", time.Now().UTC())
+	if _, err := db.ExecContext(ctx, `UPDATE applications SET application_email = 'Work@Example.test' WHERE id = $1`, appID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO application_email_identities (user_id, email_address, label, verified_at) VALUES ($1, 'work@example.test', 'Work', now())`, owner); err != nil {
+		t.Fatal(err)
+	}
+
+	application, err := store.Get(ctx, owner, appID)
+	if err != nil || !application.ApplicationEmailVerified {
+		t.Fatalf("detail projection = %+v, %v; want matching identity", application, err)
+	}
+	page, err := store.List(ctx, owner, Query{PageSize: 10})
+	if err != nil || len(page.Items) != 1 || !page.Items[0].ApplicationEmailVerified {
+		t.Fatalf("list projection = %+v, %v; want matching identity", page, err)
+	}
+
+	other := "other@example.test"
+	updated, err := store.Patch(ctx, owner, appID, PatchInput{ApplicationEmail: &other})
+	if err != nil || updated.ApplicationEmailVerified {
+		t.Fatalf("changed application email projection = %+v, %v; want no match", updated, err)
+	}
 }
 
 // insertSeedRow inserts a row with an explicit created_at so pagination order is

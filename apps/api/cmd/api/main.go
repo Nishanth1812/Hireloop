@@ -15,6 +15,7 @@ import (
 	"hireloop/api/internal/accounts"
 	"hireloop/api/internal/applications"
 	"hireloop/api/internal/clerk"
+	"hireloop/api/internal/emailidentities"
 	"hireloop/api/internal/httpapi"
 	"hireloop/api/internal/identities"
 	"hireloop/api/internal/intake"
@@ -135,9 +136,24 @@ func main() {
 		signingKeys = strings.Split(raw, ",")
 	}
 	tailoringProvider := resume.ProviderFromConfig(os.Getenv("HIRELOOP_TAILORING_PROVIDER"))
+	var emailIdentityService *emailidentities.Service
+	if db != nil {
+		var sender emailidentities.Sender
+		apiKey := strings.TrimSpace(os.Getenv("RESEND_API_KEY"))
+		if apiKey != "" {
+			configured, err := resend.NewSender(apiKey, 0)
+			if err == nil {
+				sender = configured
+			} else {
+				log.Printf("application email identity verification unavailable: invalid Resend configuration")
+			}
+		}
+		emailIdentityService = emailidentities.NewService(
+			emailidentities.PostgresStore{DB: db}, sender, os.Getenv("RESEND_FROM"))
+	}
 	server := &http.Server{
 		Addr:              address,
-		Handler:           httpapi.NewHandlerWithForwardingAndTailoring(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, accountClerk, intakeStore, intakePolicy, resumeStore, aliases, os.Getenv("INTAKE_DOMAIN"), signingKeys, tailoringProvider),
+		Handler:           httpapi.NewHandlerWithForwardingAndTailoring(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, accountClerk, intakeStore, intakePolicy, resumeStore, aliases, os.Getenv("INTAKE_DOMAIN"), signingKeys, tailoringProvider, emailIdentityService),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("Hireloop API listening on http://%s", server.Addr)
