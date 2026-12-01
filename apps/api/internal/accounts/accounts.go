@@ -31,9 +31,10 @@ import (
 // categories; version 5 adds manual intake evidence; version 6 adds review
 // proposals; version 7 adds the reviewed master résumé and evidence; version
 // 8 adds forwarding aliases; version 9 adds job snapshots; version 10 adds
-// tailoring consent, budgets, calls and suggestions; version 11 adds decisions
-// and immutable tailored versions; version 12 adds application email identities.
-const ExportSchemaVersion = 12
+// tailoring consent and usage; version 11 adds decisions and tailored versions;
+// version 12 adds application email identities; version 13 exports new records
+// without storage IDs or hashes and includes verification send timestamps.
+const ExportSchemaVersion = 13
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -78,29 +79,100 @@ type ForwardingAliasExport struct {
 	RetiredAt *time.Time `json:"retired_at,omitempty"`
 }
 
+type ApplicationContextExport struct {
+	Company string `json:"company"`
+	Role    string `json:"role"`
+}
+
+type EmailIdentityExport struct {
+	EmailAddress string     `json:"email_address"`
+	Label        string     `json:"label"`
+	Verified     bool       `json:"verified"`
+	CreatedAt    time.Time  `json:"created_at"`
+	VerifiedAt   *time.Time `json:"verified_at,omitempty"`
+}
+
+type EmailIdentitySendExport struct {
+	SentAt time.Time `json:"sent_at"`
+}
+
+type JobSnapshotExport struct {
+	Application       ApplicationContextExport `json:"application"`
+	SourceKind        string                   `json:"source_kind"`
+	SourceURL         string                   `json:"source_url"`
+	Text              string                   `json:"text"`
+	FetchedAt         string                   `json:"fetched_at"`
+	CharCount         int                      `json:"char_count"`
+	AICalls           []AICallExport           `json:"ai_calls"`
+	TailoringRequests []TailoringRequestExport `json:"tailoring_requests"`
+}
+
+type AICallExport struct {
+	Application        ApplicationContextExport `json:"application"`
+	ProviderID         string                   `json:"provider_id"`
+	Model              string                   `json:"model"`
+	Operation          resume.Operation         `json:"operation"`
+	EstimatedTokensIn  int                      `json:"estimated_tokens_in"`
+	EstimatedTokensOut int                      `json:"estimated_tokens_out"`
+	EstimatedUnits     int64                    `json:"estimated_units"`
+	ActualTokensIn     *int                     `json:"actual_tokens_in,omitempty"`
+	ActualTokensOut    *int                     `json:"actual_tokens_out,omitempty"`
+	ActualUnits        *int64                   `json:"actual_units,omitempty"`
+	Outcome            string                   `json:"outcome"`
+	CreatedAt          string                   `json:"created_at"`
+	ExpiresAt          string                   `json:"expires_at"`
+	UsedAt             *string                  `json:"used_at,omitempty"`
+}
+
+type SuggestionDecisionExport struct {
+	Decision       string `json:"decision"`
+	EditedProposed string `json:"edited_proposed,omitempty"`
+	CreatedAt      string `json:"created_at"`
+}
+
+type TailoringSuggestionExport struct {
+	Suggestion resume.Suggestion         `json:"suggestion"`
+	Decision   *SuggestionDecisionExport `json:"decision,omitempty"`
+	CreatedAt  string                    `json:"created_at"`
+}
+
+type TailoredVersionExport struct {
+	MasterUpdatedAt string          `json:"master_updated_at"`
+	ProviderID      string          `json:"provider_id"`
+	Model           string          `json:"model"`
+	Sections        resume.Sections `json:"sections"`
+	CreatedAt       string          `json:"created_at"`
+}
+
+type TailoringRequestExport struct {
+	Application     ApplicationContextExport    `json:"application"`
+	MasterUpdatedAt string                      `json:"master_updated_at"`
+	ProviderID      string                      `json:"provider_id"`
+	Model           string                      `json:"model"`
+	GeneratedAt     string                      `json:"generated_at"`
+	Suggestions     []TailoringSuggestionExport `json:"suggestions"`
+	TailoredVersion *TailoredVersionExport      `json:"tailored_version,omitempty"`
+}
+
 // Export is the complete account archive; slices are always present and unpaginated.
 type Export struct {
-	JobSnapshots         []resume.JobSnapshot         `json:"job_snapshots"`
-	ForwardingAliases    []ForwardingAliasExport      `json:"forwarding_aliases"`
-	SchemaVersion        int                          `json:"schema_version"`
-	ExportedAt           string                       `json:"exported_at"`
-	Identity             ExportIdentity               `json:"identity"`
-	Applications         []ExportApplication          `json:"applications"`
-	Tasks                []tasks.Task                 `json:"tasks"`
-	EmailIdentities      []emailidentities.Identity   `json:"email_identities"`
-	NotificationSettings []NotificationSetting        `json:"notification_settings"`
-	CSVImportOperations  []CSVImportOperationExport   `json:"csv_import_operations"`
-	IntakeEvidence       []intake.Evidence            `json:"intake_evidence"`
-	IntakeProposals      []intake.Proposal            `json:"intake_proposals"`
-	MasterResume         []resume.Master              `json:"master_resume"`
-	ResumeEvidence       []resume.EvidenceItem        `json:"resume_evidence"`
-	AIConsents           []resume.ProviderConsent     `json:"ai_consents"`
-	AIBudgets            []resume.AIBudget            `json:"ai_budgets"`
-	AICalls              []resume.AICallExport        `json:"ai_calls"`
-	TailoringRequests    []resume.TailoringRequest    `json:"tailoring_requests"`
-	Suggestions          []resume.TailoringSuggestion `json:"suggestions"`
-	SuggestionDecisions  []resume.SuggestionDecision  `json:"suggestion_decisions"`
-	TailoredVersions     []resume.TailoredVersion     `json:"tailored_versions"`
+	JobSnapshots         []JobSnapshotExport        `json:"job_snapshots"`
+	ForwardingAliases    []ForwardingAliasExport    `json:"forwarding_aliases"`
+	SchemaVersion        int                        `json:"schema_version"`
+	ExportedAt           string                     `json:"exported_at"`
+	Identity             ExportIdentity             `json:"identity"`
+	Applications         []ExportApplication        `json:"applications"`
+	Tasks                []tasks.Task               `json:"tasks"`
+	EmailIdentities      []EmailIdentityExport      `json:"email_identities"`
+	EmailIdentitySends   []EmailIdentitySendExport  `json:"email_identity_sends"`
+	NotificationSettings []NotificationSetting      `json:"notification_settings"`
+	CSVImportOperations  []CSVImportOperationExport `json:"csv_import_operations"`
+	IntakeEvidence       []intake.Evidence          `json:"intake_evidence"`
+	IntakeProposals      []intake.Proposal          `json:"intake_proposals"`
+	MasterResume         []resume.Master            `json:"master_resume"`
+	ResumeEvidence       []resume.EvidenceItem      `json:"resume_evidence"`
+	AIConsents           []resume.ProviderConsent   `json:"ai_consents"`
+	AIBudgets            []resume.AIBudget          `json:"ai_budgets"`
 }
 
 // ExportApplication embeds the application's fields and adds its full stage
@@ -198,12 +270,14 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 	}
 	export := Export{
 		ForwardingAliases:    []ForwardingAliasExport{},
+		JobSnapshots:         []JobSnapshotExport{},
 		SchemaVersion:        ExportSchemaVersion,
 		ExportedAt:           exportedAt.UTC().Format(time.RFC3339),
 		Identity:             ExportIdentity{ClerkSubject: subject, PrimaryEmail: email},
 		Applications:         []ExportApplication{},
 		Tasks:                []tasks.Task{},
-		EmailIdentities:      []emailidentities.Identity{},
+		EmailIdentities:      []EmailIdentityExport{},
+		EmailIdentitySends:   []EmailIdentitySendExport{},
 		NotificationSettings: []NotificationSetting{},
 		CSVImportOperations:  []CSVImportOperationExport{},
 		IntakeEvidence:       []intake.Evidence{},
@@ -212,11 +286,6 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		ResumeEvidence:       []resume.EvidenceItem{},
 		AIConsents:           []resume.ProviderConsent{},
 		AIBudgets:            []resume.AIBudget{},
-		AICalls:              []resume.AICallExport{},
-		TailoringRequests:    []resume.TailoringRequest{},
-		Suggestions:          []resume.TailoringSuggestion{},
-		SuggestionDecisions:  []resume.SuggestionDecision{},
-		TailoredVersions:     []resume.TailoredVersion{},
 	}
 
 	apps, err := exportApplications(ctx, tx, owners)
@@ -228,10 +297,12 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		return Export{}, err
 	}
 	byApp := make(map[string][]applications.Event)
+	applicationContexts := make(map[string]ApplicationContextExport, len(apps))
 	for _, event := range events {
 		byApp[event.ApplicationID] = append(byApp[event.ApplicationID], event)
 	}
 	for _, app := range apps {
+		applicationContexts[app.ID] = ApplicationContextExport{Company: app.Company, Role: app.Role}
 		appEvents := byApp[app.ID]
 		if appEvents == nil {
 			appEvents = []applications.Event{}
@@ -243,7 +314,20 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 	if err != nil {
 		return Export{}, err
 	}
-	export.EmailIdentities, err = emailidentities.Export(ctx, tx, owners)
+	identities, err := emailidentities.Export(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	for _, identity := range identities {
+		export.EmailIdentities = append(export.EmailIdentities, EmailIdentityExport{
+			EmailAddress: identity.EmailAddress,
+			Label:        identity.Label,
+			Verified:     identity.Verified,
+			CreatedAt:    identity.CreatedAt,
+			VerifiedAt:   identity.VerifiedAt,
+		})
+	}
+	export.EmailIdentitySends, err = exportEmailIdentitySends(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}
@@ -267,9 +351,23 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 	if err != nil {
 		return Export{}, err
 	}
-	export.JobSnapshots, err = resume.ExportJobSnapshots(ctx, tx, owners)
+	snapshots, err := resume.ExportJobSnapshots(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
+	}
+	snapshotIndexes := make(map[string]int, len(snapshots))
+	for _, snapshot := range snapshots {
+		snapshotIndexes[snapshot.ID] = len(export.JobSnapshots)
+		export.JobSnapshots = append(export.JobSnapshots, JobSnapshotExport{
+			Application:       applicationContexts[snapshot.ApplicationID],
+			SourceKind:        snapshot.SourceKind,
+			SourceURL:         snapshot.SourceURL,
+			Text:              snapshot.Text,
+			FetchedAt:         snapshot.FetchedAt,
+			CharCount:         snapshot.CharCount,
+			AICalls:           []AICallExport{},
+			TailoringRequests: []TailoringRequestExport{},
+		})
 	}
 	export.MasterResume, err = resume.ExportMasters(ctx, tx, owners)
 	if err != nil {
@@ -287,25 +385,96 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 	if err != nil {
 		return Export{}, err
 	}
-	export.AICalls, err = resume.ExportAICalls(ctx, tx, owners)
+	callRows, err := resume.ExportAICalls(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}
-	export.TailoringRequests, err = resume.ExportTailoringRequests(ctx, tx, owners)
+	for _, call := range callRows {
+		snapshotIndex, ok := snapshotIndexes[call.SnapshotID]
+		if !ok {
+			return Export{}, fmt.Errorf("accounts: AI call has no exported snapshot")
+		}
+		export.JobSnapshots[snapshotIndex].AICalls = append(export.JobSnapshots[snapshotIndex].AICalls, AICallExport{
+			Application:        applicationContexts[call.ApplicationID],
+			ProviderID:         call.ProviderID,
+			Model:              call.Model,
+			Operation:          call.Operation,
+			EstimatedTokensIn:  call.EstimatedTokensIn,
+			EstimatedTokensOut: call.EstimatedTokensOut,
+			EstimatedUnits:     call.EstimatedUnits,
+			ActualTokensIn:     call.ActualTokensIn,
+			ActualTokensOut:    call.ActualTokensOut,
+			ActualUnits:        call.ActualUnits,
+			Outcome:            call.Outcome,
+			CreatedAt:          call.CreatedAt,
+			ExpiresAt:          call.ExpiresAt,
+			UsedAt:             call.UsedAt,
+		})
+	}
+	requestRows, err := resume.ExportTailoringRequests(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}
-	export.Suggestions, err = resume.ExportSuggestions(ctx, tx, owners)
+	suggestionRows, err := resume.ExportSuggestions(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}
-	export.SuggestionDecisions, err = resume.ExportSuggestionDecisions(ctx, tx, owners)
+	versionRows, err := resume.ExportTailoredVersions(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}
-	export.TailoredVersions, err = resume.ExportTailoredVersions(ctx, tx, owners)
-	if err != nil {
-		return Export{}, err
+	type requestLocation struct {
+		snapshotIndex int
+		requestIndex  int
+	}
+	requestIndexes := make(map[string]requestLocation, len(requestRows))
+	for _, request := range requestRows {
+		snapshotIndex, ok := snapshotIndexes[request.SnapshotID]
+		if !ok {
+			return Export{}, fmt.Errorf("accounts: tailoring request has no exported snapshot")
+		}
+		requestIndex := len(export.JobSnapshots[snapshotIndex].TailoringRequests)
+		requestIndexes[request.ID] = requestLocation{snapshotIndex: snapshotIndex, requestIndex: requestIndex}
+		export.JobSnapshots[snapshotIndex].TailoringRequests = append(export.JobSnapshots[snapshotIndex].TailoringRequests, TailoringRequestExport{
+			Application:     applicationContexts[request.ApplicationID],
+			MasterUpdatedAt: request.MasterUpdatedAt,
+			ProviderID:      request.ProviderID,
+			Model:           request.Model,
+			GeneratedAt:     request.GeneratedAt,
+			Suggestions:     []TailoringSuggestionExport{},
+		})
+	}
+	for _, suggestion := range suggestionRows {
+		location, ok := requestIndexes[suggestion.RequestID]
+		if !ok {
+			return Export{}, fmt.Errorf("accounts: suggestion has no exported request")
+		}
+		item := TailoringSuggestionExport{
+			Suggestion: suggestion.Suggestion,
+			CreatedAt:  suggestion.CreatedAt,
+		}
+		if suggestion.Decision != nil {
+			item.Decision = &SuggestionDecisionExport{
+				Decision:       suggestion.Decision.Decision,
+				EditedProposed: suggestion.Decision.EditedProposed,
+				CreatedAt:      suggestion.Decision.CreatedAt,
+			}
+		}
+		request := &export.JobSnapshots[location.snapshotIndex].TailoringRequests[location.requestIndex]
+		request.Suggestions = append(request.Suggestions, item)
+	}
+	for _, version := range versionRows {
+		location, ok := requestIndexes[version.RequestID]
+		if !ok {
+			return Export{}, fmt.Errorf("accounts: tailored version has no exported request")
+		}
+		export.JobSnapshots[location.snapshotIndex].TailoringRequests[location.requestIndex].TailoredVersion = &TailoredVersionExport{
+			MasterUpdatedAt: version.MasterUpdatedAt,
+			ProviderID:      version.ProviderID,
+			Model:           version.Model,
+			Sections:        version.Sections,
+			CreatedAt:       version.CreatedAt,
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -538,6 +707,23 @@ func exportForwardingAliases(ctx context.Context, tx *sql.Tx, owners []string) (
 			return nil, err
 		}
 		result = append(result, a)
+	}
+	return result, rows.Err()
+}
+
+func exportEmailIdentitySends(ctx context.Context, tx *sql.Tx, owners []string) ([]EmailIdentitySendExport, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT sent_at FROM public.application_email_identity_sends WHERE user_id = ANY($1::text[]) ORDER BY sent_at, id`, owners)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []EmailIdentitySendExport{}
+	for rows.Next() {
+		var item EmailIdentitySendExport
+		if err := rows.Scan(&item.SentAt); err != nil {
+			return nil, err
+		}
+		result = append(result, item)
 	}
 	return result, rows.Err()
 }

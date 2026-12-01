@@ -32,7 +32,7 @@ import (
 //
 // What it proves:
 //  1. A plain logical restore of a pre-deletion backup resurrects a deleted
-//     owner's rows in every data table. This hazard is asserted explicitly.
+//     owner's rows in every owner-scoped data table. This hazard is asserted explicitly.
 //  2. The production deletion path erases the owner-scoped data tables and leaves a
 //     durable tombstone. Exporting that journal outside the backup, then
 //     importing and reconciling it after a restore, keeps the owner erased and
@@ -399,8 +399,10 @@ func TestRestoreDrillDeletedAccountDoesNotReturn(t *testing.T) {
 	wantControl := countOwner(t, ctx, source, control)
 	if wantControl.applications == 0 || wantControl.events == 0 || wantControl.jobs == 0 || wantControl.emailIdentities == 0 || wantControl.emailIdentitySends == 0 ||
 		wantControl.providerEmails == 0 || wantControl.payloads == 0 || wantControl.webhookEvents == 0 ||
-		wantControl.masterResume == 0 || wantControl.resumeEvidence == 0 || wantControl.aiConsents == 0 ||
-		wantControl.aiBudgets == 0 || wantControl.aiCalls == 0 || wantControl.tailoringRequests == 0 || wantControl.suggestions == 0 {
+		wantControl.intakeAliases == 0 || wantControl.jobSnapshots == 0 || wantControl.aiConsents == 0 ||
+		wantControl.aiBudgets == 0 || wantControl.aiCalls == 0 || wantControl.tailoringRequests == 0 ||
+		wantControl.suggestions == 0 || wantControl.suggestionDecisions == 0 || wantControl.tailoredVersions == 0 ||
+		wantControl.masterResume == 0 || wantControl.resumeEvidence == 0 {
 		t.Fatalf("control owner was not seeded in all data tables: %+v", wantControl)
 	}
 
@@ -450,8 +452,10 @@ func TestRestoreDrillDeletedAccountDoesNotReturn(t *testing.T) {
 
 	// Hazard: a plain restore brings the deleted account back in every table.
 	afterNaiveRestore := countOwner(t, ctx, target, deleted)
-	if afterNaiveRestore == (drillCounts{}) || afterNaiveRestore.jobSnapshots != 1 || afterNaiveRestore.aiConsents != 1 ||
-		afterNaiveRestore.aiBudgets != 1 || afterNaiveRestore.aiCalls != 1 || afterNaiveRestore.tailoringRequests != 1 || afterNaiveRestore.suggestions != 1 {
+	if afterNaiveRestore == (drillCounts{}) || afterNaiveRestore.emailIdentities != 1 || afterNaiveRestore.emailIdentitySends != 1 ||
+		afterNaiveRestore.intakeAliases != 1 || afterNaiveRestore.jobSnapshots != 1 || afterNaiveRestore.aiConsents != 1 ||
+		afterNaiveRestore.aiBudgets != 1 || afterNaiveRestore.aiCalls != 1 || afterNaiveRestore.tailoringRequests != 1 ||
+		afterNaiveRestore.suggestions != 1 || afterNaiveRestore.suggestionDecisions != 1 || afterNaiveRestore.tailoredVersions != 1 {
 		t.Fatalf("R2-05 gap check: naive restore did NOT resurrect the deleted owner (%+v); investigate the backup", afterNaiveRestore)
 	}
 	t.Logf("GAP PROVEN: naive restore resurrected the deleted owner in all data tables (%+v)", afterNaiveRestore)
@@ -477,9 +481,10 @@ func TestRestoreDrillDeletedAccountDoesNotReturn(t *testing.T) {
 	requireZero(t, "after reconcile", countOwner(t, ctx, target, deleted))
 	requireEqual(t, "control owner after reconcile", countOwner(t, ctx, target, control), wantControl)
 	var tombstones int
+	var tombstoneState string
 	if err := target.QueryRowContext(ctx,
-		`SELECT count(*) FROM public.account_deletions WHERE clerk_subject = $1`, deleted.subject).Scan(&tombstones); err != nil || tombstones != 1 {
-		t.Fatalf("tombstone was not retained after reconcile: %d, %v", tombstones, err)
+		`SELECT count(*), max(state) FROM public.account_deletions WHERE clerk_subject = $1`, deleted.subject).Scan(&tombstones, &tombstoneState); err != nil || tombstones != 1 || tombstoneState != string(result.State) {
+		t.Fatalf("tombstone was not retained in its original state after reconcile: count=%d state=%q err=%v", tombstones, tombstoneState, err)
 	}
 	var providerFingerprints int
 	if err := target.QueryRowContext(ctx, `SELECT count(*) FROM public.account_deletion_provider_hashes WHERE clerk_subject = $1`, deleted.subject).Scan(&providerFingerprints); err != nil || providerFingerprints == 0 {
@@ -498,5 +503,5 @@ func TestRestoreDrillDeletedAccountDoesNotReturn(t *testing.T) {
 		t.Fatalf("second reconcile: %v", err)
 	}
 	requireZero(t, "after second reconcile", countOwner(t, ctx, target, deleted))
-	t.Log("GATE MET: live journal imported and reconciled; deleted owner absent from all thirteen data tables, control owner intact, deletion tombstone and provider-id fingerprints retained")
+	t.Log("GATE MET: live journal imported and reconciled; deleted owner absent from every owner-scoped table, control owner intact, deletion tombstone and provider-id fingerprints retained")
 }

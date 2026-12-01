@@ -15,6 +15,7 @@ import (
 
 	"hireloop/api/db/migrations"
 	"hireloop/api/internal/reminders"
+	"hireloop/api/internal/resume"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
@@ -376,6 +377,15 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 		appliedWith, target.subject, target.supabaseID); err != nil {
 		t.Fatalf("seed application email: %v", err)
 	}
+	aliasHash := strings.Repeat("d", 64)
+	if _, err := db.ExecContext(ctx, `INSERT INTO intake_aliases (user_id, token_hash, status) VALUES ($1, $2, 'active')`, target.subject, aliasHash); err != nil {
+		t.Fatalf("seed forwarding alias: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.ExecContext(context.Background(), `DELETE FROM intake_aliases WHERE user_id = $1`, target.subject); err != nil {
+			t.Errorf("cleanup forwarding alias: %v", err)
+		}
+	})
 
 	store := &Store{DB: db, VerifiedEmail: stubEmail("verified@example.test")}
 	export, err := store.Export(ctx, target.subject)
@@ -385,19 +395,43 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 	if len(export.JobSnapshots) != 1 || export.JobSnapshots[0].Text != "Job" {
 		t.Fatalf("job snapshot export: %+v", export.JobSnapshots)
 	}
-	if len(export.AIConsents) != 2 || len(export.AIBudgets) != 2 || len(export.AICalls) != 1 ||
-		len(export.TailoringRequests) != 1 || len(export.Suggestions) != 1 || len(export.SuggestionDecisions) != 1 || len(export.TailoredVersions) != 1 {
-		t.Fatalf("tailoring export omitted rows: consents=%d budgets=%d calls=%d requests=%d suggestions=%d decisions=%d versions=%d",
-			len(export.AIConsents), len(export.AIBudgets), len(export.AICalls), len(export.TailoringRequests), len(export.Suggestions), len(export.SuggestionDecisions), len(export.TailoredVersions))
+	if len(export.AIConsents) != 2 || len(export.AIBudgets) != 2 || len(export.JobSnapshots[0].AICalls) != 1 ||
+		len(export.JobSnapshots[0].TailoringRequests) != 1 || len(export.JobSnapshots[0].TailoringRequests[0].Suggestions) != 1 ||
+		export.JobSnapshots[0].TailoringRequests[0].TailoredVersion == nil {
+		t.Fatalf("tailoring export omitted rows: consents=%d budgets=%d snapshots=%+v",
+			len(export.AIConsents), len(export.AIBudgets), export.JobSnapshots)
 	}
-	if export.Suggestions[0].Decision == nil || export.Suggestions[0].Decision.Decision != "accepted" {
-		t.Fatalf("suggestion decision missing from request export: %+v", export.Suggestions[0])
+	request := export.JobSnapshots[0].TailoringRequests[0]
+	if decision := request.Suggestions[0].Decision; decision == nil || decision.Decision != "accepted" {
+		t.Fatalf("suggestion decision missing from request export: %+v", request.Suggestions[0])
 	}
 	if export.SchemaVersion != ExportSchemaVersion {
 		t.Fatalf("schema version = %d", export.SchemaVersion)
 	}
-	if len(export.EmailIdentities) != 2 || !export.EmailIdentities[0].Verified || !export.EmailIdentities[1].Verified {
+	if len(export.EmailIdentities) != 2 || !export.EmailIdentities[0].Verified || !export.EmailIdentities[1].Verified || len(export.EmailIdentitySends) != 2 {
 		t.Fatalf("email identities = %+v, want both owner-key variants", export.EmailIdentities)
+	}
+	if len(export.ForwardingAliases) != 1 {
+		t.Fatalf("forwarding aliases = %+v, want one alias", export.ForwardingAliases)
+	}
+	archiveData, err := json.Marshal(struct {
+		ForwardingAliases  []ForwardingAliasExport   `json:"forwarding_aliases"`
+		JobSnapshots       []JobSnapshotExport       `json:"job_snapshots"`
+		EmailIdentities    []EmailIdentityExport     `json:"email_identities"`
+		EmailIdentitySends []EmailIdentitySendExport `json:"email_identity_sends"`
+		AIConsents         []resume.ProviderConsent  `json:"ai_consents"`
+		AIBudgets          []resume.AIBudget         `json:"ai_budgets"`
+	}{export.ForwardingAliases, export.JobSnapshots, export.EmailIdentities, export.EmailIdentitySends, export.AIConsents, export.AIBudgets})
+	if err != nil {
+		t.Fatalf("marshal new export sections: %v", err)
+	}
+	for _, forbidden := range []string{"\"id\":", "\"application_id\":", "\"snapshot_id\":", "\"request_id\":", "\"suggestion_id\":", "token_hash", "verification_code_hash", "content_hash", "prompt_hash", "snapshot_hash", "job_hash", "nonce"} {
+		if strings.Contains(string(archiveData), forbidden) {
+			t.Errorf("new export sections contain internal or secret field %q", forbidden)
+		}
+	}
+	if strings.Contains(string(archiveData), aliasHash) {
+		t.Error("forwarding token hash was exported")
 	}
 	if export.Identity.ClerkSubject != target.subject || export.Identity.PrimaryEmail != "verified@example.test" {
 		t.Fatalf("identity = %+v", export.Identity)
@@ -502,7 +536,8 @@ func TestExportEmptyAccountIsValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("export empty account: %v", err)
 	}
-	if export.Applications == nil || export.Tasks == nil || export.EmailIdentities == nil || export.NotificationSettings == nil ||
+	if export.Applications == nil || export.Tasks == nil || export.EmailIdentities == nil || export.EmailIdentitySends == nil ||
+		export.ForwardingAliases == nil || export.JobSnapshots == nil || export.NotificationSettings == nil ||
 		export.MasterResume == nil || export.ResumeEvidence == nil {
 		t.Fatal("empty arrays must be present, not null")
 	}
