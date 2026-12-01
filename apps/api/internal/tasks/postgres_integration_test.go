@@ -104,7 +104,7 @@ func jobForTask(ctx context.Context, t *testing.T, store PostgresStore, db *sql.
 	t.Helper()
 	var jobID string
 	if err := db.QueryRowContext(ctx,
-		`SELECT id FROM reminder_jobs WHERE user_id = $1 AND task_id = $2`, owner, taskID).Scan(&jobID); err != nil {
+		`SELECT id FROM reminder_jobs WHERE user_id = $1 AND task_id = $2 AND reminder_timing = '2h_before'`, owner, taskID).Scan(&jobID); err != nil {
 		return reminders.Job{}, err
 	}
 	return store.Jobs.Get(ctx, owner, jobID)
