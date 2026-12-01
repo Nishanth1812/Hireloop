@@ -33,7 +33,7 @@ import (
 // What it proves:
 //  1. A plain logical restore of a pre-deletion backup resurrects a deleted
 //     owner's rows in every data table. This hazard is asserted explicitly.
-//  2. The production deletion path erases all thirteen data tables and leaves a
+//  2. The production deletion path erases the owner-scoped data tables and leaves a
 //     durable tombstone. Exporting that journal outside the backup, then
 //     importing and reconciling it after a restore, keeps the owner erased and
 //     leaves every other owner's restored rows intact.
@@ -58,7 +58,7 @@ type drillOwner struct {
 type drillCounts struct {
 	applications, events, tasks, jobs, settings, identities, authUsers int
 	providerEmails, payloads, webhookEvents, intakeEvidence            int
-	masterResume, resumeEvidence                                       int
+	masterResume, resumeEvidence, intakeAliases                        int
 }
 
 func drillURLs(t *testing.T) (string, string) {
@@ -204,6 +204,9 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string) dril
 		o.subject); err != nil {
 		t.Fatalf("seed intake evidence: %v", err)
 	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO public.intake_aliases (user_id, token_hash, status) VALUES ($1, $2, 'active')`, o.subject, randomHex(t, 32)); err != nil {
+		t.Fatalf("seed alias: %v", err)
+	}
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO public.resume_master (user_id, summary) VALUES ($1, 'Drill master')`, o.subject); err != nil {
 		t.Fatalf("seed resume master: %v", err)
@@ -235,6 +238,7 @@ func countOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) dri
 		{`SELECT count(*) FROM public.reminder_delivery_payloads WHERE job_id = $1`, []any{o.jobID}, &c.payloads},
 		{`SELECT count(*) FROM public.reminder_email_events WHERE job_id = $1 OR provider_email_id = $2`, []any{o.jobID, o.emailID}, &c.webhookEvents},
 		{`SELECT count(*) FROM public.intake_evidence WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.intakeEvidence},
+		{`SELECT count(*) FROM public.intake_aliases WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.intakeAliases},
 		{`SELECT count(*) FROM public.resume_master WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.masterResume},
 		{`SELECT count(*) FROM public.resume_evidence_items WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.resumeEvidence},
 	}
@@ -262,6 +266,7 @@ func cleanupOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) {
 		{`DELETE FROM public.applications WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.user_notification_settings WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.intake_evidence WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.intake_aliases WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.resume_evidence_items WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.resume_master WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.user_identities WHERE clerk_subject = $1`, o.subject},

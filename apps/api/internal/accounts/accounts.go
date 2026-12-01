@@ -32,7 +32,7 @@ import (
 // manual intake evidence (bounded metadata and excerpt, never the raw message);
 // version 6 adds review proposals with their deterministic signals and status;
 // version 7 adds the reviewed master résumé and evidence-library items.
-const ExportSchemaVersion = 7
+const ExportSchemaVersion = 8
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -70,9 +70,16 @@ type CSVImportOperationExport struct {
 	CreatedAt     string   `json:"created_at"`
 }
 
-// Export is the complete account archive. Slices are always present, even for
-// an empty account, and each array holds every row (never a page).
+// ForwardingAliasExport excludes alias identifiers and token hashes.
+type ForwardingAliasExport struct {
+	Status    string     `json:"status"`
+	CreatedAt time.Time  `json:"created_at"`
+	RetiredAt *time.Time `json:"retired_at,omitempty"`
+}
+
+// Export is the complete account archive; slices are always present and unpaginated.
 type Export struct {
+	ForwardingAliases    []ForwardingAliasExport    `json:"forwarding_aliases"`
 	SchemaVersion        int                        `json:"schema_version"`
 	ExportedAt           string                     `json:"exported_at"`
 	Identity             ExportIdentity             `json:"identity"`
@@ -180,6 +187,7 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		return Export{}, err
 	}
 	export := Export{
+		ForwardingAliases:    []ForwardingAliasExport{},
 		SchemaVersion:        ExportSchemaVersion,
 		ExportedAt:           exportedAt.UTC().Format(time.RFC3339),
 		Identity:             ExportIdentity{ClerkSubject: subject, PrimaryEmail: email},
@@ -230,6 +238,10 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		return Export{}, err
 	}
 	export.IntakeProposals, err = intake.ExportProposals(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.ForwardingAliases, err = exportForwardingAliases(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}
@@ -455,6 +467,23 @@ func exportIntakeEvidence(ctx context.Context, tx *sql.Tx, owners []string) ([]i
 		item.RetentionUntil = retention.UTC().Format(time.RFC3339)
 		item.CreatedAt = created.UTC().Format(time.RFC3339)
 		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+func exportForwardingAliases(ctx context.Context, tx *sql.Tx, owners []string) ([]ForwardingAliasExport, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT status, created_at, retired_at FROM public.intake_aliases WHERE user_id = ANY($1::text[]) ORDER BY created_at, id`, owners)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []ForwardingAliasExport{}
+	for rows.Next() {
+		var a ForwardingAliasExport
+		if err := rows.Scan(&a.Status, &a.CreatedAt, &a.RetiredAt); err != nil {
+			return nil, err
+		}
+		result = append(result, a)
 	}
 	return result, rows.Err()
 }

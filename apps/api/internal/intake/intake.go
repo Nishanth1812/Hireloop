@@ -29,10 +29,10 @@ import (
 )
 
 const (
-	// SourceTypePaste and SourceTypeUpload are the only accepted origins. A
-	// forwarded-alias source is a later increment and must be added explicitly.
-	SourceTypePaste  = "paste"
-	SourceTypeUpload = "upload"
+	// Source types identify how evidence entered the system.
+	SourceTypePaste     = "paste"
+	SourceTypeUpload    = "upload"
+	SourceTypeForwarded = "forwarded"
 
 	// SourceKindEmail means headers were present and parsed; SourceKindText
 	// means the whole submission was treated as plain text.
@@ -91,7 +91,7 @@ type Input struct {
 // a CRLF .eml and an LF paste with the same content produce the same digest.
 func (in Input) Normalized() (string, error) {
 	switch in.SourceType {
-	case SourceTypePaste, SourceTypeUpload:
+	case SourceTypePaste, SourceTypeUpload, SourceTypeForwarded:
 	default:
 		return "", ErrInvalid
 	}
