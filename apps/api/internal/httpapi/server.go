@@ -310,6 +310,23 @@ func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 		writeDecision(w, r, reviewStore, u.ID, r.PathValue("id"), false)
 	})
 
+	mux.HandleFunc("POST /api/resume/jobs/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		snapshots, _ := resumeStore.(snapshotStore)
+		writeJobSnapshotCreate(w, r, snapshots, u.ID)
+	})
+	mux.HandleFunc("GET /api/resume/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		snapshots, _ := resumeStore.(snapshotStore)
+		writeJobSnapshotGet(w, r, snapshots, u.ID, r.PathValue("id"))
+	})
+
 	// Phase 3 backend foundations. Extraction is offline and never persists.
 	// A master is saved only with explicit confirmation and the stamp from the
 	// preceding read; every route derives the owner from the verified session.

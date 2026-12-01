@@ -58,7 +58,7 @@ type drillOwner struct {
 type drillCounts struct {
 	applications, events, tasks, jobs, settings, identities, authUsers int
 	providerEmails, payloads, webhookEvents, intakeEvidence            int
-	masterResume, resumeEvidence, intakeAliases                        int
+	masterResume, resumeEvidence, intakeAliases, jobSnapshots          int
 }
 
 func drillURLs(t *testing.T) (string, string) {
@@ -216,6 +216,9 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string) dril
 		VALUES ($1, 'project', 'Drill evidence')`, o.subject); err != nil {
 		t.Fatalf("seed resume evidence: %v", err)
 	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO public.resume_job_snapshots (user_id, application_id, source_kind, text, content_hash, char_count) VALUES ($1, $2, 'paste', 'Drill job', repeat('a',64), 9)`, o.subject, o.appID); err != nil {
+		t.Fatalf("seed job snapshot: %v", err)
+	}
 	return o
 }
 
@@ -239,6 +242,7 @@ func countOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) dri
 		{`SELECT count(*) FROM public.reminder_email_events WHERE job_id = $1 OR provider_email_id = $2`, []any{o.jobID, o.emailID}, &c.webhookEvents},
 		{`SELECT count(*) FROM public.intake_evidence WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.intakeEvidence},
 		{`SELECT count(*) FROM public.intake_aliases WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.intakeAliases},
+		{`SELECT count(*) FROM public.resume_job_snapshots WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.jobSnapshots},
 		{`SELECT count(*) FROM public.resume_master WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.masterResume},
 		{`SELECT count(*) FROM public.resume_evidence_items WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.resumeEvidence},
 	}
@@ -263,6 +267,7 @@ func cleanupOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) {
 		{`DELETE FROM public.reminder_jobs WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.application_events WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.tasks WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.resume_job_snapshots WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.applications WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.user_notification_settings WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.intake_evidence WHERE user_id = ANY($1::text[])`, o.owners},
@@ -376,7 +381,7 @@ func TestRestoreDrillDeletedAccountDoesNotReturn(t *testing.T) {
 
 	// Hazard: a plain restore brings the deleted account back in every table.
 	afterNaiveRestore := countOwner(t, ctx, target, deleted)
-	if afterNaiveRestore == (drillCounts{}) {
+	if afterNaiveRestore == (drillCounts{}) || afterNaiveRestore.jobSnapshots != 1 {
 		t.Fatalf("R2-05 gap check: naive restore did NOT resurrect the deleted owner (%+v); investigate the backup", afterNaiveRestore)
 	}
 	t.Logf("GAP PROVEN: naive restore resurrected the deleted owner in all data tables (%+v)", afterNaiveRestore)

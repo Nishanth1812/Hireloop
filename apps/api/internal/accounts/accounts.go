@@ -32,7 +32,7 @@ import (
 // manual intake evidence (bounded metadata and excerpt, never the raw message);
 // version 6 adds review proposals with their deterministic signals and status;
 // version 7 adds the reviewed master résumé and evidence-library items.
-const ExportSchemaVersion = 8
+const ExportSchemaVersion = 9
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -79,6 +79,7 @@ type ForwardingAliasExport struct {
 
 // Export is the complete account archive; slices are always present and unpaginated.
 type Export struct {
+	JobSnapshots         []resume.JobSnapshot       `json:"job_snapshots"`
 	ForwardingAliases    []ForwardingAliasExport    `json:"forwarding_aliases"`
 	SchemaVersion        int                        `json:"schema_version"`
 	ExportedAt           string                     `json:"exported_at"`
@@ -242,6 +243,10 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		return Export{}, err
 	}
 	export.ForwardingAliases, err = exportForwardingAliases(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.JobSnapshots, err = resume.ExportJobSnapshots(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}

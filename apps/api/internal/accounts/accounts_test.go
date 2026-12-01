@@ -224,13 +224,16 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string, many
 			t.Fatalf("seed resume evidence: %v", err)
 		}
 	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO resume_job_snapshots (user_id, application_id, source_kind, text, content_hash, char_count) VALUES ($1,$2,'paste','Job',repeat('a',64),3)`, f.subject, f.appID); err != nil {
+		t.Fatalf("seed job snapshot: %v", err)
+	}
 	return f
 }
 
 type rowCounts struct {
 	applications, events, tasks, jobs, settings, identities, authUsers int
 	providerEmails, payloads, webhookEvents, intakeEvidence            int
-	masterResume, resumeEvidence                                       int
+	masterResume, resumeEvidence, jobSnapshots                         int
 }
 
 func countRows(t *testing.T, ctx context.Context, db *sql.DB, f fixture) rowCounts {
@@ -252,6 +255,7 @@ func countRows(t *testing.T, ctx context.Context, db *sql.DB, f fixture) rowCoun
 		{`SELECT count(*) FROM reminder_delivery_payloads WHERE job_id = $1`, []any{f.jobID}, &c.payloads},
 		{`SELECT count(*) FROM reminder_email_events WHERE job_id = $1 OR provider_email_id = $2`, []any{f.jobID, f.emailID}, &c.webhookEvents},
 		{`SELECT count(*) FROM intake_evidence WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.intakeEvidence},
+		{`SELECT count(*) FROM resume_job_snapshots WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.jobSnapshots},
 		{`SELECT count(*) FROM resume_master WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.masterResume},
 		{`SELECT count(*) FROM resume_evidence_items WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.resumeEvidence},
 	}
@@ -311,6 +315,9 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 	export, err := store.Export(ctx, target.subject)
 	if err != nil {
 		t.Fatalf("export: %v", err)
+	}
+	if len(export.JobSnapshots) != 1 || export.JobSnapshots[0].Text != "Job" {
+		t.Fatalf("job snapshot export: %+v", export.JobSnapshots)
 	}
 	if export.SchemaVersion != ExportSchemaVersion {
 		t.Fatalf("schema version = %d", export.SchemaVersion)

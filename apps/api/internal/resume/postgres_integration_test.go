@@ -214,3 +214,34 @@ func TestPostgresStoreEvidenceCRUD(t *testing.T) {
 }
 
 func ptr(value string) *string { return &value }
+
+func TestPostgresJobSnapshotOwnership(t *testing.T) {
+	store, db, owner, other := openResumeStore(t)
+	ctx := context.Background()
+	var app string
+	if err := db.QueryRowContext(ctx, `INSERT INTO public.applications (user_id,company,role,status) VALUES ($1,'Example','Engineer','saved') RETURNING id::text`, owner).Scan(&app); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.ExecContext(context.Background(), `DELETE FROM public.applications WHERE id=$1`, app); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := store.CreateJobSnapshot(ctx, owner, app, "job", false); !errors.Is(err, ErrConfirmRequired) {
+		t.Fatalf("missing confirmation: %v", err)
+	}
+	if _, err := store.CreateJobSnapshot(ctx, other, app, "job", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other owner create: %v", err)
+	}
+	snapshot, err := store.CreateJobSnapshot(ctx, owner, app, "job", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.GetJobSnapshot(ctx, other, snapshot.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other owner read: %v", err)
+	}
+	got, err := store.GetJobSnapshot(ctx, owner, snapshot.ID)
+	if err != nil || got.Text != "job" {
+		t.Fatalf("read: %#v %v", got, err)
+	}
+}
