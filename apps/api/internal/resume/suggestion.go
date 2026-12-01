@@ -1,0 +1,268 @@
+package resume
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+type SuggestionType string
+
+const (
+	SuggestRewriteBullet SuggestionType = "rewrite_bullet"
+	SuggestAddBullet     SuggestionType = "add_bullet"
+	SuggestAddProject    SuggestionType = "add_project"
+	SuggestReorder       SuggestionType = "reorder"
+	SuggestAddSkill      SuggestionType = "add_skill"
+)
+
+type Suggestion struct {
+	Type            SuggestionType `json:"type"`
+	Section         string         `json:"section"`
+	Original        string         `json:"original"`
+	Proposed        string         `json:"proposed"`
+	EvidenceRefs    []string       `json:"evidence_refs"`
+	MatchedKeywords []string       `json:"matched_keywords"`
+	Confidence      string         `json:"confidence"`
+	Reason          string         `json:"reason"`
+}
+type SuggestionBatch struct {
+	Suggestions []Suggestion `json:"suggestions"`
+}
+
+// DecodeSuggestionBatch validates untrusted provider output against owner-scoped inputs.
+func DecodeSuggestionBatch(raw []byte, master Sections, evidence map[string]EvidenceItem, job string) (SuggestionBatch, error) {
+	var batch SuggestionBatch
+	if len(raw) > 128<<10 || !utf8.Valid(raw) {
+		return batch, ErrInvalid
+	}
+	tokens := json.NewDecoder(bytes.NewReader(raw))
+	if err := uniqueJSON(tokens); err != nil {
+		return batch, ErrInvalid
+	}
+	if _, err := tokens.Token(); err != io.EOF {
+		return batch, ErrInvalid
+	}
+	var shape struct {
+		Suggestions []map[string]json.RawMessage `json:"suggestions"`
+	}
+	if err := json.Unmarshal(raw, &shape); err != nil {
+		return batch, ErrInvalid
+	}
+	for _, suggestion := range shape.Suggestions {
+		for _, key := range []string{"type", "section", "original", "proposed", "evidence_refs", "matched_keywords", "confidence", "reason"} {
+			value, ok := suggestion[key]
+			if !ok || bytes.Equal(value, []byte("null")) {
+				return batch, ErrInvalid
+			}
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&batch); err != nil {
+		return SuggestionBatch{}, ErrInvalid
+	}
+	if err := ValidateBatch(batch, master, evidence, job); err != nil {
+		return SuggestionBatch{}, err
+	}
+	return batch, nil
+}
+
+func uniqueJSON(d *json.Decoder) error {
+	tok, err := d.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]bool{}
+		for d.More() {
+			key, err := d.Token()
+			if err != nil {
+				return err
+			}
+			s, ok := key.(string)
+			if !ok || seen[s] {
+				return ErrInvalid
+			}
+			seen[s] = true
+			if err = uniqueJSON(d); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for d.More() {
+			if err = uniqueJSON(d); err != nil {
+				return err
+			}
+		}
+	default:
+		return ErrInvalid
+	}
+	_, err = d.Token()
+	return err
+}
+
+var locatorPattern = regexp.MustCompile(`^(experience|education|projects|certifications)\[([0-9]+)\]\.(title|subtitle|dates|details\[([0-9]+)\])$`)
+var simpleLocatorPattern = regexp.MustCompile(`^(skills|other)\[([0-9]+)\]$`)
+var factPattern = regexp.MustCompile(`[$€£₹]?[\pL\pN]+(?:[.,%$:/+-][\pL\pN%]+)*%?`)
+
+func masterText(s Sections, ref string) (string, bool) {
+	if ref == "summary" {
+		return s.Summary, true
+	}
+	if m := simpleLocatorPattern.FindStringSubmatch(ref); m != nil {
+		i, e := strconv.Atoi(m[2])
+		if e != nil {
+			return "", false
+		}
+		values := s.Skills
+		if m[1] == "other" {
+			values = s.Other
+		}
+		if i >= len(values) {
+			return "", false
+		}
+		return values[i], true
+	}
+	m := locatorPattern.FindStringSubmatch(ref)
+	if m == nil {
+		return "", false
+	}
+	i, e := strconv.Atoi(m[2])
+	if e != nil {
+		return "", false
+	}
+	var entries []Entry
+	switch m[1] {
+	case "experience":
+		entries = s.Experience
+	case "education":
+		entries = s.Education
+	case "projects":
+		entries = s.Projects
+	case "certifications":
+		entries = s.Certifications
+	}
+	if i >= len(entries) {
+		return "", false
+	}
+	entry := entries[i]
+	switch m[3] {
+	case "title":
+		return entry.Title, true
+	case "subtitle":
+		return entry.Subtitle, true
+	case "dates":
+		return entry.Dates, true
+	}
+	j, e := strconv.Atoi(m[4])
+	if e != nil || j >= len(entry.Details) {
+		return "", false
+	}
+	return entry.Details[j], true
+}
+func safeSuggestionText(s string, max int, required bool) bool {
+	return utf8.ValidString(s) && len(s) <= max && (!required || strings.TrimSpace(s) != "") && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+func words(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+}
+func containsWords(text, phrase string) bool {
+	a, b := words(text), words(phrase)
+	if len(b) == 0 {
+		return false
+	}
+	for i := 0; i+len(b) <= len(a); i++ {
+		if strings.Join(a[i:i+len(b)], " ") == strings.Join(b, " ") {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateBatch rejects an entire batch on any invalid or ungrounded suggestion.
+// evidence must contain only records fetched for the authenticated owner.
+func ValidateBatch(batch SuggestionBatch, master Sections, evidence map[string]EvidenceItem, job string) error {
+	invalid := func() error { return fmt.Errorf("%w: invalid suggestion batch", ErrInvalid) }
+	if batch.Suggestions == nil || len(batch.Suggestions) > 50 {
+		return invalid()
+	}
+	for _, s := range batch.Suggestions {
+		add := false
+		switch s.Type {
+		case SuggestAddBullet, SuggestAddProject, SuggestAddSkill:
+			add = true
+		case SuggestRewriteBullet, SuggestReorder:
+		default:
+			return invalid()
+		}
+		switch s.Section {
+		case "summary", "experience", "education", "projects", "skills", "certifications", "other":
+		default:
+			return invalid()
+		}
+		switch s.Confidence {
+		case "low", "medium", "high":
+		default:
+			return invalid()
+		}
+		if !safeSuggestionText(s.Original, 1000, !add) || (!add && s.Original == "") || !safeSuggestionText(s.Proposed, 1000, true) || !safeSuggestionText(s.Reason, 500, true) || s.EvidenceRefs == nil || len(s.EvidenceRefs) < 1 || len(s.EvidenceRefs) > 10 || s.MatchedKeywords == nil || len(s.MatchedKeywords) > 20 {
+			return invalid()
+		}
+		var sources []string
+		originalFound := s.Original == "" && add
+		for _, ref := range s.EvidenceRefs {
+			if !safeSuggestionText(ref, 200, true) {
+				return invalid()
+			}
+			if item, ok := evidence[ref]; ok {
+				sources = append(sources, strings.Join(append([]string{item.Title, item.Description, item.Dates}, item.Skills...), " "))
+				continue
+			}
+			text, ok := masterText(master, ref)
+			if !ok {
+				return invalid()
+			}
+			sources = append(sources, text)
+			if (ref == s.Section || strings.HasPrefix(ref, s.Section+"[")) && s.Original != "" && strings.Contains(text, s.Original) {
+				originalFound = true
+			}
+		}
+		if !originalFound {
+			return invalid()
+		}
+		source := strings.Join(sources, " ")
+		for _, keyword := range s.MatchedKeywords {
+			if !safeSuggestionText(keyword, 100, true) || !containsWords(job, keyword) || !containsWords(source, keyword) {
+				return invalid()
+			}
+		}
+		for _, token := range factPattern.FindAllString(s.Proposed, -1) {
+			r, _ := utf8.DecodeRuneInString(token)
+			if (unicode.IsUpper(r) || strings.IndexFunc(token, unicode.IsDigit) >= 0 || strings.ContainsAny(token, "%$")) && !hasFact(s.Original, token) && !hasFact(source, token) {
+				return invalid()
+			}
+		}
+	}
+	return nil
+}
+
+func hasFact(text, token string) bool {
+	for _, candidate := range factPattern.FindAllString(text, -1) {
+		if candidate == token {
+			return true
+		}
+	}
+	return false
+}
