@@ -274,6 +274,10 @@ func urlHost(raw string) string {
 // leading www., the trailing slash and common tracking parameters are dropped.
 // Everything else is kept so two genuinely different postings never collapse.
 func normalizeJobURL(raw string) string {
+	// A URL at the end of a sentence carries closing punctuation that is not
+	// part of the address. Drop it before comparing so a pasted link still
+	// produces an exact signal.
+	raw = strings.TrimRight(strings.TrimSpace(raw), ".,;:!?")
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
 		return ""
@@ -338,9 +342,9 @@ var eventRules = []struct {
 	words []string
 }{
 	{EventCancellation, []string{"cancel"}},
-	{EventReschedule, []string{"reschedul", "move my interview", "move the interview"}},
+	{EventReschedule, []string{"reschedul", "move my interview", "move the interview", "postpon", "push back", "another slot"}},
 	{EventOffer, []string{"offer"}},
-	{EventRejection, []string{"reject", "not moving forward", "unfortunately"}},
+	{EventRejection, []string{"reject", "not moving forward", "not be moving forward", "not proceeding"}},
 	{EventInterview, []string{"interview", "slot", "meeting", "call"}},
 }
 
