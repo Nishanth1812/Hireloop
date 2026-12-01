@@ -30,8 +30,9 @@ import (
 // categories; version 5 adds manual intake evidence; version 6 adds review
 // proposals; version 7 adds the reviewed master résumé and evidence; version
 // 8 adds forwarding aliases; version 9 adds job snapshots; version 10 adds
-// tailoring consent, budgets, call records and suggestions.
-const ExportSchemaVersion = 10
+// tailoring consent, budgets, calls and suggestions; version 11 adds decisions
+// and immutable tailored versions.
+const ExportSchemaVersion = 11
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -96,6 +97,8 @@ type Export struct {
 	AICalls              []resume.AICallExport        `json:"ai_calls"`
 	TailoringRequests    []resume.TailoringRequest    `json:"tailoring_requests"`
 	Suggestions          []resume.TailoringSuggestion `json:"suggestions"`
+	SuggestionDecisions  []resume.SuggestionDecision  `json:"suggestion_decisions"`
+	TailoredVersions     []resume.TailoredVersion     `json:"tailored_versions"`
 }
 
 // ExportApplication embeds the application's fields and adds its full stage
@@ -209,6 +212,8 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		AICalls:              []resume.AICallExport{},
 		TailoringRequests:    []resume.TailoringRequest{},
 		Suggestions:          []resume.TailoringSuggestion{},
+		SuggestionDecisions:  []resume.SuggestionDecision{},
+		TailoredVersions:     []resume.TailoredVersion{},
 	}
 
 	apps, err := exportApplications(ctx, tx, owners)
@@ -284,6 +289,14 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		return Export{}, err
 	}
 	export.Suggestions, err = resume.ExportSuggestions(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.SuggestionDecisions, err = resume.ExportSuggestionDecisions(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.TailoredVersions, err = resume.ExportTailoredVersions(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}

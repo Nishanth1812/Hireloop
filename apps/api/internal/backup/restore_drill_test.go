@@ -60,6 +60,7 @@ type drillCounts struct {
 	providerEmails, payloads, webhookEvents, intakeEvidence            int
 	masterResume, resumeEvidence, intakeAliases, jobSnapshots          int
 	aiConsents, aiBudgets, aiCalls, tailoringRequests, suggestions     int
+	suggestionDecisions, tailoredVersions                              int
 }
 
 func drillURLs(t *testing.T) (string, string) {
@@ -248,8 +249,15 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string) dril
 		o.subject, o.appID, snapshotID, estimateID).Scan(&requestID); err != nil {
 		t.Fatalf("seed tailoring request: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO public.resume_suggestions (user_id, request_id, position, payload) VALUES ($1,$2,0,'{"type":"add_skill","section":"skills","original":"","proposed":"Go","evidence_refs":["e1"],"matched_keywords":[],"confidence":"low","reason":"Drill"}'::jsonb)`, o.subject, requestID); err != nil {
+	var suggestionID string
+	if err := db.QueryRowContext(ctx, `INSERT INTO public.resume_suggestions (user_id, request_id, position, payload) VALUES ($1,$2,0,'{"type":"add_skill","section":"skills","original":"","proposed":"Go","evidence_refs":["e1"],"matched_keywords":[],"confidence":"low","reason":"Drill"}'::jsonb) RETURNING id::text`, o.subject, requestID).Scan(&suggestionID); err != nil {
 		t.Fatalf("seed suggestion: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO public.resume_suggestion_decisions (user_id, suggestion_id, request_id, decision) VALUES ($1,$2,$3,'accepted')`, o.subject, suggestionID, requestID); err != nil {
+		t.Fatalf("seed suggestion decision: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO public.resume_tailored_versions (user_id, application_id, request_id, snapshot_id, master_updated_at, provider_id, model, job_hash, sections) VALUES ($1,$2,$3,$4,now(),'mock','deterministic-v1',repeat('a',64),'{"summary":"Tailored","experience":[],"education":[],"projects":[],"skills":["Go"],"certifications":[],"other":[]}'::jsonb)`, o.subject, o.appID, requestID, snapshotID); err != nil {
+		t.Fatalf("seed tailored version: %v", err)
 	}
 	return o
 }
@@ -280,6 +288,8 @@ func countOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) dri
 		{`SELECT count(*) FROM public.resume_ai_calls WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.aiCalls},
 		{`SELECT count(*) FROM public.resume_tailor_requests WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.tailoringRequests},
 		{`SELECT count(*) FROM public.resume_suggestions WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.suggestions},
+		{`SELECT count(*) FROM public.resume_suggestion_decisions WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.suggestionDecisions},
+		{`SELECT count(*) FROM public.resume_tailored_versions WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.tailoredVersions},
 		{`SELECT count(*) FROM public.resume_master WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.masterResume},
 		{`SELECT count(*) FROM public.resume_evidence_items WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.resumeEvidence},
 	}
@@ -304,10 +314,12 @@ func cleanupOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) {
 		{`DELETE FROM public.reminder_jobs WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.application_events WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.tasks WHERE user_id = ANY($1::text[])`, o.owners},
-		{`DELETE FROM public.resume_job_snapshots WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.resume_tailored_versions WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.resume_suggestion_decisions WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.resume_suggestions WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.resume_tailor_requests WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.resume_ai_calls WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.resume_job_snapshots WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.resume_ai_budgets WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.resume_provider_consents WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.applications WHERE user_id = ANY($1::text[])`, o.owners},

@@ -44,7 +44,7 @@ func resumeFailure(w http.ResponseWriter, err error) {
 	case errors.Is(err, resume.ErrNotFound):
 		http.Error(w, "résumé record not found", http.StatusNotFound)
 	case errors.Is(err, resume.ErrConflict):
-		http.Error(w, "stale master; reload and confirm the review again", http.StatusConflict)
+		http.Error(w, "résumé state changed; reload the latest version", http.StatusConflict)
 	case errors.Is(err, resume.ErrEstimateUsed), errors.Is(err, resume.ErrBudgetExceeded):
 		http.Error(w, "estimate unavailable or budget exceeded", http.StatusConflict)
 	case errors.Is(err, resume.ErrProviderFailure):

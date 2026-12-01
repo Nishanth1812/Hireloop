@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -17,6 +18,8 @@ const (
 	testEstimateID          = "00000000-0000-4000-8000-000000000003"
 	tailoringTestEvidenceID = "00000000-0000-4000-8000-000000000004"
 	testRequestID           = "00000000-0000-4000-8000-000000000005"
+	testSuggestionID        = "00000000-0000-4000-8000-000000000006"
+	testVersionID           = "00000000-0000-4000-8000-000000000007"
 )
 
 type tailoringFake struct {
@@ -33,6 +36,16 @@ type tailoringFake struct {
 	finishOutcome string
 	consent       *resume.ProviderConsent
 	request       resume.TailoringRequest
+	decision      resume.TailoringSuggestion
+	decisionID    string
+	decisionValue string
+	decisionText  string
+	decisionOK    bool
+	version       resume.TailoredVersion
+	versions      []resume.TailoredVersion
+	versionID     string
+	versionReqID  string
+	versionOK     bool
 }
 
 func (f *tailoringFake) TailoringInputs(_ context.Context, owner, _, _ string) (resume.TailoringInputs, error) {
@@ -77,6 +90,22 @@ func (f *tailoringFake) GetTailoringRequest(_ context.Context, owner, _ string) 
 func (f *tailoringFake) ListTailoringRequests(_ context.Context, owner, _ string) ([]resume.TailoringRequest, error) {
 	f.owner = owner
 	return []resume.TailoringRequest{f.request}, nil
+}
+func (f *tailoringFake) SetSuggestionDecision(_ context.Context, owner, id, decision, edited string, confirm bool) (resume.TailoringSuggestion, error) {
+	f.owner, f.decisionID, f.decisionValue, f.decisionText, f.decisionOK = owner, id, decision, edited, confirm
+	return f.decision, nil
+}
+func (f *tailoringFake) CreateTailoredVersion(_ context.Context, owner, requestID string, confirm bool) (resume.TailoredVersion, error) {
+	f.owner, f.versionReqID, f.versionOK = owner, requestID, confirm
+	return f.version, nil
+}
+func (f *tailoringFake) GetTailoredVersion(_ context.Context, owner, id string) (resume.TailoredVersion, error) {
+	f.owner, f.versionID = owner, id
+	return f.version, nil
+}
+func (f *tailoringFake) ListTailoredVersions(_ context.Context, owner, _ string) ([]resume.TailoredVersion, error) {
+	f.owner = owner
+	return f.versions, nil
 }
 
 type applicationReaderFake struct {
@@ -240,6 +269,50 @@ func TestTailoringReadsAreOwnerScopedAndUncached(t *testing.T) {
 	writeTailoringRequestList(w, r, store, apps, "verified-owner")
 	if w.Code != 200 || store.owner != "verified-owner" || apps.owner != "verified-owner" || apps.id != testApplicationID {
 		t.Fatalf("request list status=%d store owner=%q app owner=%q app id=%q", w.Code, store.owner, apps.owner, apps.id)
+	}
+}
+
+func TestTailoringDecisionAndVersionHandlersAreConfirmedAndOwnerScoped(t *testing.T) {
+	store, apps, _, _ := tailoringFixture(t)
+	store.decision = resume.TailoringSuggestion{
+		ID: testSuggestionID, RequestID: testRequestID,
+		Suggestion: resume.Suggestion{Type: resume.SuggestAddSkill, Section: "skills", Proposed: "Go"},
+		Decision:   &resume.SuggestionDecision{SuggestionID: testSuggestionID, RequestID: testRequestID, Decision: "edited", EditedProposed: "Go platform"},
+	}
+	body := `{"decision":"edited","edited_proposed":"Go platform","confirm":true}`
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("POST", "/api/resume/tailoring/suggestions/"+testSuggestionID+"/decision", strings.NewReader(body))
+	writeSuggestionDecision(w, r, store, "verified-owner", testSuggestionID)
+	var decision resume.TailoringSuggestion
+	if err := json.NewDecoder(w.Body).Decode(&decision); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 201 || store.owner != "verified-owner" || store.decisionID != testSuggestionID || store.decisionValue != "edited" || store.decisionText != "Go platform" || !store.decisionOK || decision.Decision == nil || decision.Decision.EditedProposed != "Go platform" {
+		t.Fatalf("decision status=%d owner=%q id=%q decision=%q edited=%q confirm=%t response=%+v", w.Code, store.owner, store.decisionID, store.decisionValue, store.decisionText, store.decisionOK, decision)
+	}
+
+	store.version = resume.TailoredVersion{ID: testVersionID, ApplicationID: testApplicationID, RequestID: testRequestID, Sections: resume.Sections{Summary: "Engineer", Skills: []string{"Go platform"}}}
+	w = httptest.NewRecorder()
+	r = httptest.NewRequest("POST", "/api/resume/tailoring/versions", strings.NewReader(`{"request_id":"`+testRequestID+`","confirm":true}`))
+	writeTailoredVersionCreate(w, r, store, "verified-owner")
+	if w.Code != 201 || store.owner != "verified-owner" || store.versionReqID != testRequestID || !store.versionOK {
+		t.Fatalf("version create status=%d owner=%q request=%q confirm=%t body=%s", w.Code, store.owner, store.versionReqID, store.versionOK, w.Body.String())
+	}
+
+	store.versions = []resume.TailoredVersion{store.version}
+	w = httptest.NewRecorder()
+	r = httptest.NewRequest("GET", "/api/resume/tailoring/versions?application_id="+testApplicationID, nil)
+	writeTailoredVersionList(w, r, store, apps, "verified-owner")
+	if w.Code != 200 || store.owner != "verified-owner" || apps.owner != "verified-owner" || apps.id != testApplicationID {
+		t.Fatalf("version list status=%d owner=%q app owner=%q app id=%q body=%s", w.Code, store.owner, apps.owner, apps.id, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	r = httptest.NewRequest("GET", "/api/resume/tailoring/versions/"+testVersionID+"/markdown", nil)
+	writeTailoredVersionMarkdown(w, r, store, "verified-owner", testVersionID)
+	wantMarkdown := "# Résumé\n\n## Summary\nEngineer\n\n## Skills\n- Go platform\n"
+	if w.Code != 200 || store.owner != "verified-owner" || store.versionID != testVersionID || w.Header().Get("Content-Type") != "text/markdown; charset=utf-8" || w.Header().Get("Cache-Control") != "no-store" || w.Body.String() != wantMarkdown {
+		t.Fatalf("markdown status=%d owner=%q id=%q type=%q cache=%q body=%q", w.Code, store.owner, store.versionID, w.Header().Get("Content-Type"), w.Header().Get("Cache-Control"), w.Body.String())
 	}
 }
 

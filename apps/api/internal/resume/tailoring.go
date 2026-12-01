@@ -56,7 +56,29 @@ type TailoringSuggestion struct {
 	ID         string `json:"id"`
 	RequestID  string `json:"request_id"`
 	Suggestion `json:"suggestion"`
-	CreatedAt  string `json:"created_at"`
+	Decision   *SuggestionDecision `json:"decision,omitempty"`
+	CreatedAt  string              `json:"created_at"`
+}
+
+type SuggestionDecision struct {
+	SuggestionID   string `json:"suggestion_id"`
+	RequestID      string `json:"request_id"`
+	Decision       string `json:"decision"`
+	EditedProposed string `json:"edited_proposed,omitempty"`
+	CreatedAt      string `json:"created_at"`
+}
+
+type TailoredVersion struct {
+	ID              string   `json:"id"`
+	ApplicationID   string   `json:"application_id"`
+	RequestID       string   `json:"request_id"`
+	SnapshotID      string   `json:"snapshot_id"`
+	MasterUpdatedAt string   `json:"master_updated_at"`
+	ProviderID      string   `json:"provider_id"`
+	Model           string   `json:"model"`
+	JobHash         string   `json:"job_hash"`
+	Sections        Sections `json:"sections"`
+	CreatedAt       string   `json:"created_at"`
 }
 
 type TailoringRequest struct {
@@ -117,6 +139,10 @@ type TailoringStore interface {
 	FinishTailoringGeneration(context.Context, string, GenerationInput, ProviderResponse, SuggestionBatch, string) (TailoringRequest, error)
 	GetTailoringRequest(context.Context, string, string) (TailoringRequest, error)
 	ListTailoringRequests(context.Context, string, string) ([]TailoringRequest, error)
+	SetSuggestionDecision(context.Context, string, string, string, string, bool) (TailoringSuggestion, error)
+	CreateTailoredVersion(context.Context, string, string, bool) (TailoredVersion, error)
+	GetTailoredVersion(context.Context, string, string) (TailoredVersion, error)
+	ListTailoredVersions(context.Context, string, string) ([]TailoredVersion, error)
 }
 
 func CurrentBudgetMonth(now time.Time) string { return now.UTC().Format("2006-01") }

@@ -346,6 +346,106 @@ func writeTailoringRequestList(w http.ResponseWriter, r *http.Request, store res
 	}{Items: items, Count: len(items)})
 }
 
+func writeSuggestionDecision(w http.ResponseWriter, r *http.Request, store resume.TailoringStore, owner, suggestionID string) {
+	if store == nil {
+		resumeFailure(w, resume.ErrStoreUnavailable)
+		return
+	}
+	var in struct {
+		Decision       string `json:"decision"`
+		EditedProposed string `json:"edited_proposed"`
+		Confirm        bool   `json:"confirm"`
+	}
+	if !decodeResumeRequest(w, r, &in) {
+		return
+	}
+	item, err := store.SetSuggestionDecision(r.Context(), owner, suggestionID, in.Decision, in.EditedProposed, in.Confirm)
+	if err != nil {
+		resumeFailure(w, err)
+		return
+	}
+	writeJSONNoStore(w, http.StatusCreated, item)
+}
+
+func writeTailoredVersionCreate(w http.ResponseWriter, r *http.Request, store resume.TailoringStore, owner string) {
+	if store == nil {
+		resumeFailure(w, resume.ErrStoreUnavailable)
+		return
+	}
+	var in struct {
+		RequestID string `json:"request_id"`
+		Confirm   bool   `json:"confirm"`
+	}
+	if !decodeResumeRequest(w, r, &in) {
+		return
+	}
+	version, err := store.CreateTailoredVersion(r.Context(), owner, in.RequestID, in.Confirm)
+	if err != nil {
+		resumeFailure(w, err)
+		return
+	}
+	writeJSONNoStore(w, http.StatusCreated, version)
+}
+
+func writeTailoredVersionList(w http.ResponseWriter, r *http.Request, store resume.TailoringStore, apps applicationReader, owner string) {
+	if store == nil {
+		resumeFailure(w, resume.ErrStoreUnavailable)
+		return
+	}
+	applicationID := r.URL.Query().Get("application_id")
+	if !applications.ValidID(applicationID) {
+		resumeFailure(w, resume.ErrInvalid)
+		return
+	}
+	if !requireOwnedApplication(w, r, apps, owner, applicationID) {
+		return
+	}
+	items, err := store.ListTailoredVersions(r.Context(), owner, applicationID)
+	if err != nil {
+		resumeFailure(w, err)
+		return
+	}
+	writeJSONNoStore(w, http.StatusOK, struct {
+		Items []resume.TailoredVersion `json:"items"`
+		Count int                      `json:"count"`
+	}{Items: items, Count: len(items)})
+}
+
+func writeTailoredVersionGet(w http.ResponseWriter, r *http.Request, store resume.TailoringStore, owner, id string) {
+	if store == nil {
+		resumeFailure(w, resume.ErrStoreUnavailable)
+		return
+	}
+	version, err := store.GetTailoredVersion(r.Context(), owner, id)
+	if err != nil {
+		resumeFailure(w, err)
+		return
+	}
+	writeJSONNoStore(w, http.StatusOK, version)
+}
+
+func writeTailoredVersionMarkdown(w http.ResponseWriter, r *http.Request, store resume.TailoringStore, owner, id string) {
+	if store == nil {
+		resumeFailure(w, resume.ErrStoreUnavailable)
+		return
+	}
+	version, err := store.GetTailoredVersion(r.Context(), owner, id)
+	if err != nil {
+		resumeFailure(w, err)
+		return
+	}
+	markdown, err := resume.RenderTailoredMarkdown(version.Sections)
+	if err != nil {
+		resumeFailure(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="tailored-resume.md"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(markdown))
+}
+
 func requireOwnedApplication(w http.ResponseWriter, r *http.Request, store applicationReader, owner, id string) bool {
 	if store == nil {
 		resumeFailure(w, resume.ErrStoreUnavailable)

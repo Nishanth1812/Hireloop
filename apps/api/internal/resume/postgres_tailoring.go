@@ -533,8 +533,11 @@ func scanTailoringRequest(row interface{ Scan(...any) error }) (TailoringRequest
 
 func scanTailoringSuggestions(ctx context.Context, q tailoringQueryer, owner, requestID string) ([]TailoringSuggestion, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT id::text, request_id::text, payload, created_at FROM public.resume_suggestions
-		WHERE user_id=$1 AND request_id=$2 ORDER BY position`, owner, requestID)
+		SELECT s.id::text, s.request_id::text, s.payload, s.created_at,
+		       d.decision, d.edited_proposed, d.created_at
+		FROM public.resume_suggestions s
+		LEFT JOIN public.resume_suggestion_decisions d ON d.suggestion_id=s.id AND d.user_id=s.user_id
+		WHERE s.user_id=$1 AND s.request_id=$2 ORDER BY s.position`, owner, requestID)
 	if err != nil {
 		return nil, err
 	}
@@ -544,13 +547,21 @@ func scanTailoringSuggestions(ctx context.Context, q tailoringQueryer, owner, re
 		var item TailoringSuggestion
 		var payload []byte
 		var created time.Time
-		if err := rows.Scan(&item.ID, &item.RequestID, &payload, &created); err != nil {
+		var decision, edited sql.NullString
+		var decidedAt sql.NullTime
+		if err := rows.Scan(&item.ID, &item.RequestID, &payload, &created, &decision, &edited, &decidedAt); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(payload, &item.Suggestion); err != nil {
 			return nil, err
 		}
 		item.CreatedAt = formatStamp(created)
+		if decision.Valid {
+			item.Decision = &SuggestionDecision{SuggestionID: item.ID, RequestID: item.RequestID, Decision: decision.String, CreatedAt: formatStamp(decidedAt.Time)}
+			if edited.Valid {
+				item.Decision.EditedProposed = edited.String
+			}
+		}
 		result = append(result, item)
 	}
 	return result, rows.Err()
@@ -674,7 +685,12 @@ func ExportSuggestions(ctx context.Context, tx *sql.Tx, owners []string) ([]Tail
 	if len(owners) == 0 {
 		return []TailoringSuggestion{}, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id::text, request_id::text, payload, created_at FROM public.resume_suggestions WHERE user_id=ANY($1::text[]) ORDER BY user_id, request_id, position`, pq.Array(owners))
+	rows, err := tx.QueryContext(ctx, `
+		SELECT s.id::text, s.request_id::text, s.payload, s.created_at,
+		       d.decision, d.edited_proposed, d.created_at
+		FROM public.resume_suggestions s
+		LEFT JOIN public.resume_suggestion_decisions d ON d.suggestion_id=s.id AND d.user_id=s.user_id
+		WHERE s.user_id=ANY($1::text[]) ORDER BY s.user_id, s.request_id, s.position`, pq.Array(owners))
 	if err != nil {
 		return nil, err
 	}
@@ -684,13 +700,21 @@ func ExportSuggestions(ctx context.Context, tx *sql.Tx, owners []string) ([]Tail
 		var item TailoringSuggestion
 		var payload []byte
 		var created time.Time
-		if err := rows.Scan(&item.ID, &item.RequestID, &payload, &created); err != nil {
+		var decision, edited sql.NullString
+		var decidedAt sql.NullTime
+		if err := rows.Scan(&item.ID, &item.RequestID, &payload, &created, &decision, &edited, &decidedAt); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(payload, &item.Suggestion); err != nil {
 			return nil, err
 		}
 		item.CreatedAt = formatStamp(created)
+		if decision.Valid {
+			item.Decision = &SuggestionDecision{SuggestionID: item.ID, RequestID: item.RequestID, Decision: decision.String, CreatedAt: formatStamp(decidedAt.Time)}
+			if edited.Valid {
+				item.Decision.EditedProposed = edited.String
+			}
+		}
 		result = append(result, item)
 	}
 	return result, rows.Err()

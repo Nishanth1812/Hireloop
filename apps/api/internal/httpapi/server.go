@@ -394,6 +394,41 @@ func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identi
 		}
 		writeTailoringRequestGet(w, r, tailoringStore, u.ID, r.PathValue("id"))
 	})
+	mux.HandleFunc("POST /api/resume/tailoring/suggestions/{id}/decision", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeSuggestionDecision(w, r, tailoringStore, u.ID, r.PathValue("id"))
+	})
+	mux.HandleFunc("POST /api/resume/tailoring/versions", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeTailoredVersionCreate(w, r, tailoringStore, u.ID)
+	})
+	mux.HandleFunc("GET /api/resume/tailoring/versions", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeTailoredVersionList(w, r, tailoringStore, store, u.ID)
+	})
+	mux.HandleFunc("GET /api/resume/tailoring/versions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeTailoredVersionGet(w, r, tailoringStore, u.ID, r.PathValue("id"))
+	})
+	mux.HandleFunc("GET /api/resume/tailoring/versions/{id}/markdown", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeTailoredVersionMarkdown(w, r, tailoringStore, u.ID, r.PathValue("id"))
+	})
 
 	// Phase 3 backend foundations. Extraction is offline and never persists.
 	// A master is saved only with explicit confirmation and the stamp from the

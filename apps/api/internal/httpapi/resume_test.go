@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rsa"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -285,5 +286,13 @@ func TestResumeRoutesRequireAuthentication(t *testing.T) {
 		if res.Code != http.StatusUnauthorized {
 			t.Fatalf("%s %s unauthenticated status = %d", tc.method, tc.path, res.Code)
 		}
+	}
+}
+
+func TestResumeConflictMessageCoversStaleAndAlreadyAppliedChanges(t *testing.T) {
+	w := httptest.NewRecorder()
+	resumeFailure(w, resume.ErrConflict)
+	if w.Code != http.StatusConflict || strings.TrimSpace(w.Body.String()) != "résumé state changed; reload the latest version" {
+		t.Fatalf("conflict response = %d %q", w.Code, w.Body.String())
 	}
 }

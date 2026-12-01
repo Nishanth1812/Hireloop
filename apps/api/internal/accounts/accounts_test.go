@@ -253,8 +253,15 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string, many
 		f.subject, f.appID, snapshotID, estimateID).Scan(&requestID); err != nil {
 		t.Fatalf("seed tailoring request: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO resume_suggestions (user_id, request_id, position, payload) VALUES ($1,$2,0,'{"type":"add_skill","section":"skills","original":"","proposed":"Go","evidence_refs":["e1"],"matched_keywords":[],"confidence":"low","reason":"Seeded"}'::jsonb)`, f.subject, requestID); err != nil {
+	var suggestionID string
+	if err := db.QueryRowContext(ctx, `INSERT INTO resume_suggestions (user_id, request_id, position, payload) VALUES ($1,$2,0,'{"type":"add_skill","section":"skills","original":"","proposed":"Go","evidence_refs":["e1"],"matched_keywords":[],"confidence":"low","reason":"Seeded"}'::jsonb) RETURNING id::text`, f.subject, requestID).Scan(&suggestionID); err != nil {
 		t.Fatalf("seed suggestion: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO resume_suggestion_decisions (user_id, suggestion_id, request_id, decision) VALUES ($1,$2,$3,'accepted')`, f.subject, suggestionID, requestID); err != nil {
+		t.Fatalf("seed suggestion decision: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO resume_tailored_versions (user_id, application_id, request_id, snapshot_id, master_updated_at, provider_id, model, job_hash, sections) VALUES ($1,$2,$3,$4,now(),'mock','deterministic-v1',repeat('a',64),'{"summary":"Tailored","experience":[],"education":[],"projects":[],"skills":["Go"],"certifications":[],"other":[]}'::jsonb)`, f.subject, f.appID, requestID, snapshotID); err != nil {
+		t.Fatalf("seed tailored version: %v", err)
 	}
 	return f
 }
@@ -264,6 +271,7 @@ type rowCounts struct {
 	providerEmails, payloads, webhookEvents, intakeEvidence            int
 	masterResume, resumeEvidence, jobSnapshots                         int
 	aiConsents, aiBudgets, aiCalls, tailoringRequests, suggestions     int
+	suggestionDecisions, tailoredVersions                              int
 }
 
 func countRows(t *testing.T, ctx context.Context, db *sql.DB, f fixture) rowCounts {
@@ -291,6 +299,8 @@ func countRows(t *testing.T, ctx context.Context, db *sql.DB, f fixture) rowCoun
 		{`SELECT count(*) FROM resume_ai_calls WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.aiCalls},
 		{`SELECT count(*) FROM resume_tailor_requests WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.tailoringRequests},
 		{`SELECT count(*) FROM resume_suggestions WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.suggestions},
+		{`SELECT count(*) FROM resume_suggestion_decisions WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.suggestionDecisions},
+		{`SELECT count(*) FROM resume_tailored_versions WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.tailoredVersions},
 		{`SELECT count(*) FROM resume_master WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.masterResume},
 		{`SELECT count(*) FROM resume_evidence_items WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.resumeEvidence},
 	}
@@ -355,9 +365,12 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 		t.Fatalf("job snapshot export: %+v", export.JobSnapshots)
 	}
 	if len(export.AIConsents) != 2 || len(export.AIBudgets) != 2 || len(export.AICalls) != 1 ||
-		len(export.TailoringRequests) != 1 || len(export.Suggestions) != 1 {
-		t.Fatalf("tailoring export omitted rows: consents=%d budgets=%d calls=%d requests=%d suggestions=%d",
-			len(export.AIConsents), len(export.AIBudgets), len(export.AICalls), len(export.TailoringRequests), len(export.Suggestions))
+		len(export.TailoringRequests) != 1 || len(export.Suggestions) != 1 || len(export.SuggestionDecisions) != 1 || len(export.TailoredVersions) != 1 {
+		t.Fatalf("tailoring export omitted rows: consents=%d budgets=%d calls=%d requests=%d suggestions=%d decisions=%d versions=%d",
+			len(export.AIConsents), len(export.AIBudgets), len(export.AICalls), len(export.TailoringRequests), len(export.Suggestions), len(export.SuggestionDecisions), len(export.TailoredVersions))
+	}
+	if export.Suggestions[0].Decision == nil || export.Suggestions[0].Decision.Decision != "accepted" {
+		t.Fatalf("suggestion decision missing from request export: %+v", export.Suggestions[0])
 	}
 	if export.SchemaVersion != ExportSchemaVersion {
 		t.Fatalf("schema version = %d", export.SchemaVersion)

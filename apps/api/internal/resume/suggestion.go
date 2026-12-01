@@ -242,6 +242,21 @@ func ValidateBatch(batch SuggestionBatch, master Sections, evidence map[string]E
 		if !originalFound {
 			return invalid()
 		}
+		if s.Type == SuggestReorder {
+			if s.Proposed != s.Original {
+				return invalid()
+			}
+			targetFound := false
+			for _, ref := range s.EvidenceRefs {
+				if text, ok := masterText(master, ref); ok && text == s.Original && (ref == s.Section || strings.HasPrefix(ref, s.Section+"[")) {
+					targetFound = true
+					break
+				}
+			}
+			if !targetFound {
+				return invalid()
+			}
+		}
 		source := strings.Join(sources, " ")
 		for _, keyword := range s.MatchedKeywords {
 			if !safeSuggestionText(keyword, 100, true) || !containsWords(job, keyword) || !containsWords(source, keyword) {
