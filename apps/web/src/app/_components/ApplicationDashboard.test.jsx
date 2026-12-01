@@ -107,6 +107,8 @@ afterEach(async () => {
 
 test("the dashboard Add action focuses and scrolls to the existing capture form", async () => {
   await render();
+  expect(container.querySelector(".skip-link").getAttribute("href")).toBe("#main-content");
+  expect(container.querySelector("#main-content").tabIndex).toBe(-1);
   const company = container.querySelector("#company");
   let scrolled = false;
   company.scrollIntoView = () => { scrolled = true; };

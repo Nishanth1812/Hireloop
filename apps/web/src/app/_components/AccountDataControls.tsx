@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { deleteAccount, exportAccount } from "@/lib/api";
 
@@ -14,6 +14,19 @@ export function AccountDataControls({ getToken, onDeletionAccepted }: {
   const [confirmation, setConfirmation] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const confirmationInput = useRef<HTMLInputElement>(null);
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
+  const wasConfirming = useRef(false);
+
+  useEffect(() => {
+    if (confirming) {
+      confirmationInput.current?.focus();
+      wasConfirming.current = true;
+    } else if (wasConfirming.current) {
+      deleteTrigger.current?.focus();
+      wasConfirming.current = false;
+    }
+  }, [confirming]);
 
   async function downloadExport() {
     setExporting(true);
@@ -78,7 +91,7 @@ export function AccountDataControls({ getToken, onDeletionAccepted }: {
           {exporting ? "Preparing download…" : "Download your data"}
         </button>
         {!confirming && (
-          <button className="button quiet" type="button" disabled={exporting || deleting} onClick={() => { setConfirming(true); setError(""); setNotice(""); }}>
+          <button ref={deleteTrigger} className="button quiet" type="button" disabled={exporting || deleting} onClick={() => { setConfirming(true); setError(""); setNotice(""); }}>
             Delete account
           </button>
         )}
@@ -89,6 +102,7 @@ export function AccountDataControls({ getToken, onDeletionAccepted }: {
           <p className="muted">A reminder email already being sent by a provider cannot be recalled.</p>
           <label htmlFor="delete-account-confirmation">Confirmation</label>
           <input
+            ref={confirmationInput}
             id="delete-account-confirmation"
             name="confirmation"
             autoComplete="off"

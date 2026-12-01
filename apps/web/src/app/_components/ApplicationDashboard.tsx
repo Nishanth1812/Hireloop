@@ -120,6 +120,7 @@ export function ApplicationDashboard({
 
   return (
     <main className="page-shell">
+      <a className="skip-link" href="#main-content">Skip to main content</a>
       <header className="topbar">
         <Link className="wordmark" href="/" aria-label="Hireloop home"><span className="brand-mark">H</span>hireloop</Link>
         <div className="account-menu">
@@ -129,7 +130,7 @@ export function ApplicationDashboard({
         </div>
       </header>
 
-      <section className="welcome-row">
+      <section className="welcome-row" id="main-content" tabIndex={-1}>
         <div>
           <p className="eyebrow">Your job search</p>
           <h1>Applications</h1>

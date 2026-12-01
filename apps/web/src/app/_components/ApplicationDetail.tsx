@@ -258,6 +258,7 @@ function ApplicationDetailView({ id, session }: { id: string; session: Session }
 
   return (
     <main className="page-shell">
+      <a className="skip-link" href="#main-content">Skip to main content</a>
       <header className="topbar">
         <Link className="wordmark" href="/" aria-label="Hireloop home"><span className="brand-mark">H</span>hireloop</Link>
         <div className="account-menu">
@@ -267,7 +268,7 @@ function ApplicationDetailView({ id, session }: { id: string; session: Session }
         </div>
       </header>
 
-      <header className="detail-header">
+      <header className="detail-header" id="main-content" tabIndex={-1}>
         <div>
           <p className="eyebrow">Application</p>
           <h1>{application?.role ?? "Application"}</h1>

@@ -83,6 +83,7 @@ test("account deletion requires typing DELETE and signs out after 204", async ()
   const submit = [...container.querySelectorAll("button")].find((item) => item.textContent.trim() === "Permanently delete account");
   expect(submit.disabled).toBe(true);
   const input = container.querySelector('input[name="confirmation"]');
+  expect(document.activeElement).toBe(input);
   await act(async () => {
     Object.getOwnPropertyDescriptor(browser.HTMLInputElement.prototype, "value").set.call(input, "DELETE");
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -96,6 +97,17 @@ test("account deletion requires typing DELETE and signs out after 204", async ()
   expect(requests[0].options.headers.Authorization).toBe("Bearer account-token");
   expect(accepted).toBe(1);
   expect(container.textContent).toMatch(/Hireloop account and Clerk sign-in were deleted/i);
+});
+
+test("cancelling the account deletion confirmation returns focus to its trigger", async () => {
+  await render();
+  const trigger = [...container.querySelectorAll("button")].find((item) => item.textContent.trim() === "Delete account");
+  await act(async () => trigger.click());
+  const input = container.querySelector('input[name="confirmation"]');
+  expect(document.activeElement).toBe(input);
+  const cancel = [...container.querySelectorAll("button")].find((item) => item.textContent.trim() === "Cancel");
+  await act(async () => cancel.click());
+  expect(document.activeElement.textContent.trim()).toBe("Delete account");
 });
 
 test("pending Clerk deletion explains the retry and still signs out", async () => {
