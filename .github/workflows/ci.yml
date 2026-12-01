@@ -130,3 +130,17 @@ jobs:
           bun run test
           bun run lint
           bun run build
+
+  email-worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install worker dependencies
+        working-directory: apps/email-worker
+        run: bun install --frozen-lockfile
+      - name: Test email worker
+        working-directory: apps/email-worker
+        run: bun run test

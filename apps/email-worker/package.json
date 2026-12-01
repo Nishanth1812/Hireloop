@@ -1,0 +1,7 @@
+{
+  "name": "@hireloop/email-worker",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "bun test --isolate src/*.test.ts" },
+  "dependencies": { "postal-mime": "4.2.1" }
+}
