@@ -146,6 +146,10 @@ func writeIntakeCapture(w http.ResponseWriter, r *http.Request, store intakeStor
 	if !decodeIntakeRequest(w, r, &in) {
 		return
 	}
+	if in.SourceType == intake.SourceTypeForwarded {
+		http.Error(w, "invalid intake content", http.StatusBadRequest)
+		return
+	}
 	evidence, err := store.Create(r.Context(), owner, in)
 	if err != nil {
 		switch {

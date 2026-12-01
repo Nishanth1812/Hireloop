@@ -74,11 +74,16 @@ func NewHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 // failing the new persistence routes closed with 503. Extraction is offline
 // and works without a store.
 func NewHandlerWithResume(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, policy IntakePolicy, resumeStore resumeStore) http.Handler {
-	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, resumeStore)
+	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, resumeStore, nil)
+}
+
+// NewHandlerWithForwarding wires signed email intake and alias management.
+func NewHandlerWithForwarding(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, policy IntakePolicy, resumeStore resumeStore, aliases aliasStore, domain string, secrets []string) http.Handler {
+	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, resumeStore, newForwarding(aliases, domain, secrets))
 }
 
 func NewHandlerWithTasks(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier) http.Handler {
-	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, nil, nil, nil, defaultIntakePolicy(), nil)
+	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, nil, nil, nil, defaultIntakePolicy(), nil, nil)
 }
 
 // NewHandlerWithAccount is the production constructor. It adds the account
@@ -87,7 +92,7 @@ func NewHandlerWithTasks(clerkVerifier *clerk.Verifier, identityMapper identitie
 // deletion capability the local erasure still runs and stays pending rather
 // than claiming completion.
 func NewHandlerWithAccount(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore) http.Handler {
-	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, defaultIntakePolicy(), nil)
+	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, defaultIntakePolicy(), nil, nil)
 }
 
 // NewHandlerWithIntakePolicy is the production constructor for deployments
@@ -95,10 +100,10 @@ func NewHandlerWithAccount(clerkVerifier *clerk.Verifier, identityMapper identit
 // constructors use a permissive default so callers without an intake store
 // keep their existing behavior.
 func NewHandlerWithIntakePolicy(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, policy IntakePolicy) http.Handler {
-	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, nil)
+	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, nil, nil)
 }
 
-func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, intakePolicy IntakePolicy, resumeStore resumeStore) http.Handler {
+func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, intakePolicy IntakePolicy, resumeStore resumeStore, forward *forwarding) http.Handler {
 	// The CSV slice needs the concrete match/confirm methods. Read-only
 	// preview degrades to no matches when a simple test store is supplied;
 	// confirmation fails closed with 503.
@@ -233,6 +238,20 @@ func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 		}
 		writeCSVConfirm(w, r, csvStore, u.ID)
 	})
+
+	mux.HandleFunc("POST /internal/intake/email", func(w http.ResponseWriter, r *http.Request) {
+		forward.receive(w, r, intakeStore, reviewStore, intakePolicy.Enabled)
+	})
+	for _, route := range []struct{ pattern, action string }{
+		{"GET /api/intake/alias", "get"}, {"POST /api/intake/alias", "create"}, {"POST /api/intake/alias/rotate", "rotate"}, {"POST /api/intake/alias/revoke", "revoke"},
+	} {
+		mux.HandleFunc(route.pattern, func(w http.ResponseWriter, r *http.Request) {
+			u, ok := authenticate(w, r)
+			if ok {
+				forward.alias(w, r, u.ID, route.action)
+			}
+		})
+	}
 
 	// Manual paste/text intake. Capture stores evidence only; it never
 	// matches an application or commits an event, task or deadline. The owner

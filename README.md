@@ -42,6 +42,8 @@ Variables are loaded per file; there is no global dotenv.
 
 Never commit a `.env` file, Clerk secret key, service-role key, database password or access token.
 
+The forwarding API uses authenticated `GET` and `POST /api/intake/alias`, plus `POST /api/intake/alias/rotate` and `/api/intake/alias/revoke` (both require `{"confirm":true}`). The address is returned only on creation or rotation. `POST /internal/intake/email` accepts JSON `recipient`, `content`, and optional `provider_message_id`; send `X-Hireloop-Timestamp` as Unix seconds and `X-Hireloop-Signature` as `v1=` plus base64 HMAC-SHA256 of the timestamp, a period, and the exact raw body. Requests expire after five minutes; the JSON limit is 1 MiB and content limit is 100 KiB. Alias mutations and forwarded intake are limited to 10 per minute per owner and per alias respectively. Replay and rate limits are process-local and require a shared implementation before running multiple API instances. Forwarded mail produces a proposal requiring user review.
+
 ## Start and checks
 
 From `apps/api`:

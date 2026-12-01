@@ -126,9 +126,17 @@ func main() {
 	// process start; it is not an instant runtime switch because this codebase
 	// has no global dynamic settings store. Invalid values fail closed.
 	intakePolicy := intakePolicyFromEnv(os.Getenv)
+	var aliases *intake.PostgresAliasStore
+	if db != nil {
+		aliases = &intake.PostgresAliasStore{DB: db, Domain: strings.ToLower(strings.TrimSpace(os.Getenv("INTAKE_DOMAIN")))}
+	}
+	var signingKeys []string
+	if raw := strings.TrimSpace(os.Getenv("INTAKE_WORKER_SIGNING_KEYS")); raw != "" {
+		signingKeys = strings.Split(raw, ",")
+	}
 	server := &http.Server{
 		Addr:              address,
-		Handler:           httpapi.NewHandlerWithResume(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, accountClerk, intakeStore, intakePolicy, resumeStore),
+		Handler:           httpapi.NewHandlerWithForwarding(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, accountClerk, intakeStore, intakePolicy, resumeStore, aliases, os.Getenv("INTAKE_DOMAIN"), signingKeys),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("Hireloop API listening on http://%s", server.Addr)
