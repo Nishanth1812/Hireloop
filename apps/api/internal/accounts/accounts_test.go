@@ -224,8 +224,37 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string, many
 			t.Fatalf("seed resume evidence: %v", err)
 		}
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO resume_job_snapshots (user_id, application_id, source_kind, text, content_hash, char_count) VALUES ($1,$2,'paste','Job',repeat('a',64),3)`, f.subject, f.appID); err != nil {
+	var snapshotID string
+	if err := db.QueryRowContext(ctx, `INSERT INTO resume_job_snapshots (user_id, application_id, source_kind, text, content_hash, char_count) VALUES ($1,$2,'paste','Job',repeat('a',64),3) RETURNING id::text`, f.subject, f.appID).Scan(&snapshotID); err != nil {
 		t.Fatalf("seed job snapshot: %v", err)
+	}
+	month := time.Date(time.Now().UTC().Year(), time.Now().UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
+	for _, owner := range f.owners {
+		if _, err := db.ExecContext(ctx, `INSERT INTO resume_provider_consents (user_id, provider_id, operation, enabled) VALUES ($1,'mock','tailor_resume',true)`, owner); err != nil {
+			t.Fatalf("seed provider consent: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO resume_ai_budgets (user_id, month, limit_units, spent_units) VALUES ($1,$2,100,0)`, owner, month); err != nil {
+			t.Fatalf("seed AI budget: %v", err)
+		}
+	}
+	var estimateID string
+	if err := db.QueryRowContext(ctx, `INSERT INTO resume_ai_calls
+		(user_id, application_id, snapshot_id, provider_id, model, operation, prompt_hash, snapshot_hash,
+		 master_updated_at, nonce, estimated_tokens_in, estimated_tokens_out, estimated_units,
+		 actual_tokens_in, actual_tokens_out, actual_units, outcome, expires_at, used_at, budget_month)
+		VALUES ($1,$2,$3,'mock','deterministic-v1','tailor_resume',repeat('b',64),repeat('a',64),now(),repeat('c',32),5,2,7,5,2,7,'succeeded',now()+interval '10 minutes',now(),$4)
+		RETURNING id::text`, f.subject, f.appID, snapshotID, month).Scan(&estimateID); err != nil {
+		t.Fatalf("seed AI call: %v", err)
+	}
+	var requestID string
+	if err := db.QueryRowContext(ctx, `INSERT INTO resume_tailor_requests
+		(user_id, application_id, snapshot_id, estimate_id, master_updated_at, provider_id, model, prompt_hash, job_hash)
+		VALUES ($1,$2,$3,$4,now(),'mock','deterministic-v1',repeat('b',64),repeat('a',64)) RETURNING id::text`,
+		f.subject, f.appID, snapshotID, estimateID).Scan(&requestID); err != nil {
+		t.Fatalf("seed tailoring request: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO resume_suggestions (user_id, request_id, position, payload) VALUES ($1,$2,0,'{"type":"add_skill","section":"skills","original":"","proposed":"Go","evidence_refs":["e1"],"matched_keywords":[],"confidence":"low","reason":"Seeded"}'::jsonb)`, f.subject, requestID); err != nil {
+		t.Fatalf("seed suggestion: %v", err)
 	}
 	return f
 }
@@ -234,6 +263,7 @@ type rowCounts struct {
 	applications, events, tasks, jobs, settings, identities, authUsers int
 	providerEmails, payloads, webhookEvents, intakeEvidence            int
 	masterResume, resumeEvidence, jobSnapshots                         int
+	aiConsents, aiBudgets, aiCalls, tailoringRequests, suggestions     int
 }
 
 func countRows(t *testing.T, ctx context.Context, db *sql.DB, f fixture) rowCounts {
@@ -256,6 +286,11 @@ func countRows(t *testing.T, ctx context.Context, db *sql.DB, f fixture) rowCoun
 		{`SELECT count(*) FROM reminder_email_events WHERE job_id = $1 OR provider_email_id = $2`, []any{f.jobID, f.emailID}, &c.webhookEvents},
 		{`SELECT count(*) FROM intake_evidence WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.intakeEvidence},
 		{`SELECT count(*) FROM resume_job_snapshots WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.jobSnapshots},
+		{`SELECT count(*) FROM resume_provider_consents WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.aiConsents},
+		{`SELECT count(*) FROM resume_ai_budgets WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.aiBudgets},
+		{`SELECT count(*) FROM resume_ai_calls WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.aiCalls},
+		{`SELECT count(*) FROM resume_tailor_requests WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.tailoringRequests},
+		{`SELECT count(*) FROM resume_suggestions WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.suggestions},
 		{`SELECT count(*) FROM resume_master WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.masterResume},
 		{`SELECT count(*) FROM resume_evidence_items WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.resumeEvidence},
 	}
@@ -318,6 +353,11 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 	}
 	if len(export.JobSnapshots) != 1 || export.JobSnapshots[0].Text != "Job" {
 		t.Fatalf("job snapshot export: %+v", export.JobSnapshots)
+	}
+	if len(export.AIConsents) != 2 || len(export.AIBudgets) != 2 || len(export.AICalls) != 1 ||
+		len(export.TailoringRequests) != 1 || len(export.Suggestions) != 1 {
+		t.Fatalf("tailoring export omitted rows: consents=%d budgets=%d calls=%d requests=%d suggestions=%d",
+			len(export.AIConsents), len(export.AIBudgets), len(export.AICalls), len(export.TailoringRequests), len(export.Suggestions))
 	}
 	if export.SchemaVersion != ExportSchemaVersion {
 		t.Fatalf("schema version = %d", export.SchemaVersion)

@@ -59,6 +59,7 @@ type drillCounts struct {
 	applications, events, tasks, jobs, settings, identities, authUsers int
 	providerEmails, payloads, webhookEvents, intakeEvidence            int
 	masterResume, resumeEvidence, intakeAliases, jobSnapshots          int
+	aiConsents, aiBudgets, aiCalls, tailoringRequests, suggestions     int
 }
 
 func drillURLs(t *testing.T) (string, string) {
@@ -216,8 +217,39 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string) dril
 		VALUES ($1, 'project', 'Drill evidence')`, o.subject); err != nil {
 		t.Fatalf("seed resume evidence: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO public.resume_job_snapshots (user_id, application_id, source_kind, text, content_hash, char_count) VALUES ($1, $2, 'paste', 'Drill job', repeat('a',64), 9)`, o.subject, o.appID); err != nil {
+	var snapshotID string
+	if err := db.QueryRowContext(ctx, `INSERT INTO public.resume_job_snapshots (user_id, application_id, source_kind, text, content_hash, char_count) VALUES ($1, $2, 'paste', 'Drill job', repeat('a',64), 9) RETURNING id::text`, o.subject, o.appID).Scan(&snapshotID); err != nil {
 		t.Fatalf("seed job snapshot: %v", err)
+	}
+	month := time.Now().UTC().Format("2006-01") + "-01"
+	if _, err := db.ExecContext(ctx, `INSERT INTO public.resume_provider_consents (user_id, provider_id, operation, enabled) VALUES ($1, 'mock', 'tailor_resume', true)`, o.subject); err != nil {
+		t.Fatalf("seed provider consent: %v", err)
+	}
+	var monthDate time.Time
+	if err := db.QueryRowContext(ctx, `SELECT $1::date`, month).Scan(&monthDate); err != nil {
+		t.Fatalf("parse budget month: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO public.resume_ai_budgets (user_id, month, limit_units, spent_units) VALUES ($1, $2, 100, 7)`, o.subject, monthDate); err != nil {
+		t.Fatalf("seed AI budget: %v", err)
+	}
+	var estimateID string
+	if err := db.QueryRowContext(ctx, `INSERT INTO public.resume_ai_calls
+		(user_id, application_id, snapshot_id, provider_id, model, operation, prompt_hash, snapshot_hash,
+		 master_updated_at, nonce, estimated_tokens_in, estimated_tokens_out, estimated_units,
+		 actual_tokens_in, actual_tokens_out, actual_units, outcome, expires_at, used_at, budget_month)
+		VALUES ($1,$2,$3,'mock','deterministic-v1','tailor_resume',repeat('b',64),repeat('a',64),now(),repeat('c',32),5,2,7,5,2,7,'succeeded',now()+interval '10 minutes',now(),$4)
+		RETURNING id::text`, o.subject, o.appID, snapshotID, monthDate).Scan(&estimateID); err != nil {
+		t.Fatalf("seed AI call: %v", err)
+	}
+	var requestID string
+	if err := db.QueryRowContext(ctx, `INSERT INTO public.resume_tailor_requests
+		(user_id, application_id, snapshot_id, estimate_id, master_updated_at, provider_id, model, prompt_hash, job_hash)
+		VALUES ($1,$2,$3,$4,now(),'mock','deterministic-v1',repeat('b',64),repeat('a',64)) RETURNING id::text`,
+		o.subject, o.appID, snapshotID, estimateID).Scan(&requestID); err != nil {
+		t.Fatalf("seed tailoring request: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO public.resume_suggestions (user_id, request_id, position, payload) VALUES ($1,$2,0,'{"type":"add_skill","section":"skills","original":"","proposed":"Go","evidence_refs":["e1"],"matched_keywords":[],"confidence":"low","reason":"Drill"}'::jsonb)`, o.subject, requestID); err != nil {
+		t.Fatalf("seed suggestion: %v", err)
 	}
 	return o
 }
@@ -243,6 +275,11 @@ func countOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) dri
 		{`SELECT count(*) FROM public.intake_evidence WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.intakeEvidence},
 		{`SELECT count(*) FROM public.intake_aliases WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.intakeAliases},
 		{`SELECT count(*) FROM public.resume_job_snapshots WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.jobSnapshots},
+		{`SELECT count(*) FROM public.resume_provider_consents WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.aiConsents},
+		{`SELECT count(*) FROM public.resume_ai_budgets WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.aiBudgets},
+		{`SELECT count(*) FROM public.resume_ai_calls WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.aiCalls},
+		{`SELECT count(*) FROM public.resume_tailor_requests WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.tailoringRequests},
+		{`SELECT count(*) FROM public.resume_suggestions WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.suggestions},
 		{`SELECT count(*) FROM public.resume_master WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.masterResume},
 		{`SELECT count(*) FROM public.resume_evidence_items WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.resumeEvidence},
 	}
@@ -268,6 +305,11 @@ func cleanupOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) {
 		{`DELETE FROM public.application_events WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.tasks WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.resume_job_snapshots WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.resume_suggestions WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.resume_tailor_requests WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.resume_ai_calls WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.resume_ai_budgets WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.resume_provider_consents WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.applications WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.user_notification_settings WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.intake_evidence WHERE user_id = ANY($1::text[])`, o.owners},
@@ -331,7 +373,8 @@ func TestRestoreDrillDeletedAccountDoesNotReturn(t *testing.T) {
 	wantControl := countOwner(t, ctx, source, control)
 	if wantControl.applications == 0 || wantControl.events == 0 || wantControl.jobs == 0 ||
 		wantControl.providerEmails == 0 || wantControl.payloads == 0 || wantControl.webhookEvents == 0 ||
-		wantControl.masterResume == 0 || wantControl.resumeEvidence == 0 {
+		wantControl.masterResume == 0 || wantControl.resumeEvidence == 0 || wantControl.aiConsents == 0 ||
+		wantControl.aiBudgets == 0 || wantControl.aiCalls == 0 || wantControl.tailoringRequests == 0 || wantControl.suggestions == 0 {
 		t.Fatalf("control owner was not seeded in all data tables: %+v", wantControl)
 	}
 
@@ -381,7 +424,8 @@ func TestRestoreDrillDeletedAccountDoesNotReturn(t *testing.T) {
 
 	// Hazard: a plain restore brings the deleted account back in every table.
 	afterNaiveRestore := countOwner(t, ctx, target, deleted)
-	if afterNaiveRestore == (drillCounts{}) || afterNaiveRestore.jobSnapshots != 1 {
+	if afterNaiveRestore == (drillCounts{}) || afterNaiveRestore.jobSnapshots != 1 || afterNaiveRestore.aiConsents != 1 ||
+		afterNaiveRestore.aiBudgets != 1 || afterNaiveRestore.aiCalls != 1 || afterNaiveRestore.tailoringRequests != 1 || afterNaiveRestore.suggestions != 1 {
 		t.Fatalf("R2-05 gap check: naive restore did NOT resurrect the deleted owner (%+v); investigate the backup", afterNaiveRestore)
 	}
 	t.Logf("GAP PROVEN: naive restore resurrected the deleted owner in all data tables (%+v)", afterNaiveRestore)

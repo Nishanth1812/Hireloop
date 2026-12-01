@@ -22,7 +22,7 @@ func TestForwardingAliasExportAndDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if exported.SchemaVersion != 8 || len(exported.ForwardingAliases) != 1 || exported.ForwardingAliases[0].Status != "active" {
+	if exported.SchemaVersion != ExportSchemaVersion || len(exported.ForwardingAliases) != 1 || exported.ForwardingAliases[0].Status != "active" {
 		t.Fatalf("alias export: %+v", exported.ForwardingAliases)
 	}
 	if body := mustMarshalExport(t, exported); strings.Contains(body, hash) || strings.Contains(body, "token_hash") {

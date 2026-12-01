@@ -15,6 +15,7 @@ import (
 	"hireloop/api/internal/identities"
 	"hireloop/api/internal/reminders"
 	"hireloop/api/internal/resend"
+	"hireloop/api/internal/resume"
 	"hireloop/api/internal/tasks"
 )
 
@@ -82,6 +83,12 @@ func NewHandlerWithForwarding(clerkVerifier *clerk.Verifier, identityMapper iden
 	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, resumeStore, newForwarding(aliases, domain, secrets))
 }
 
+// NewHandlerWithForwardingAndTailoring adds the explicitly configured local
+// provider to the production handler. A nil provider keeps generation closed.
+func NewHandlerWithForwardingAndTailoring(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, policy IntakePolicy, resumeStore resumeStore, aliases aliasStore, domain string, secrets []string, provider resume.Provider) http.Handler {
+	return newHandlerWithProvider(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, resumeStore, newForwarding(aliases, domain, secrets), provider)
+}
+
 func NewHandlerWithTasks(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier) http.Handler {
 	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, nil, nil, nil, defaultIntakePolicy(), nil, nil)
 }
@@ -104,6 +111,10 @@ func NewHandlerWithIntakePolicy(clerkVerifier *clerk.Verifier, identityMapper id
 }
 
 func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, intakePolicy IntakePolicy, resumeStore resumeStore, forward *forwarding) http.Handler {
+	return newHandlerWithProvider(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, intakePolicy, resumeStore, forward, nil)
+}
+
+func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, intakePolicy IntakePolicy, resumeStore resumeStore, forward *forwarding, provider resume.Provider) http.Handler {
 	// The CSV slice needs the concrete match/confirm methods. Read-only
 	// preview degrades to no matches when a simple test store is supplied;
 	// confirmation fails closed with 503.
@@ -113,6 +124,7 @@ func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 	reviewStore, _ := intakeStore.(intakeReviewStore)
 	intakeLimiter := newIntakeLimiter(intakePolicy)
 	mux := http.NewServeMux()
+	tailoringStore, _ := resumeStore.(resume.TailoringStore)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte("{\"status\":\"ok\"}\n"))
@@ -325,6 +337,62 @@ func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper,
 		}
 		snapshots, _ := resumeStore.(snapshotStore)
 		writeJobSnapshotGet(w, r, snapshots, u.ID, r.PathValue("id"))
+	})
+	mux.HandleFunc("GET /api/resume/providers", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeTailoringProviders(w, r, tailoringStore, provider, u.ID)
+	})
+	mux.HandleFunc("PUT /api/resume/providers/{provider}/operations/{operation}/consent", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeProviderConsent(w, r, tailoringStore, provider, u.ID, r.PathValue("provider"), r.PathValue("operation"))
+	})
+	mux.HandleFunc("GET /api/resume/budget", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeAIBudgetGet(w, r, tailoringStore, u.ID)
+	})
+	mux.HandleFunc("PUT /api/resume/budget", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeAIBudgetSet(w, r, tailoringStore, u.ID)
+	})
+	mux.HandleFunc("POST /api/resume/tailoring/estimate", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeTailoringEstimate(w, r, tailoringStore, store, provider, u.ID)
+	})
+	mux.HandleFunc("POST /api/resume/tailoring/generate", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeTailoringGenerate(w, r, tailoringStore, store, provider, u.ID)
+	})
+	mux.HandleFunc("GET /api/resume/tailoring/requests", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeTailoringRequestList(w, r, tailoringStore, store, u.ID)
+	})
+	mux.HandleFunc("GET /api/resume/tailoring/requests/{id}", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeTailoringRequestGet(w, r, tailoringStore, u.ID, r.PathValue("id"))
 	})
 
 	// Phase 3 backend foundations. Extraction is offline and never persists.

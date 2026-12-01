@@ -25,14 +25,13 @@ import (
 )
 
 // ExportSchemaVersion is incremented when the export shape changes. Consumers
-// can use it to decide how to read an older archive. Version 2 adds the
-// retained CSV import operation records; version 3 adds the optional,
-// unverified application email on each application; version 4 adds each task's
-// explicit category (an empty string for uncategorized tasks); version 5 adds
-// manual intake evidence (bounded metadata and excerpt, never the raw message);
-// version 6 adds review proposals with their deterministic signals and status;
-// version 7 adds the reviewed master résumé and evidence-library items.
-const ExportSchemaVersion = 9
+// can use it to decide how to read an older archive. Version 2 adds retained
+// CSV import records; version 3 adds application email; version 4 adds task
+// categories; version 5 adds manual intake evidence; version 6 adds review
+// proposals; version 7 adds the reviewed master résumé and evidence; version
+// 8 adds forwarding aliases; version 9 adds job snapshots; version 10 adds
+// tailoring consent, budgets, call records and suggestions.
+const ExportSchemaVersion = 10
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -79,19 +78,24 @@ type ForwardingAliasExport struct {
 
 // Export is the complete account archive; slices are always present and unpaginated.
 type Export struct {
-	JobSnapshots         []resume.JobSnapshot       `json:"job_snapshots"`
-	ForwardingAliases    []ForwardingAliasExport    `json:"forwarding_aliases"`
-	SchemaVersion        int                        `json:"schema_version"`
-	ExportedAt           string                     `json:"exported_at"`
-	Identity             ExportIdentity             `json:"identity"`
-	Applications         []ExportApplication        `json:"applications"`
-	Tasks                []tasks.Task               `json:"tasks"`
-	NotificationSettings []NotificationSetting      `json:"notification_settings"`
-	CSVImportOperations  []CSVImportOperationExport `json:"csv_import_operations"`
-	IntakeEvidence       []intake.Evidence          `json:"intake_evidence"`
-	IntakeProposals      []intake.Proposal          `json:"intake_proposals"`
-	MasterResume         []resume.Master            `json:"master_resume"`
-	ResumeEvidence       []resume.EvidenceItem      `json:"resume_evidence"`
+	JobSnapshots         []resume.JobSnapshot         `json:"job_snapshots"`
+	ForwardingAliases    []ForwardingAliasExport      `json:"forwarding_aliases"`
+	SchemaVersion        int                          `json:"schema_version"`
+	ExportedAt           string                       `json:"exported_at"`
+	Identity             ExportIdentity               `json:"identity"`
+	Applications         []ExportApplication          `json:"applications"`
+	Tasks                []tasks.Task                 `json:"tasks"`
+	NotificationSettings []NotificationSetting        `json:"notification_settings"`
+	CSVImportOperations  []CSVImportOperationExport   `json:"csv_import_operations"`
+	IntakeEvidence       []intake.Evidence            `json:"intake_evidence"`
+	IntakeProposals      []intake.Proposal            `json:"intake_proposals"`
+	MasterResume         []resume.Master              `json:"master_resume"`
+	ResumeEvidence       []resume.EvidenceItem        `json:"resume_evidence"`
+	AIConsents           []resume.ProviderConsent     `json:"ai_consents"`
+	AIBudgets            []resume.AIBudget            `json:"ai_budgets"`
+	AICalls              []resume.AICallExport        `json:"ai_calls"`
+	TailoringRequests    []resume.TailoringRequest    `json:"tailoring_requests"`
+	Suggestions          []resume.TailoringSuggestion `json:"suggestions"`
 }
 
 // ExportApplication embeds the application's fields and adds its full stage
@@ -200,6 +204,11 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		IntakeProposals:      []intake.Proposal{},
 		MasterResume:         []resume.Master{},
 		ResumeEvidence:       []resume.EvidenceItem{},
+		AIConsents:           []resume.ProviderConsent{},
+		AIBudgets:            []resume.AIBudget{},
+		AICalls:              []resume.AICallExport{},
+		TailoringRequests:    []resume.TailoringRequest{},
+		Suggestions:          []resume.TailoringSuggestion{},
 	}
 
 	apps, err := exportApplications(ctx, tx, owners)
@@ -255,6 +264,26 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		return Export{}, err
 	}
 	export.ResumeEvidence, err = resume.ExportEvidence(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.AIConsents, err = resume.ExportProviderConsents(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.AIBudgets, err = resume.ExportAIBudgets(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.AICalls, err = resume.ExportAICalls(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.TailoringRequests, err = resume.ExportTailoringRequests(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.Suggestions, err = resume.ExportSuggestions(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}

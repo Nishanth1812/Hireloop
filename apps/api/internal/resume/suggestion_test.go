@@ -1,6 +1,9 @@
 package resume
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 func TestDecodeAndValidateSuggestions(t *testing.T) {
 	master := Sections{Experience: []Entry{{Title: "Engineer", Details: []string{"Built Go services"}}}}
@@ -25,6 +28,39 @@ func TestDecodeAndValidateSuggestions(t *testing.T) {
 			_, err := DecodeSuggestionBatch([]byte(tt.raw), master, evidence, tt.job)
 			if (err == nil) != tt.ok {
 				t.Fatalf("success = %v, error %v", err == nil, err)
+			}
+		})
+	}
+}
+
+func TestSuggestionAdversarialGoldSet(t *testing.T) {
+	master := Sections{Experience: []Entry{{Title: "Engineer", Details: []string{"Built Go services"}}}}
+	evidence := map[string]EvidenceItem{"owned-evidence": {ID: "owned-evidence", Description: "Built Go services for 10 users", Skills: []string{"Go"}}}
+	base := Suggestion{
+		Type: SuggestRewriteBullet, Section: "experience", Original: "Built Go services",
+		Proposed: "Built Go services", EvidenceRefs: []string{"experience[0].details[0]", "owned-evidence"},
+		MatchedKeywords: []string{"Go"}, Confidence: "medium", Reason: "Matches the role.",
+	}
+	for i := 0; i < 50; i++ {
+		t.Run(fmt.Sprintf("invented-metric-%02d", i), func(t *testing.T) {
+			suggestion := base
+			suggestion.Proposed = fmt.Sprintf("Built Go services for %d teams", 100+i)
+			if err := ValidateBatch(SuggestionBatch{Suggestions: []Suggestion{suggestion}}, master, evidence, "Go engineer"); err == nil {
+				t.Fatal("accepted a metric absent from owned evidence")
+			}
+		})
+		t.Run(fmt.Sprintf("foreign-evidence-%02d", i), func(t *testing.T) {
+			suggestion := base
+			suggestion.EvidenceRefs = []string{fmt.Sprintf("other-owner-%d", i)}
+			if err := ValidateBatch(SuggestionBatch{Suggestions: []Suggestion{suggestion}}, master, evidence, "Go engineer"); err == nil {
+				t.Fatal("accepted an unresolved evidence reference")
+			}
+		})
+		t.Run(fmt.Sprintf("job-only-keyword-%02d", i), func(t *testing.T) {
+			suggestion := base
+			suggestion.MatchedKeywords = []string{fmt.Sprintf("unmatched-%d", i)}
+			if err := ValidateBatch(SuggestionBatch{Suggestions: []Suggestion{suggestion}}, master, evidence, "Go engineer"); err == nil {
+				t.Fatal("accepted a keyword absent from the job and evidence")
 			}
 		})
 	}

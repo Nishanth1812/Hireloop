@@ -374,6 +374,14 @@ func eraseOwner(ctx context.Context, tx *sql.Tx, subject, supabaseID string) err
 		{`DELETE FROM reminder_jobs WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM application_events WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM tasks WHERE user_id = ANY($1::text[])`, []any{owners}},
+		// Tailoring suggestions and their estimate/usage metadata contain
+		// owner-authored résumé text; erase them before their application and
+		// snapshot parents on both Delete and Reconcile.
+		{`DELETE FROM resume_suggestions WHERE user_id = ANY($1::text[])`, []any{owners}},
+		{`DELETE FROM resume_tailor_requests WHERE user_id = ANY($1::text[])`, []any{owners}},
+		{`DELETE FROM resume_ai_calls WHERE user_id = ANY($1::text[])`, []any{owners}},
+		{`DELETE FROM resume_ai_budgets WHERE user_id = ANY($1::text[])`, []any{owners}},
+		{`DELETE FROM resume_provider_consents WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM applications WHERE user_id = ANY($1::text[])`, []any{owners}},
 		// CSV import operation records are idempotency keys, not a second copy
 		// of the applications. They are owner-scoped and must be erased with

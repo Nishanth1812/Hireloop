@@ -134,9 +134,10 @@ func main() {
 	if raw := strings.TrimSpace(os.Getenv("INTAKE_WORKER_SIGNING_KEYS")); raw != "" {
 		signingKeys = strings.Split(raw, ",")
 	}
+	tailoringProvider := resume.ProviderFromConfig(os.Getenv("HIRELOOP_TAILORING_PROVIDER"))
 	server := &http.Server{
 		Addr:              address,
-		Handler:           httpapi.NewHandlerWithForwarding(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, accountClerk, intakeStore, intakePolicy, resumeStore, aliases, os.Getenv("INTAKE_DOMAIN"), signingKeys),
+		Handler:           httpapi.NewHandlerWithForwardingAndTailoring(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, accountClerk, intakeStore, intakePolicy, resumeStore, aliases, os.Getenv("INTAKE_DOMAIN"), signingKeys, tailoringProvider),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("Hireloop API listening on http://%s", server.Addr)

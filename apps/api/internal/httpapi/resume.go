@@ -45,8 +45,12 @@ func resumeFailure(w http.ResponseWriter, err error) {
 		http.Error(w, "résumé record not found", http.StatusNotFound)
 	case errors.Is(err, resume.ErrConflict):
 		http.Error(w, "stale master; reload and confirm the review again", http.StatusConflict)
+	case errors.Is(err, resume.ErrEstimateUsed), errors.Is(err, resume.ErrBudgetExceeded):
+		http.Error(w, "estimate unavailable or budget exceeded", http.StatusConflict)
+	case errors.Is(err, resume.ErrProviderFailure):
+		http.Error(w, "tailoring output could not be validated", http.StatusBadGateway)
 	case errors.Is(err, resume.ErrInvalid), errors.Is(err, resume.ErrTooLarge),
-		errors.Is(err, resume.ErrConfirmRequired):
+		errors.Is(err, resume.ErrConfirmRequired), errors.Is(err, resume.ErrConsentRequired):
 		http.Error(w, "invalid résumé input", http.StatusBadRequest)
 	default:
 		http.Error(w, "résumé unavailable", http.StatusServiceUnavailable)
