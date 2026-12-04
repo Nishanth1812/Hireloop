@@ -314,6 +314,13 @@ func TestTailoringDecisionAndVersionHandlersAreConfirmedAndOwnerScoped(t *testin
 	if w.Code != 200 || store.owner != "verified-owner" || store.versionID != testVersionID || w.Header().Get("Content-Type") != "text/markdown; charset=utf-8" || w.Header().Get("Cache-Control") != "no-store" || w.Body.String() != wantMarkdown {
 		t.Fatalf("markdown status=%d owner=%q id=%q type=%q cache=%q body=%q", w.Code, store.owner, store.versionID, w.Header().Get("Content-Type"), w.Header().Get("Cache-Control"), w.Body.String())
 	}
+
+	w = httptest.NewRecorder()
+	r = httptest.NewRequest("GET", "/api/resume/tailoring/versions/"+testVersionID+"/pdf", nil)
+	writeTailoredVersionPDF(w, r, store, "verified-owner", testVersionID)
+	if w.Code != 200 || store.owner != "verified-owner" || store.versionID != testVersionID || w.Header().Get("Content-Type") != "application/pdf" || w.Header().Get("Content-Disposition") != `attachment; filename="tailored-resume.pdf"` || w.Header().Get("Cache-Control") != "no-store" || !strings.HasPrefix(w.Body.String(), "%PDF-1.4") {
+		t.Fatalf("PDF status=%d owner=%q id=%q type=%q disposition=%q cache=%q body=%q", w.Code, store.owner, store.versionID, w.Header().Get("Content-Type"), w.Header().Get("Content-Disposition"), w.Header().Get("Cache-Control"), w.Body.String()[:min(w.Body.Len(), 20)])
+	}
 }
 
 func TestUnavailableMockFailsClosedButConsentCanBeRevoked(t *testing.T) {

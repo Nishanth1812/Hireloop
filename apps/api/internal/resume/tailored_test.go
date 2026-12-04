@@ -1,6 +1,7 @@
 package resume
 
 import (
+	"bytes"
 	"reflect"
 	"testing"
 )
@@ -75,5 +76,22 @@ func TestRenderTailoredMarkdownIsDeterministic(t *testing.T) {
 	want := "# Résumé\n\n## Summary\nEngineer focused on Go\n\n## Experience\n### Acme\nBackend — 2020–2024\n- Built Go services\n\n## Skills\n- Go\n- SQL\n"
 	if got != want {
 		t.Fatalf("markdown = %q, want %q", got, want)
+	}
+}
+
+func TestRenderTailoredPDFContainsEscapedSelectableText(t *testing.T) {
+	sections := Sections{Summary: `Engineer (Go) \\ résumé`}.Normalize()
+	pdf, err := RenderTailoredPDF(sections)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(pdf, []byte("%PDF-1.4")) || !bytes.HasSuffix(pdf, []byte("%%EOF\n")) {
+		t.Fatalf("invalid PDF envelope: %q", pdf[:min(len(pdf), 20)])
+	}
+	if !bytes.Contains(pdf, []byte(`Engineer \(Go\) \\\\ r`)) {
+		t.Fatal("PDF text did not escape parentheses and backslashes")
+	}
+	if !bytes.Contains(pdf, []byte("/ToUnicode")) || !bytes.Contains(pdf, []byte("<A0> <FF> <00A0>")) || !bytes.Contains(pdf, []byte{0xE9}) {
+		t.Fatal("PDF text is missing a Unicode map for accessible extraction")
 	}
 }

@@ -498,6 +498,28 @@ func writeTailoredVersionMarkdown(w http.ResponseWriter, r *http.Request, store 
 	_, _ = w.Write([]byte(markdown))
 }
 
+func writeTailoredVersionPDF(w http.ResponseWriter, r *http.Request, store resume.TailoringStore, owner, id string) {
+	if store == nil {
+		resumeFailure(w, resume.ErrStoreUnavailable)
+		return
+	}
+	version, err := store.GetTailoredVersion(r.Context(), owner, id)
+	if err != nil {
+		resumeFailure(w, err)
+		return
+	}
+	pdf, err := resume.RenderTailoredPDF(version.Sections)
+	if err != nil {
+		resumeFailure(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", `attachment; filename="tailored-resume.pdf"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(pdf)
+}
+
 func requireOwnedApplication(w http.ResponseWriter, r *http.Request, store applicationReader, owner, id string) bool {
 	if store == nil {
 		resumeFailure(w, resume.ErrStoreUnavailable)

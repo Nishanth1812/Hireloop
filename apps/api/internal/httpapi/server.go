@@ -541,6 +541,13 @@ func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identi
 		}
 		writeTailoredVersionMarkdown(w, r, tailoringStore, u.ID, r.PathValue("id"))
 	})
+	mux.HandleFunc("GET /api/resume/tailoring/versions/{id}/pdf", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		writeTailoredVersionPDF(w, r, tailoringStore, u.ID, r.PathValue("id"))
+	})
 
 	// Phase 3 backend foundations. Extraction is offline and never persists.
 	// A master is saved only with explicit confirmation and the stamp from the
