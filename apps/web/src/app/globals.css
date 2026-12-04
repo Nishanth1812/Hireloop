@@ -334,3 +334,32 @@ h3 { margin-bottom: 8px; font-size: 1rem; }
   .task-actions { width: 100%; }
   .task-button { padding-inline: 5px; font-size: 0.8rem; }
 }
+
+/* Job discovery: listings, badges and the confirm-before-save step. */
+.discovery-panel { margin-top: 22px; padding: 24px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.discovery-panel > h2 { margin-bottom: 7px; }
+.discovery-empty { margin-top: 16px; padding: 14px 16px; border: 1px dashed var(--line); border-radius: 6px; }
+.discovery-empty p { margin: 6px 0 0; }
+.discovery-preferences { margin-top: 20px; }
+.discovery-preferences h3 { margin-bottom: 4px; }
+.discovery-preferences-form .discovery-help { margin: 0; font-size: 0.8rem; }
+.discovery-preferences-form fieldset { display: grid; gap: 8px; margin: 10px 0 0; padding: 12px; border: 1px solid var(--line); border-radius: 6px; }
+.discovery-preferences-form legend { padding: 0 4px; font-size: 0.85rem; font-weight: 700; }
+.discovery-check { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+.discovery-check input { width: 18px; height: 18px; margin: 0; accent-color: var(--focus-ring); cursor: pointer; }
+.discovery-check label { margin: 0; font-size: 0.88rem; font-weight: 600; }
+.discovery-list { list-style: none; margin: 20px 0 0; padding: 0; display: grid; gap: 14px; }
+.discovery-card { padding: 16px 18px; border: 1px solid var(--line); border-radius: 8px; }
+.discovery-card h3 { margin-bottom: 2px; font-size: 1rem; }
+.discovery-card-company { margin: 0; color: var(--muted); font-size: 0.85rem; }
+.discovery-badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
+.discovery-badge { padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 0.75rem; font-weight: 600; }
+.discovery-badge-stale { border-color: var(--error-ink); color: var(--error-ink); }
+.discovery-matches, .discovery-also { margin: 10px 0 0; font-size: 0.85rem; }
+.discovery-matches-label { font-weight: 700; }
+.discovery-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 12px; }
+.discovery-card-actions .button { margin-top: 0; }
+.discovery-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; }
+.discovery-confirm p { flex-basis: 100%; margin: 0; font-size: 0.85rem; }
+.discovery-saved { margin: 0; font-size: 0.85rem; font-weight: 700; color: var(--success-ink); }
+.discovery-cta { margin-left: 4px; }
