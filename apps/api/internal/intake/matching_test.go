@@ -121,17 +121,117 @@ func TestDeadlineOnlyFromExplicitSingleDate(t *testing.T) {
 
 func TestEventTypeRules(t *testing.T) {
 	cases := map[string]string{
-		"please cancel the call":     EventCancellation,
-		"can we reschedule Tuesday":  EventReschedule,
-		"we are pleased to offer":    EventOffer,
-		"unfortunately not proceeding": EventRejection,
-		"your interview slot":        EventInterview,
-		"a quick note":               EventUpdate,
+		"please cancel the call":            EventCancellation,
+		"can we reschedule Tuesday":         EventReschedule,
+		"we are pleased to offer":           EventOffer,
+		"unfortunately not proceeding":      EventRejection,
+		"your interview slot":               EventInterview,
+		"podemos reprogramar la entrevista": EventReschedule,
+		"no avanzaremos con su solicitud":   EventRejection,
+		"votre entretien est confirmé":      EventInterview,
+		"notre entretien a été déplacé":     EventReschedule,
+		"unser Gespräch wurde verschoben":   EventReschedule,
+		"我们不会继续推进":                          EventRejection,
+		"a quick note":                      EventUpdate,
 	}
 	for text, want := range cases {
 		if got := detectEvent(strings.ToLower(text)); got != want {
 			t.Errorf("%q: event = %q, want %q", text, got, want)
 		}
+	}
+}
+
+func TestOfferLanguageAndNegatedRejection(t *testing.T) {
+	if got := detectEvent("we would like to offer you the support engineer position. this note is not a rejection."); got != EventOffer {
+		t.Fatalf("event = %q, want offer", got)
+	}
+	evidence := matchEvidence("Your offer letter is ready in the candidate portal for requisition BY-10101. Sign in to review the terms.")
+	evidence.Subject = "Good news"
+	draft := BuildDraft(evidence, []Candidate{{ID: "by", Company: "Blue Yonder", Role: "Engineer", JobID: "BY-10101"}})
+	if draft.EventType != EventOffer || draft.Confidence != ConfidenceHigh {
+		t.Fatalf("routine offer portal was downgraded: %+v", draft)
+	}
+}
+
+func TestReviewPanelDoesNotMeanInterview(t *testing.T) {
+	if got := detectEvent("we will be in touch after the review panel meets next week"); got != EventUpdate {
+		t.Fatalf("event = %q, want update", got)
+	}
+}
+
+func TestBuildDraftUsesNewestMessageAndIgnoresLegalFooter(t *testing.T) {
+	evidence := matchEvidence("Thanks for confirming. The interview is set for 2026-12-17. Req NW-2201.\n\n-----Original Message-----\nWe are pleased to offer the Backend Engineer role. Req NW-2202 on 2026-12-19.\n\nConfidentiality notice: cancel distribution if you received this in error.")
+	evidence.Subject = "Update"
+	draft := BuildDraft(evidence, []Candidate{{ID: "old", Company: "Northwind", Role: "Backend Engineer", JobID: "NW-2202"}})
+	if draft.EventType != EventInterview {
+		t.Fatalf("event = %q, want interview", draft.EventType)
+	}
+	if draft.Deadline != (Deadline{Precision: "date", Date: "2026-12-17"}) {
+		t.Fatalf("deadline = %+v", draft.Deadline)
+	}
+	if len(draft.Matches) != 0 {
+		t.Fatalf("quoted requisition produced matches: %+v", draft.Matches)
+	}
+}
+
+func TestUntrustedMailNeverUsesRequisitionForHighConfidence(t *testing.T) {
+	candidate := Candidate{ID: "northwind", Company: "Northwind", Role: "Backend Engineer", JobID: "NW-2201", URL: "https://jobs.northwind.test/backend"}
+	cases := []Evidence{
+		{Subject: "Verify your account", FromAddress: "hr@northwind.test.evil.test", Excerpt: "Confirm your identity and sign in to keep your interview active. Requisition NW-2201."},
+		{Subject: "Weekly job alert", FromAddress: "jobs@newsletter.test", Excerpt: "New jobs matching your profile include Backend Engineer (NW-2201). Unsubscribe here."},
+		{Subject: "Limited time offer", FromAddress: "sales@career-course.test", Excerpt: "Get interview-ready with our course. Use coupon NW-2201 at checkout."},
+	}
+	for _, evidence := range cases {
+		draft := BuildDraft(evidence, []Candidate{candidate})
+		if draft.EventType != EventUpdate {
+			t.Errorf("untrusted message event = %q, want update", draft.EventType)
+		}
+		if draft.Confidence == ConfidenceHigh {
+			t.Errorf("untrusted message was high confidence: %+v", draft)
+		}
+		for _, match := range draft.Matches {
+			for _, signal := range match.Signals {
+				if signal.Name == SignalRequisition {
+					t.Errorf("untrusted requisition was trusted: %+v", match.Signals)
+				}
+			}
+		}
+	}
+}
+
+func TestSpecificEvidenceDisambiguatesSiblingApplications(t *testing.T) {
+	evidence := matchEvidence("Northwind would like to interview you for the Backend Engineer II role. Req NW-2202.")
+	evidence.Subject = "Interview invitation"
+	candidates := []Candidate{
+		{ID: "old", Company: "Northwind", Role: "Backend Engineer", JobID: "NW-2201", URL: "https://jobs.northwind.test/old"},
+		{ID: "new", Company: "Northwind", Role: "Backend Engineer II", JobID: "NW-2202", URL: "https://jobs.northwind.test/new"},
+	}
+	draft := BuildDraft(evidence, candidates)
+	if draft.Confidence != ConfidenceHigh || len(draft.Matches) != 1 || draft.Matches[0].ApplicationID != "new" {
+		t.Fatalf("exact requisition did not disambiguate siblings: %+v", draft)
+	}
+
+	evidence.Excerpt = "The team would like to interview you for the Backend Engineer II role."
+	draft = BuildDraft(evidence, candidates)
+	if draft.Confidence != ConfidenceHigh || len(draft.Matches) != 1 || draft.Matches[0].ApplicationID != "new" {
+		t.Fatalf("specific role did not disambiguate siblings: %+v", draft)
+	}
+}
+
+func TestRescheduleSelectsNewDateWithOtherDatesPresent(t *testing.T) {
+	text := "The first panel was 2026-11-20. Move the interview from 2026-12-05 to 2026-12-19. A prior reminder mentions 2026-11-30."
+	deadline, oldDate := detectReschedule(text)
+	if deadline != (Deadline{Precision: "date", Date: "2026-12-19"}) || oldDate != "2026-12-05" {
+		t.Fatalf("reschedule = %+v old date %q", deadline, oldDate)
+	}
+
+	text = "The interview on 2026-12-03 was canceled, but they asked to rebook for 2026-12-10."
+	if got := detectEvent(text); got != EventReschedule {
+		t.Fatalf("event = %q, want reschedule", got)
+	}
+	deadline, oldDate = detectReschedule(text)
+	if deadline != (Deadline{Precision: "date", Date: "2026-12-10"}) || oldDate != "2026-12-03" {
+		t.Fatalf("rebook date = %+v old date %q", deadline, oldDate)
 	}
 }
 
