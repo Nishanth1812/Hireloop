@@ -45,6 +45,8 @@ services:
       - app
       - edge
 
+  # Port 8081 serves /health and the unauthenticated /internal/metrics counters
+  # to the app network only. Do not publish it with ports:.
   worker:
     build:
       context: ./apps/api

@@ -1,5 +1,6 @@
 {$DOMAIN} {
 	encode zstd gzip
+	# Only these paths reach the API. /internal/metrics and the worker's :8081 endpoints are never routed here.
 	@api path /health /api/* /internal/intake/email
 	reverse_proxy @api api:8080
 	reverse_proxy web:3000
