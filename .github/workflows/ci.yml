@@ -144,3 +144,20 @@ jobs:
       - name: Test email worker
         working-directory: apps/email-worker
         run: bun run test
+
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API image
+        working-directory: apps/api
+        run: docker build -f Dockerfile.api -t hireloop-api:ci .
+      - name: Build reminder worker image
+        working-directory: apps/api
+        run: docker build -f Dockerfile.worker -t hireloop-worker:ci .
+      - name: Build web image
+        working-directory: apps/web
+        run: >-
+          docker build -f Dockerfile -t hireloop-web:ci
+          --build-arg NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_ZGV2ZWxvcG1lbnQuY2xlcmsuYWNjb3VudHMuZGV2JA
+          --build-arg HIRELOOP_API_URL=http://api:8080 .

@@ -132,3 +132,13 @@ Missing or invalid tokens return 401; a transient verification failure returns 5
 **Capture retry contract.** `POST /api/intake/evidence` is idempotent per owner using a deterministic dedupe key: a normalized provider Message-ID when present, otherwise a digest of the normalized subject, from address and content hash. Transport-only differences (Date or relay headers, source type, filename, CRLF vs LF) do not create a second row. A repeat returns the existing evidence unchanged, so its retention deadline and review status are never reset and no second proposal or alert is produced. The owner advisory lock and a unique `(user_id, dedupe_key)` index make concurrent captures safe; once retention cleanup physically removes an expired row, the same evidence may be captured again. The response shape and status codes are unchanged; no new field is exposed.
 
 Database access is restricted at both layers: the applications table has row-level security with no direct client policies, the backend role needs its own grants, and every query filters by the authenticated owner. Task data lives in its own additive table with a deadline-shape constraint; its rollback drops only task rows.
+
+## Single-VPS deployment
+
+The root `docker-compose.yml` runs PostgreSQL, the API, reminder worker, web app, and Caddy. The API and worker apply the embedded database migrations at startup. PostgreSQL is private to the Compose network and its data is kept in the `postgres_data` volume. The local `auth.users` table is a compatibility stub for legacy foreign keys; Clerk remains the sign-in provider.
+
+1. Point a DNS name at the VPS and allow inbound TCP ports 80 and 443 (UDP 443 is optional for HTTP/3).
+2. Copy `.env.example` to `.env`, set `DOMAIN`, generate a URL-safe `POSTGRES_PASSWORD` (for example, `openssl rand -hex 32`), and fill in the Clerk publishable, secret, issuer, and JWKS values. Set `RESEND_*` only when email sending or verification is enabled. Forwarding stays disabled until its domain and signing keys are configured.
+3. Start the stack with `docker compose up -d --build`. Caddy obtains and renews HTTPS certificates for `DOMAIN` automatically.
+
+Use `docker compose logs -f api worker` to read service events. Redacted counters are available only inside the Docker network at `api:8080/internal/metrics` and `worker:8081/internal/metrics`; the worker's `/health` endpoint reports stale poll heartbeats, and neither internal endpoint is routed through Caddy. This Compose file does not configure off-site PostgreSQL backups; set those up before relying on the VPS as the only copy of user data.

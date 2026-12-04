@@ -1,0 +1,107 @@
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hireloop}
+      POSTGRES_USER: ${POSTGRES_USER:-hireloop}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./ops/postgres/init.sql:/docker-entrypoint-initdb.d/00-auth.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - app
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile.api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-hireloop}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-hireloop}?sslmode=disable
+      HIRELOOP_API_ADDR: ${HIRELOOP_API_ADDR:-0.0.0.0:8080}
+      CLERK_ISSUER: ${CLERK_ISSUER:-}
+      CLERK_JWKS_URL: ${CLERK_JWKS_URL:-}
+      CLERK_AUTHORIZED_PARTIES: ${CLERK_AUTHORIZED_PARTIES:-}
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM: ${RESEND_FROM:-}
+      RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
+      HIRELOOP_INTAKE_ENABLED: ${HIRELOOP_INTAKE_ENABLED:-true}
+      INTAKE_DOMAIN: ${INTAKE_DOMAIN:-}
+      INTAKE_WORKER_SIGNING_KEYS: ${INTAKE_WORKER_SIGNING_KEYS:-}
+      HIRELOOP_TAILORING_PROVIDER: ${HIRELOOP_TAILORING_PROVIDER:-}
+      HIRELOOP_JOB_FETCH_ALLOWLIST: ${HIRELOOP_JOB_FETCH_ALLOWLIST:-}
+    networks:
+      - app
+      - edge
+
+  worker:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile.worker
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-hireloop}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-hireloop}?sslmode=disable
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:-}
+      RESEND_ENABLED: ${RESEND_ENABLED:-false}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM: ${RESEND_FROM:-}
+    networks:
+      - app
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:?Set NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY in .env}
+        HIRELOOP_API_URL: ${HIRELOOP_API_URL:-http://api:8080}
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:?Set NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY in .env}
+    networks:
+      - app
+      - edge
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+      - web
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - edge
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  app:
+  edge:
