@@ -1,16 +1,19 @@
 package emailidentities
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"hireloop/api/internal/monitoring"
 	"hireloop/api/internal/resend"
 )
 
@@ -175,6 +178,11 @@ func TestServiceDoesNotCreateIdentityWithoutResend(t *testing.T) {
 }
 
 func TestServiceDoesNotExposeProviderFailureDetails(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	before, _ := monitoring.Snapshot()
 	store := newMemoryStore()
 	sender := &captureSender{err: errors.New("provider response included sensitive details")}
 	service := NewService(store, sender, "noreply@example.com")
@@ -187,6 +195,19 @@ func TestServiceDoesNotExposeProviderFailureDetails(t *testing.T) {
 	}
 	if code := codePattern.FindString(sender.messages[0].Text); code != "" && strings.Contains(err.Error(), code) {
 		t.Fatalf("verification code leaked: %v", err)
+	}
+	logged := output.String()
+	if !strings.Contains(logged, "event=email_verification_send_failed reason=provider_error") {
+		t.Fatalf("missing redacted send failure event: %q", logged)
+	}
+	for _, sensitive := range []string{"person@example.com", codeFromMessage(t, sender.messages[0]), "sensitive details"} {
+		if strings.Contains(logged, sensitive) {
+			t.Fatalf("verification send log leaked %q: %q", sensitive, logged)
+		}
+	}
+	after, _ := monitoring.Snapshot()
+	if after["email_verification_send_failed"] != before["email_verification_send_failed"]+1 {
+		t.Fatalf("send failure counter = %d, want %d", after["email_verification_send_failed"], before["email_verification_send_failed"]+1)
 	}
 }
 

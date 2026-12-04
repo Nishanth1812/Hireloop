@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"hireloop/api/internal/monitoring"
 )
 
 func TestBackoffDoublesAndCaps(t *testing.T) {
@@ -93,6 +95,67 @@ func TestWorkerEmitsRedactedAccountDeletionAlertEvent(t *testing.T) {
 		t.Fatalf("retry log %q does not contain the stable alert event", got)
 	} else if strings.Contains(got, "sensitive details") {
 		t.Fatalf("retry log leaked provider error details: %q", got)
+	}
+}
+
+func TestWorkerHeartbeatTracksLivenessWithoutSensitiveFields(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	before, _ := monitoring.Snapshot()
+	worker := NewWorker(nil, Config{})
+	if worker.Alive() {
+		t.Fatal("worker is live before its first poll heartbeat")
+	}
+	worker.heartbeat()
+	if !worker.Alive() {
+		t.Fatal("worker is not live after a poll heartbeat")
+	}
+	if got := output.String(); got != "" {
+		t.Fatalf("heartbeat must not log per poll: %q", got)
+	}
+	after, beats := monitoring.Snapshot()
+	if after["reminder_heartbeat"] != before["reminder_heartbeat"]+1 || beats["reminder"].IsZero() {
+		t.Fatalf("heartbeat state = %d at %v", after["reminder_heartbeat"], beats["reminder"])
+	}
+}
+
+func TestWorkerRunEmitsHeartbeatAfterPoll(t *testing.T) {
+	worker := NewWorker(nil, Config{PollInterval: time.Millisecond, CleanupInterval: time.Hour})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := worker.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !worker.Alive() {
+		t.Fatal("poll loop did not emit a live heartbeat")
+	}
+}
+
+func TestReminderDispatchFailureEventIsRedactedAndCounted(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	before, _ := monitoring.Snapshot()
+	job := Job{
+		ID: "private-job-id", UserID: "private-owner-id", TaskID: "private-task-id",
+		ReminderTiming: Timing24hBefore, RetryCount: 2,
+	}
+	recordDispatchFailure(job, OutcomeFailed)
+	got := output.String()
+	if !strings.Contains(got, "event=reminder_dispatch_failed outcome=failed timing=24h_before attempt=3") {
+		t.Fatalf("dispatch failure event missing: %q", got)
+	}
+	for _, sensitive := range []string{"private-job-id", "private-owner-id", "private-task-id", "email@example.test", "resume text", "alias-token", "verification-code"} {
+		if strings.Contains(got, sensitive) {
+			t.Fatalf("dispatch event leaked %q: %q", sensitive, got)
+		}
+	}
+	after, _ := monitoring.Snapshot()
+	if after["reminder_dispatch_failed"] != before["reminder_dispatch_failed"]+1 {
+		t.Fatalf("dispatch failure counter = %d", after["reminder_dispatch_failed"])
 	}
 }
 

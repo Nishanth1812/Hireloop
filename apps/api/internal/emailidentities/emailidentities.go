@@ -9,11 +9,13 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"log"
 	"net/mail"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"hireloop/api/internal/monitoring"
 	"hireloop/api/internal/resend"
 )
 
@@ -152,6 +154,12 @@ func (s *Service) start(ctx context.Context, owner, email, label string) (Identi
 	}
 	result, err := s.sender.Send(ctx, "email-identity-"+hex.EncodeToString(digest[:]), message)
 	if err != nil || result.Status != resend.StatusAccepted {
+		reason := "provider_rejected"
+		if err != nil {
+			reason = "provider_error"
+		}
+		monitoring.Count("email_verification_send_failed")
+		log.Printf("event=email_verification_send_failed reason=%s", reason)
 		// Provider errors are deliberately discarded so neither logs nor API
 		// responses can accidentally include the recipient or verification code.
 		return Identity{}, ErrDelivery

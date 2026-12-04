@@ -6,7 +6,10 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"sync/atomic"
 	"time"
+
+	"hireloop/api/internal/monitoring"
 )
 
 // Worker claims due reminder jobs and dispatches them through the Dispatcher.
@@ -22,6 +25,7 @@ type Worker struct {
 	dispatcher Dispatcher
 	cfg        Config
 	now        func() time.Time
+	lastBeat   atomic.Int64
 }
 
 // Config holds the worker's bounds and its delivery-adapter boundary.
@@ -80,6 +84,23 @@ func NewWorker(store *Store, cfg Config) *Worker {
 // leases, dispatches or exhausts work.
 func (w *Worker) Ready() bool { return w.dispatcher != nil }
 
+// Alive reports whether the poll loop emitted a recent heartbeat.
+func (w *Worker) Alive() bool {
+	maxAge := 3 * w.cfg.PollInterval
+	if maxAge < 15*time.Second {
+		maxAge = 15 * time.Second
+	}
+	last := w.lastBeat.Load()
+	return last != 0 && time.Since(time.Unix(0, last)) <= maxAge
+}
+
+func (w *Worker) heartbeat() {
+	now := time.Now().UTC()
+	w.lastBeat.Store(now.UnixNano())
+	// Heartbeats are counters only: a log line per poll would flood the logs.
+	monitoring.Heartbeat("reminder", now)
+}
+
 func (c *Config) normalize() {
 	if c.PollInterval <= 0 {
 		c.PollInterval = time.Second
@@ -135,6 +156,7 @@ func (w *Worker) Run(ctx context.Context) error {
 				}
 				return err
 			}
+			w.heartbeat()
 		case <-cleanupTicker.C:
 			w.runCleanup(ctx)
 		case <-deletionTicker.C:
@@ -155,8 +177,7 @@ func (w *Worker) runCleanup(ctx context.Context) {
 	var deletedPayloads, deletedEvents int
 	err := w.store.DB.QueryRowContext(ctx, `SELECT * FROM cleanup_reminder_retention()`).Scan(&deletedPayloads, &deletedEvents)
 	if err != nil {
-		// Redact any potential PII from the error message
-		log.Printf("retention cleanup failed (will retry next interval): %v", err)
+		w.logCleanupFailure("reminders")
 	} else if deletedPayloads > 0 || deletedEvents > 0 {
 		log.Printf("retention cleanup: deleted %d payloads, %d pending events", deletedPayloads, deletedEvents)
 	}
@@ -166,7 +187,7 @@ func (w *Worker) runCleanup(ctx context.Context) {
 	// interval; it must never stop the worker.
 	var deletedOperations int
 	if err := w.store.DB.QueryRowContext(ctx, `SELECT cleanup_csv_import_operations()`).Scan(&deletedOperations); err != nil {
-		log.Printf("csv import retention cleanup failed (will retry next interval): %v", err)
+		w.logCleanupFailure("csv_imports")
 	} else if deletedOperations > 0 {
 		log.Printf("csv import retention cleanup: deleted %d operation records", deletedOperations)
 	}
@@ -176,12 +197,21 @@ func (w *Worker) runCleanup(ctx context.Context) {
 	// deletion; failures are logged without text and retried next interval.
 	var deletedEvidence int
 	if err := w.store.DB.QueryRowContext(ctx, `SELECT cleanup_intake_evidence_retention()`).Scan(&deletedEvidence); err != nil {
-		log.Printf("intake evidence retention cleanup failed (will retry next interval): %v", err)
-		return
-	}
-	if deletedEvidence > 0 {
+		w.logCleanupFailure("intake_evidence")
+	} else if deletedEvidence > 0 {
 		log.Printf("intake evidence retention cleanup: deleted %d expired captures", deletedEvidence)
 	}
+	var deletedRequestEvents int
+	if err := w.store.DB.QueryRowContext(ctx, `SELECT cleanup_intake_request_events()`).Scan(&deletedRequestEvents); err != nil {
+		w.logCleanupFailure("intake_request_events")
+	} else if deletedRequestEvents > 0 {
+		log.Printf("event=intake_request_cleanup_completed count=%d", deletedRequestEvents)
+	}
+}
+
+func (w *Worker) logCleanupFailure(name string) {
+	monitoring.Count("retention_cleanup_failed_" + name)
+	log.Printf("event=retention_cleanup_failed cleanup=%s", name)
 }
 
 // RetryDeletionsOnce attempts one bounded batch of eligible account deletions.
@@ -196,6 +226,7 @@ func (w *Worker) RetryDeletionsOnce(ctx context.Context) {
 		// Use a stable, redacted event for log-based alerting; the underlying
 		// error may contain provider or database details.
 		log.Printf("event=account_deletion_retry_failed retry=next_interval")
+		monitoring.Count("account_deletion_retry_failed")
 		return
 	}
 	if completed > 0 {
@@ -280,7 +311,37 @@ func (w *Worker) dispatchOne(ctx context.Context, job Job) error {
 		Title:          title,
 		Version:        current.DeliveryVersion,
 	})
+	recordDispatchFailure(current, outcome)
 	return w.store.RecordDelivery(ctx, current.ID, current.LeaseToken, w.applyOutcome(current, outcome))
+}
+
+func recordDispatchFailure(job Job, outcome Outcome) {
+	label := "unknown"
+	switch outcome {
+	case OutcomeDelivered, OutcomeAccepted:
+		return
+	case OutcomeFailed:
+		label = "failed"
+	case OutcomeUncertain:
+		label = "uncertain"
+	case OutcomePermanent:
+		label = "permanent"
+	}
+	timing := "unknown"
+	switch job.ReminderTiming {
+	case TimingAtDeadline:
+		timing = "at_deadline"
+	case Timing2hBefore:
+		timing = "2h_before"
+	case Timing24hBefore:
+		timing = "24h_before"
+	case TimingDayBeforeApprox:
+		timing = "day_before_approx"
+	case TimingMorningOfApprox:
+		timing = "morning_of_approx"
+	}
+	monitoring.Count("reminder_dispatch_failed")
+	log.Printf("event=reminder_dispatch_failed outcome=%s timing=%s attempt=%d", label, timing, job.RetryCount+1)
 }
 
 // RecordCallback applies an asynchronous provider callback to the job and

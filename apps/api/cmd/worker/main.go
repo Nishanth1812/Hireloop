@@ -16,15 +16,18 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"hireloop/api/db/migrations"
 	"hireloop/api/internal/accounts"
 	"hireloop/api/internal/clerk"
+	"hireloop/api/internal/monitoring"
 	"hireloop/api/internal/reminders"
 	"hireloop/api/internal/resend"
 
@@ -71,6 +74,13 @@ func main() {
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	healthServer := &http.Server{Addr: ":8081", Handler: workerHealthHandler(worker), ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := healthServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("event=worker_health_server_failed")
+		}
+	}()
+	defer healthServer.Close()
 	if dispatcher == nil {
 		log.Printf("Hireloop reminder worker running with sending disabled: set RESEND_ENABLED=true with RESEND_API_KEY and RESEND_FROM to dispatch")
 	} else {
@@ -80,6 +90,19 @@ func main() {
 		log.Fatal(err)
 	}
 	log.Printf("Hireloop reminder worker stopped")
+}
+
+func workerHealthHandler(worker interface{ Alive() bool }) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+		if !worker.Alive() {
+			http.Error(w, "worker heartbeat stale", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.Handle("GET /internal/metrics", monitoring.Handler())
+	return mux
 }
 
 // newResendDispatcher returns the Resend dispatcher when real sending is
