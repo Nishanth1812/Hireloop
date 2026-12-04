@@ -91,6 +91,9 @@ type Props = {
   evidenceOpen?: boolean;
   onOpenEvidence?: () => void;
   evidencePanel?: ReactNode;
+  discoveryOpen?: boolean;
+  onOpenDiscovery?: () => void;
+  discoveryPanel?: ReactNode;
 };
 
 export function ApplicationDashboard({
@@ -105,6 +108,7 @@ export function ApplicationDashboard({
   reviewOpen, onOpenReview, reviewPanel,
   resumeOpen = false, onOpenResume, resumePanel,
   evidenceOpen = false, onOpenEvidence, evidencePanel,
+  discoveryOpen = false, onOpenDiscovery, discoveryPanel,
 }: Props) {
   // The list total respects every active filter; stage counts span all stages.
   const total = result.total;
@@ -213,6 +217,17 @@ export function ApplicationDashboard({
         >
           Evidence library
         </button>
+        <button
+          className="button quiet discovery-cta"
+          type="button"
+          disabled={captureUnavailable}
+          aria-expanded={discoveryOpen}
+          aria-controls="discovery-panel-container"
+          aria-describedby={captureUnavailable ? "discovery-disabled" : undefined}
+          onClick={onOpenDiscovery}
+        >
+          Job discovery
+        </button>
         {captureUnavailable && (
           <>
             <span id="add-application-disabled" className="visually-hidden">Close the current form before adding an application.</span>
@@ -221,6 +236,7 @@ export function ApplicationDashboard({
             <span id="review-disabled" className="visually-hidden">Close the current form before reviewing updates.</span>
             <span id="resume-disabled" className="visually-hidden">Close the current form before editing the master résumé.</span>
             <span id="evidence-disabled" className="visually-hidden">Close the current form before editing the evidence library.</span>
+            <span id="discovery-disabled" className="visually-hidden">Close the current form before opening job discovery.</span>
           </>
         )}
       </section>
@@ -254,6 +270,7 @@ export function ApplicationDashboard({
       {reviewOpen && <div id="review-panel-container">{reviewPanel}</div>}
       {resumeOpen && <div id="resume-panel-container">{resumePanel}</div>}
       {evidenceOpen && <div id="evidence-panel-container">{evidencePanel}</div>}
+      {discoveryOpen && <div id="discovery-panel-container">{discoveryPanel}</div>}
 
       {error && <p className="message error-message" role="alert">{error}</p>}
       {notice && <p className="message success-message" role="status">{notice}</p>}

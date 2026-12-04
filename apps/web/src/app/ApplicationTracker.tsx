@@ -52,6 +52,8 @@ import { IntakePanel } from "./_components/IntakePanel";
 import { ReviewInboxPanel } from "./_components/ReviewInboxPanel";
 import { MasterResumePanel } from "./_components/MasterResumePanel";
 import { EvidenceLibraryPanel } from "./_components/EvidenceLibraryPanel";
+import { DiscoveryPanel } from "./_components/DiscoveryPanel";
+import { listDiscovery, saveDiscoveryListing, saveDiscoveryPreferences } from "@/lib/discovery";
 import { SignInPanel } from "./_components/SignInPanel";
 
 const noFilters: ApplicationFilters = { q: "", status: "", channel: "" };
@@ -169,6 +171,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
   // open, unconfirmed master or unsubmitted item never crosses accounts.
   const [resumeOpen, setResumeOpen] = useState(false);
   const [evidenceOpen, setEvidenceOpen] = useState(false);
+  const [discoveryOpen, setDiscoveryOpen] = useState(false);
 
   async function sessionToken(): Promise<string> {
     const token = await session?.getToken();
@@ -819,6 +822,17 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     />
   ) : null;
 
+  // Discovery saves go through the same confirm-and-save path as the tracker; the
+  // tracker reloads afterwards so the new SAVED entry is visible at once.
+  const discoveryPanel = discoveryOpen ? (
+    <DiscoveryPanel
+      load={async () => listDiscovery(await sessionToken())}
+      savePreferences={async (input) => saveDiscoveryPreferences(await sessionToken(), input)}
+      saveListing={async (id) => saveDiscoveryListing(await sessionToken(), id)}
+      onSaved={() => reload()}
+    />
+  ) : null;
+
   return <ApplicationDashboard
     email={session.user.emailAddresses[0]?.emailAddress ?? ""}
     result={result}
@@ -889,5 +903,8 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     evidenceOpen={evidenceOpen}
     onOpenEvidence={() => setEvidenceOpen(true)}
     evidencePanel={evidencePanel}
+    discoveryOpen={discoveryOpen}
+    onOpenDiscovery={() => setDiscoveryOpen(true)}
+    discoveryPanel={discoveryPanel}
   />;
 }
