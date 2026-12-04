@@ -106,6 +106,8 @@ func publicIP(ip net.IP) bool {
 	var blocked = []string{
 		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24",
 		"198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "2001:db8::/32",
+		// IPv4-compatible and NAT64/6to4 forms can route to private IPv4 hosts.
+		"::/96", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "100::/64", "2001::/23", "3fff::/20",
 	}
 	for _, block := range blocked {
 		_, network, _ := net.ParseCIDR(block)

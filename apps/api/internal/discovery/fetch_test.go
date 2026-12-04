@@ -52,3 +52,14 @@ func TestSafeClientRejectsRedirectToUnlistedHost(t *testing.T) {
 		t.Fatal("redirect to an unlisted host was allowed")
 	}
 }
+
+func TestPublicIPRejectsEmbeddedAndReservedIPv6(t *testing.T) {
+	for _, raw := range []string{"64:ff9b::a00:1", "64:ff9b:1::1", "2002:a00:1::1", "::a00:1", "100::1", "2001:db8::1", "3fff::1", "::ffff:10.0.0.1"} {
+		if publicIP(net.ParseIP(raw)) {
+			t.Fatalf("publicIP(%s) = true, want false", raw)
+		}
+	}
+	if !publicIP(net.ParseIP("2606:4700:4700::1111")) || !publicIP(net.ParseIP("8.8.8.8")) {
+		t.Fatal("public addresses rejected")
+	}
+}
