@@ -275,7 +275,7 @@ func pinnedJobTransport(host string, ips []net.IPAddr) http.RoundTripper {
 }
 
 func extractJobHTML(input string) string {
-	lower := strings.ToLower(input)
+	lower := asciiLower(input)
 	var text strings.Builder
 	for i := 0; i < len(input); {
 		if strings.HasPrefix(input[i:], "<!--") {
@@ -350,4 +350,15 @@ func parseJobHTMLTag(input string, start int) (int, string, bool, bool) {
 		}
 	}
 	return 0, "", false, false
+}
+
+// asciiLower keeps byte offsets aligned with input; strings.ToLower can change length.
+func asciiLower(input string) string {
+	b := []byte(input)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
