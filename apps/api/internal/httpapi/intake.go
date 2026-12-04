@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"sync"
 	"time"
 
 	"hireloop/api/internal/intake"
+	"hireloop/api/internal/monitoring"
 )
 
 // The submitted text is bounded to 100 KB by the intake parser. JSON escaping
@@ -42,14 +44,20 @@ func defaultIntakePolicy() IntakePolicy {
 // intakeLimiter is a fixed-window counter keyed by the verified owner, never
 // by a request field or IP address. It consumes no user content and logs none.
 type intakeLimiter struct {
-	mu     sync.Mutex
-	now    func() time.Time
-	window time.Duration
-	limit  int
-	hits   map[string][]time.Time
+	mu      sync.Mutex
+	now     func() time.Time
+	window  time.Duration
+	limit   int
+	purpose string
+	shared  intake.RequestRateStore
+	hits    map[string][]time.Time
 }
 
 func newIntakeLimiter(policy IntakePolicy) *intakeLimiter {
+	return newScopedIntakeLimiter(policy, "manual_capture", nil)
+}
+
+func newScopedIntakeLimiter(policy IntakePolicy, purpose string, shared intake.RequestRateStore) *intakeLimiter {
 	now := policy.Now
 	if now == nil {
 		now = time.Now
@@ -59,22 +67,36 @@ func newIntakeLimiter(policy IntakePolicy) *intakeLimiter {
 		window = time.Minute
 	}
 	return &intakeLimiter{
-		now:    now,
-		window: window,
-		limit:  policy.Limit,
-		hits:   make(map[string][]time.Time),
+		now:     now,
+		window:  window,
+		limit:   policy.Limit,
+		purpose: purpose,
+		shared:  shared,
+		hits:    make(map[string][]time.Time),
 	}
 }
 
 func (l *intakeLimiter) allow(owner string) bool {
+	allowed, err := l.allowRequest(context.Background(), owner, nil)
+	return err == nil && allowed
+}
+
+func (l *intakeLimiter) allowRequest(ctx context.Context, owner string, key []byte) (bool, error) {
+	if l.limit <= 0 {
+		return true, nil
+	}
+	if l.shared != nil {
+		return l.shared.AllowIntakeRequest(ctx, owner, l.purpose, key, l.limit, l.window)
+	}
+	return l.allowInProcess(owner + "\x00" + l.purpose + "\x00" + string(key)), nil
+}
+
+func (l *intakeLimiter) allowInProcess(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.limit <= 0 {
-		return true
-	}
 	now := l.now()
 	cutoff := now.Add(-l.window)
-	times := l.hits[owner]
+	times := l.hits[key]
 	kept := times[:0]
 	for _, t := range times {
 		if t.After(cutoff) {
@@ -82,7 +104,7 @@ func (l *intakeLimiter) allow(owner string) bool {
 		}
 	}
 	if len(kept) >= l.limit {
-		l.hits[owner] = kept
+		l.hits[key] = kept
 		return false
 	}
 	if len(l.hits) >= maxIntakeTrackedOwners && len(kept) == 0 {
@@ -91,8 +113,13 @@ func (l *intakeLimiter) allow(owner string) bool {
 			return false
 		}
 	}
-	l.hits[owner] = append(kept, now)
+	l.hits[key] = append(kept, now)
 	return true
+}
+
+func recordIntakeRejection(reason string) {
+	monitoring.Count("intake_rejected_" + reason)
+	log.Printf("event=intake_rejected reason=%s", reason)
 }
 
 func (l *intakeLimiter) prune(cutoff time.Time) {
@@ -123,6 +150,7 @@ func decodeIntakeRequest(w http.ResponseWriter, r *http.Request, target any) boo
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, intakeJSONBodyLimit))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(target) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+		recordIntakeRejection("invalid_request")
 		http.Error(w, "invalid intake request", http.StatusBadRequest)
 		return false
 	}
@@ -137,16 +165,26 @@ func writeIntakeCapture(w http.ResponseWriter, r *http.Request, store intakeStor
 		http.Error(w, "intake unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if limiter != nil && !limiter.allow(owner) {
-		w.Header().Set("Retry-After", strconv.Itoa(int(limiter.window.Seconds())))
-		http.Error(w, "too many intake captures; try again later", http.StatusTooManyRequests)
-		return
+	if limiter != nil {
+		allowed, err := limiter.allowRequest(r.Context(), owner, nil)
+		if err != nil {
+			recordIntakeRejection("rate_limit_unavailable")
+			http.Error(w, "intake unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if !allowed {
+			recordIntakeRejection("rate_limited")
+			w.Header().Set("Retry-After", strconv.Itoa(int(limiter.window.Seconds())))
+			http.Error(w, "too many intake captures; try again later", http.StatusTooManyRequests)
+			return
+		}
 	}
 	var in intake.Input
 	if !decodeIntakeRequest(w, r, &in) {
 		return
 	}
 	if in.SourceType == intake.SourceTypeForwarded {
+		recordIntakeRejection("invalid_source_type")
 		http.Error(w, "invalid intake content", http.StatusBadRequest)
 		return
 	}
@@ -154,10 +192,13 @@ func writeIntakeCapture(w http.ResponseWriter, r *http.Request, store intakeStor
 	if err != nil {
 		switch {
 		case errors.Is(err, intake.ErrTooLarge):
+			recordIntakeRejection("content_too_large")
 			http.Error(w, "content exceeds the 100 KB limit", http.StatusBadRequest)
 		case errors.Is(err, intake.ErrInvalid):
+			recordIntakeRejection("invalid_content")
 			http.Error(w, "invalid intake content", http.StatusBadRequest)
 		default:
+			recordIntakeRejection("storage_unavailable")
 			http.Error(w, "intake unavailable", http.StatusServiceUnavailable)
 		}
 		return

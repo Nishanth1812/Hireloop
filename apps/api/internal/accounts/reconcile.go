@@ -399,6 +399,7 @@ func eraseOwner(ctx context.Context, tx *sql.Tx, subject, supabaseID string) err
 		// Manual intake evidence is owner-scoped and holds a bounded excerpt;
 		// it must be erased on both Delete and Reconcile like all other data.
 		{`DELETE FROM intake_evidence WHERE user_id = ANY($1::text[])`, []any{owners}},
+		{`DELETE FROM intake_request_events WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM intake_aliases WHERE user_id = ANY($1::text[])`, []any{owners}},
 		// Reviewed résumé and evidence-library rows are user-authored and
 		// owner-scoped. Both Delete and Reconcile must erase them for every

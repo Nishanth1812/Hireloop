@@ -88,6 +88,10 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string, many
 			`INSERT INTO application_email_identity_sends (user_id, sent_at) VALUES ($1, now())`, owner); err != nil {
 			t.Fatalf("seed application email send record: %v", err)
 		}
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO intake_request_events (user_id, event_type, bucket_hash) VALUES ($1, 'rate_limit', decode(repeat('ab', 32), 'hex'))`, owner); err != nil {
+			t.Fatalf("seed intake request event: %v", err)
+		}
 	}
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -104,6 +108,9 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string, many
 		}
 		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM application_email_identity_sends WHERE user_id = ANY($1::text[])`, f.owners); err != nil {
 			t.Errorf("cleanup application email send records: %v", err)
+		}
+		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM intake_request_events WHERE user_id = ANY($1::text[])`, f.owners); err != nil {
+			t.Errorf("cleanup intake request events: %v", err)
 		}
 		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM intake_evidence WHERE user_id = ANY($1::text[])`, f.owners); err != nil {
 			t.Errorf("cleanup intake evidence: %v", err)
@@ -289,6 +296,7 @@ type rowCounts struct {
 	emailIdentities                                                    int
 	emailIdentitySends                                                 int
 	providerEmails, payloads, webhookEvents, intakeEvidence            int
+	intakeRequestEvents                                                int
 	masterResume, resumeEvidence, jobSnapshots                         int
 	aiConsents, aiBudgets, aiCalls, tailoringRequests, suggestions     int
 	suggestionDecisions, tailoredVersions                              int
@@ -315,6 +323,7 @@ func countRows(t *testing.T, ctx context.Context, db *sql.DB, f fixture) rowCoun
 		{`SELECT count(*) FROM reminder_delivery_payloads WHERE job_id = $1`, []any{f.jobID}, &c.payloads},
 		{`SELECT count(*) FROM reminder_email_events WHERE job_id = $1 OR provider_email_id = $2`, []any{f.jobID, f.emailID}, &c.webhookEvents},
 		{`SELECT count(*) FROM intake_evidence WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.intakeEvidence},
+		{`SELECT count(*) FROM intake_request_events WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.intakeRequestEvents},
 		{`SELECT count(*) FROM resume_job_snapshots WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.jobSnapshots},
 		{`SELECT count(*) FROM resume_provider_consents WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.aiConsents},
 		{`SELECT count(*) FROM resume_ai_budgets WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.aiBudgets},
@@ -890,6 +899,10 @@ func TestConcurrentOwnerWriteCannotOutliveDeletion(t *testing.T) {
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO application_email_identity_sends (user_id) VALUES ($1)`, f.subject); err == nil {
 		t.Fatal("email identity send record after deletion was accepted")
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO intake_request_events (user_id, event_type, bucket_hash) VALUES ($1, 'rate_limit', decode(repeat('ab', 32), 'hex'))`, f.subject); err == nil {
+		t.Fatal("intake request event after deletion was accepted")
 	}
 }
 

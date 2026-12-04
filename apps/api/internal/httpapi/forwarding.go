@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"hireloop/api/internal/intake"
+	"hireloop/api/internal/monitoring"
 )
 
 type aliasStore interface {
@@ -68,7 +70,20 @@ func (v *forwardVerifier) verify(r *http.Request, body []byte) bool {
 	return valid == 1
 }
 func (v *forwardVerifier) claim(ts string, body []byte) bool {
-	sum := sha256.Sum256(append(append([]byte(ts), '.'), body...))
+	return v.claimHash(forwardedRequestHash(ts, body))
+}
+
+func forwardedRequestHash(ts string, body []byte) []byte {
+	hash := sha256.New()
+	_, _ = hash.Write([]byte(ts))
+	_, _ = hash.Write([]byte{'.'})
+	_, _ = hash.Write(body)
+	return hash.Sum(nil)
+}
+
+func (v *forwardVerifier) claimHash(hash []byte) bool {
+	var sum [sha256.Size]byte
+	copy(sum[:], hash)
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	now := v.now()
@@ -85,7 +100,12 @@ func (v *forwardVerifier) claim(ts string, body []byte) bool {
 }
 
 func (v *forwardVerifier) release(ts string, body []byte) {
-	sum := sha256.Sum256(append(append([]byte(ts), '.'), body...))
+	v.releaseHash(forwardedRequestHash(ts, body))
+}
+
+func (v *forwardVerifier) releaseHash(hash []byte) {
+	var sum [sha256.Size]byte
+	copy(sum[:], hash)
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	delete(v.seen, sum)
@@ -113,17 +133,31 @@ func newForwarding(store aliasStore, domain string, secrets []string) *forwardin
 		}
 		keys = append(keys, b)
 	}
-	return &forwarding{aliases: store, domain: domain, verifier: newForwardVerifier(keys, nil), aliasLimit: newIntakeLimiter(defaultIntakePolicy()), mailLimit: newIntakeLimiter(defaultIntakePolicy())}
+	shared, _ := store.(intake.RequestRateStore)
+	return &forwarding{
+		aliases: store, domain: domain, verifier: newForwardVerifier(keys, nil),
+		aliasLimit: newScopedIntakeLimiter(defaultIntakePolicy(), "alias_management", shared),
+		mailLimit:  newScopedIntakeLimiter(defaultIntakePolicy(), "forwarded_mail", shared),
+	}
 }
 func (f *forwarding) alias(w http.ResponseWriter, r *http.Request, owner, action string) {
 	if f == nil {
 		http.Error(w, "forwarding unavailable", 503)
 		return
 	}
-	if action != "get" && !f.aliasLimit.allow(owner) {
-		w.Header().Set("Retry-After", "60")
-		http.Error(w, "rate limited", 429)
-		return
+	if action != "get" {
+		allowed, err := f.aliasLimit.allowRequest(r.Context(), owner, nil)
+		if err != nil {
+			recordIntakeRejection("rate_limit_unavailable")
+			http.Error(w, "forwarding unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if !allowed {
+			recordIntakeRejection("rate_limited")
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "rate limited", 429)
+			return
+		}
 	}
 	if action == "rotate" || action == "revoke" {
 		var in intake.ConfirmInput
@@ -182,10 +216,12 @@ func (f *forwarding) receive(w http.ResponseWriter, r *http.Request, store intak
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, intakeJSONBodyLimit))
 	if err != nil {
+		recordIntakeRejection("request_too_large")
 		http.Error(w, "request too large", 413)
 		return
 	}
 	if !f.verifier.verify(r, body) {
+		recordIntakeRejection("signature_invalid")
 		http.Error(w, "unauthorized", 401)
 		return
 	}
@@ -197,50 +233,91 @@ func (f *forwarding) receive(w http.ResponseWriter, r *http.Request, store intak
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&in) != nil || dec.Decode(&struct{}{}) != io.EOF || len(in.ProviderMessageID) > 500 {
+		recordIntakeRejection("invalid_request")
 		http.Error(w, "invalid request", 400)
 		return
 	}
 	parts := strings.Split(strings.ToLower(in.Recipient), "@")
 	if len(parts) != 2 || parts[1] != f.domain || !recipientPattern.MatchString(parts[0]) {
+		recordIntakeRejection("invalid_recipient")
 		http.Error(w, "unauthorized", 401)
 		return
 	}
 	hash := intake.HashAliasToken(parts[0])
-	if !f.mailLimit.allow(hash) {
-		w.Header().Set("Retry-After", "60")
-		http.Error(w, "rate limited", 429)
-		return
-	}
 	owner, err := f.aliases.Resolve(r.Context(), hash)
 	if err != nil {
 		if errors.Is(err, intake.ErrAliasNotFound) {
+			recordIntakeRejection("unknown_alias")
 			http.Error(w, "unauthorized", 401)
 		} else {
+			recordIntakeRejection("alias_store_unavailable")
 			http.Error(w, "forwarding unavailable", 503)
 		}
 		return
 	}
-	if !f.verifier.claim(r.Header.Get("X-Hireloop-Timestamp"), body) {
+	allowed, err := f.mailLimit.allowRequest(r.Context(), owner, []byte(hash))
+	if err != nil {
+		recordIntakeRejection("rate_limit_unavailable")
+		http.Error(w, "forwarding unavailable", 503)
+		return
+	}
+	if !allowed {
+		recordIntakeRejection("rate_limited")
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "rate limited", 429)
+		return
+	}
+	timestamp := r.Header.Get("X-Hireloop-Timestamp")
+	requestHash := forwardedRequestHash(timestamp, body)
+	replayStore, persistentReplay := store.(intake.RequestReplayStore)
+	claimed := false
+	if persistentReplay {
+		claimed, err = replayStore.ClaimSignedRequest(r.Context(), owner, requestHash)
+	} else {
+		claimed = f.verifier.claimHash(requestHash)
+	}
+	if err != nil {
+		recordIntakeRejection("replay_guard_unavailable")
+		http.Error(w, "forwarding unavailable", 503)
+		return
+	}
+	if !claimed {
+		recordIntakeRejection("replayed_request")
 		http.Error(w, "duplicate request", 409)
 		return
 	}
 	completed := false
 	defer func() {
 		if !completed {
-			f.verifier.release(r.Header.Get("X-Hireloop-Timestamp"), body)
+			if persistentReplay {
+				// The claim must be released even when the client has gone away.
+				if err := replayStore.ReleaseSignedRequest(context.WithoutCancel(r.Context()), owner, requestHash); err != nil {
+					monitoring.Count("intake_replay_release_failed")
+					log.Printf("event=intake_replay_release_failed")
+				}
+			} else {
+				f.verifier.releaseHash(requestHash)
+			}
 		}
 	}()
 	evidence, err := store.Create(r.Context(), owner, intake.Input{Content: in.Content, SourceType: intake.SourceTypeForwarded})
 	if err != nil {
 		if errors.Is(err, intake.ErrInvalid) || errors.Is(err, intake.ErrTooLarge) {
+			reason := "invalid_content"
+			if errors.Is(err, intake.ErrTooLarge) {
+				reason = "content_too_large"
+			}
+			recordIntakeRejection(reason)
 			http.Error(w, "invalid content", 400)
 		} else {
+			recordIntakeRejection("storage_unavailable")
 			http.Error(w, "forwarding unavailable", 503)
 		}
 		return
 	}
 	proposal, err := review.Propose(r.Context(), owner, evidence.ID)
 	if err != nil {
+		recordIntakeRejection("proposal_unavailable")
 		http.Error(w, "forwarding unavailable", 503)
 		return
 	}

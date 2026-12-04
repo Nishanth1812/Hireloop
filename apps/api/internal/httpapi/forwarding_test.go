@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"hireloop/api/internal/intake"
+	"hireloop/api/internal/monitoring"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -104,6 +106,40 @@ func TestForwardReceiveResolvesOwnerAndCreatesProposal(t *testing.T) {
 	f.receive(w, request(), capture, review, true)
 	if w.Code != 409 {
 		t.Fatalf("replay status %d", w.Code)
+	}
+}
+
+func TestForwardRejectionEventDoesNotLogSignedPayloadOrAlias(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	before, _ := monitoring.Snapshot()
+	key := []byte("01234567890123456789012345678901")
+	token := "f1-" + strings.Repeat("a", 52)
+	f := newForwarding(&forwardAliases{hash: intake.HashAliasToken(token)}, "in.example.com",
+		[]string{base64.StdEncoding.EncodeToString(key)})
+	body := []byte(`{"recipient":"` + token + `@in.example.com","content":"PRIVATE_SIGNED_BODY resume secret","provider_message_id":"PRIVATE_PROVIDER_ID"}`)
+	request := httptest.NewRequest(http.MethodPost, "/internal/intake/email", bytes.NewReader(body))
+	request.Header.Set("X-Hireloop-Timestamp", strconv.FormatInt(time.Now().Unix(), 10))
+	request.Header.Set("X-Hireloop-Signature", "v1=invalid")
+	response := httptest.NewRecorder()
+	f.receive(response, request, &forwardCapture{}, &forwardReview{}, true)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("invalid signature status = %d", response.Code)
+	}
+	got := output.String()
+	if !strings.Contains(got, "event=intake_rejected reason=signature_invalid") {
+		t.Fatalf("signature rejection event missing: %q", got)
+	}
+	for _, sensitive := range []string{string(body), token, "PRIVATE_PROVIDER_ID", "resume secret", "verification-code"} {
+		if strings.Contains(got, sensitive) {
+			t.Fatalf("forwarding rejection log leaked %q: %q", sensitive, got)
+		}
+	}
+	after, _ := monitoring.Snapshot()
+	if after["intake_rejected_signature_invalid"] != before["intake_rejected_signature_invalid"]+1 {
+		t.Fatalf("signature rejection counter = %d", after["intake_rejected_signature_invalid"])
 	}
 }
 func (s *forwardAliases) Active(_ context.Context, _ string) (intake.Alias, error) {

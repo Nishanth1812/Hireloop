@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +15,7 @@ import (
 
 	"hireloop/api/internal/clerk"
 	"hireloop/api/internal/intake"
+	"hireloop/api/internal/monitoring"
 )
 
 type fakeIntakeStore struct {
@@ -251,5 +254,40 @@ func TestIntakeRateLimitIsPerOwnerAndTimeBounded(t *testing.T) {
 	*clock = now.Add(time.Minute + time.Second)
 	if code := post(tokenA); code != http.StatusCreated {
 		t.Fatalf("capture after window = %d", code)
+	}
+}
+
+func TestManualIntakeRateLimitEventDoesNotLogRequestData(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	before, _ := monitoring.Snapshot()
+	policy := IntakePolicy{Enabled: true, Limit: 1, Window: time.Minute}
+	handler, token, _ := intakeTestHandlerWithPolicy(t, &fakeIntakeStore{}, policy)
+	first := httptest.NewRecorder()
+	handler.ServeHTTP(first, intakeRequest(http.MethodPost, "/api/intake/evidence", token,
+		`{"content":"ordinary text","source_type":"paste"}`))
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first capture = %d", first.Code)
+	}
+	second := httptest.NewRecorder()
+	body := `{"content":"PRIVATE_REQUEST_BODY resume text","source_type":"paste","code":"PRIVATE_CODE","alias":"PRIVATE_ALIAS"}`
+	handler.ServeHTTP(second, intakeRequest(http.MethodPost, "/api/intake/evidence", token, body))
+	if second.Code != http.StatusTooManyRequests {
+		t.Fatalf("limited capture = %d", second.Code)
+	}
+	got := output.String()
+	if !strings.Contains(got, "event=intake_rejected reason=rate_limited") {
+		t.Fatalf("redacted rejection event missing: %q", got)
+	}
+	for _, sensitive := range []string{"PRIVATE_REQUEST_BODY", "PRIVATE_CODE", "PRIVATE_ALIAS", "resume text", token} {
+		if strings.Contains(got, sensitive) {
+			t.Fatalf("intake rejection log leaked %q: %q", sensitive, got)
+		}
+	}
+	after, _ := monitoring.Snapshot()
+	if after["intake_rejected_rate_limited"] != before["intake_rejected_rate_limited"]+1 {
+		t.Fatalf("rate-limit rejection counter = %d", after["intake_rejected_rate_limited"])
 	}
 }

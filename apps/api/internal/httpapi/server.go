@@ -14,6 +14,8 @@ import (
 	"hireloop/api/internal/clerk"
 	"hireloop/api/internal/emailidentities"
 	"hireloop/api/internal/identities"
+	"hireloop/api/internal/intake"
+	"hireloop/api/internal/monitoring"
 	"hireloop/api/internal/reminders"
 	"hireloop/api/internal/resend"
 	"hireloop/api/internal/resume"
@@ -131,12 +133,16 @@ func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identi
 	// capture store keeps its old behavior; the review endpoints fail closed.
 	reviewStore, _ := intakeStore.(intakeReviewStore)
 	intakeLimiter := newIntakeLimiter(intakePolicy)
+	if shared, ok := intakeStore.(intake.RequestRateStore); ok {
+		intakeLimiter.shared = shared
+	}
 	mux := http.NewServeMux()
 	tailoringStore, _ := resumeStore.(resume.TailoringStore)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte("{\"status\":\"ok\"}\n"))
 	})
+	mux.Handle("GET /internal/metrics", monitoring.Handler())
 	authenticate := func(w http.ResponseWriter, r *http.Request) (user, bool) {
 		w.Header().Set("Cache-Control", "no-store")
 		parts := strings.Fields(r.Header.Get("Authorization"))

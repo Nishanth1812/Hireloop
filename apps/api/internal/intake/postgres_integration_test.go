@@ -56,6 +56,9 @@ func openIntakeStore(t *testing.T) (*PostgresStore, *sql.DB, string) {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cleanupCancel()
 		for _, id := range []string{owner, other} {
+			if _, err := db.ExecContext(cleanupCtx, `DELETE FROM intake_request_events WHERE user_id = $1`, id); err != nil {
+				t.Errorf("cleanup request guard events: %v", err)
+			}
 			if _, err := db.ExecContext(cleanupCtx, `DELETE FROM intake_evidence WHERE user_id = $1`, id); err != nil {
 				t.Errorf("cleanup test owner: %v", err)
 			}
