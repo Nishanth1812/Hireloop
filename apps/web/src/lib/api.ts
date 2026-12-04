@@ -793,7 +793,7 @@ export type TailoringEstimate = { estimate_id: string; provider_id: string; mode
 export type TailoringProvider = { id: string; model: string; available: boolean; operations: { operation: string; enabled: boolean }[] };
 export type AIBudget = { month: string; limit_units: number; spent_units: number };
 
-export function getTailoringProviders(token: string) { return request<{ providers: TailoringProvider[] }>('/api/resume/providers', token); }
+export function getTailoringProviders(token: string) { return request<{ providers: TailoringProvider[]; job_fetch_enabled: boolean }>('/api/resume/providers', token); }
 export function setTailoringConsent(token: string, provider: string, operation: string, enabled: boolean) {
   return request(`/api/resume/providers/${encodeURIComponent(provider)}/operations/${encodeURIComponent(operation)}/consent`, token, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) });
 }
@@ -803,6 +803,9 @@ export function setAIBudget(token: string, month: string, limit_units: number) {
 }
 export function createJobSnapshot(token: string, application_id: string, text: string) {
   return request<JobSnapshot>('/api/resume/jobs/snapshot', token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ application_id, source: 'paste', text, confirm: true }) });
+}
+export function createJobSnapshotFromSavedURL(token: string, application_id: string, confirm: boolean) {
+  return request<JobSnapshot>('/api/resume/jobs/snapshot', token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ application_id, source: 'application_url', confirm }) });
 }
 export function createTailoringEstimate(token: string, application_id: string, snapshot_id: string, master_updated_at: string) {
   return request<TailoringEstimate>('/api/resume/tailoring/estimate', token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ application_id, snapshot_id, master_updated_at }) });
@@ -825,6 +828,11 @@ export function listTailoredVersions(token: string, application_id: string) {
 export async function downloadTailoredMarkdown(token: string, id: string): Promise<Blob> {
   const response = await authenticatedResponse(`/api/resume/tailoring/versions/${encodeURIComponent(id)}/markdown`, token);
   if (response.status !== 200) { throwRequestError(response); throw new Error('The Markdown export could not be read.'); }
+  return response.blob();
+}
+export async function downloadTailoredPDF(token: string, id: string): Promise<Blob> {
+  const response = await authenticatedResponse(`/api/resume/tailoring/versions/${encodeURIComponent(id)}/pdf`, token);
+  if (response.status !== 200) { throwRequestError(response); throw new Error('The PDF export could not be read.'); }
   return response.blob();
 }
 export type ResumeExtractInput = { text: string; file_name?: string };

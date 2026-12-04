@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
-  createJobSnapshot, createTailoredVersion, createTailoringEstimate, decideTailoringSuggestion,
-  downloadTailoredMarkdown, generateTailoring, getAIBudget, getResumeMaster, getTailoringProviders,
+  createJobSnapshot, createJobSnapshotFromSavedURL, createTailoredVersion, createTailoringEstimate, decideTailoringSuggestion,
+  downloadTailoredMarkdown, downloadTailoredPDF, generateTailoring, getAIBudget, getResumeMaster, getTailoringProviders,
   listTailoredVersions, listTailoringRequests, setAIBudget, setTailoringConsent,
   type AIBudget, type TailoredVersion, type TailoringEstimate, type TailoringProvider,
   type TailoringRequest, type TailoringSuggestion,
@@ -11,11 +11,13 @@ import {
 
 export function TailoringPanel({ applicationId, getToken }: { applicationId: string; getToken: () => Promise<string> }) {
   const [provider, setProvider] = useState<TailoringProvider | null>(null);
+  const [jobFetchEnabled, setJobFetchEnabled] = useState(false);
   const [budget, setBudget] = useState<AIBudget | null>(null);
   const [masterUpdatedAt, setMasterUpdatedAt] = useState("");
   const [versions, setVersions] = useState<TailoredVersion[]>([]);
   const [requests, setRequests] = useState<TailoringRequest[]>([]);
   const [jobText, setJobText] = useState("");
+  const [confirmURLFetch, setConfirmURLFetch] = useState(false);
   const [estimate, setEstimate] = useState<TailoringEstimate | null>(null);
   const [snapshotId, setSnapshotId] = useState("");
   const [budgetDraft, setBudgetDraft] = useState("");
@@ -32,6 +34,7 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
       listTailoringRequests(token, applicationId), listTailoredVersions(token, applicationId),
     ]);
     setProvider(providers.providers.find((item) => item.operations.some((operation) => operation.operation === "tailor_resume")) ?? null);
+    setJobFetchEnabled(providers.job_fetch_enabled);
     setBudget(nextBudget);
     setBudgetDraft(String(nextBudget.limit_units));
     setMasterUpdatedAt(master?.updated_at ?? "");
@@ -74,6 +77,19 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
     finally { setBusy(false); }
   }
 
+  async function estimateFromSavedURL() {
+    if (!confirmURLFetch || !masterUpdatedAt || !provider || !operation?.enabled || !jobFetchEnabled) return;
+    setBusy(true); setError(""); setNotice(""); setEstimate(null); setSnapshotId("");
+    try {
+      const token = await getToken();
+      const snapshot = await createJobSnapshotFromSavedURL(token, applicationId, true);
+      const nextEstimate = await createTailoringEstimate(token, applicationId, snapshot.id, masterUpdatedAt);
+      setSnapshotId(snapshot.id); setEstimate(nextEstimate);
+      setNotice("Saved job posting fetched. Review the provider-unit estimate and expiry before generating.");
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "The estimate could not be created."); }
+    finally { setBusy(false); }
+  }
+
   async function generate() {
     if (!estimate || !canGenerate) return;
     if (Date.parse(estimate.expires_at) <= Date.now()) {
@@ -90,12 +106,14 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
     await run((token) => createTailoredVersion(token, requestId), "Tailored version saved. It is separate from your master résumé.");
   }
 
-  async function download(version: TailoredVersion) {
+  async function download(version: TailoredVersion, format: "markdown" | "pdf") {
     setError("");
     try {
-      const blob = await downloadTailoredMarkdown(await getToken(), version.id);
+      const blob = format === "pdf"
+        ? await downloadTailoredPDF(await getToken(), version.id)
+        : await downloadTailoredMarkdown(await getToken(), version.id);
       const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a"); anchor.href = url; anchor.download = "tailored-resume.md"; anchor.click(); URL.revokeObjectURL(url);
+      const anchor = document.createElement("a"); anchor.href = url; anchor.download = `tailored-resume.${format === "pdf" ? "pdf" : "md"}`; anchor.click(); URL.revokeObjectURL(url);
     } catch (caught) { setError(caught instanceof Error ? caught.message : "The export could not be downloaded."); }
   }
 
@@ -124,6 +142,10 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
     <label htmlFor="tailoring-job-text">Paste job description</label>
     <textarea id="tailoring-job-text" rows={8} maxLength={262144} value={jobText} onChange={(event) => { setJobText(event.target.value); setEstimate(null); setSnapshotId(""); }} placeholder="Paste the job description here." />
     <button className="button primary" type="button" disabled={busy || !provider?.available || !operation?.enabled || !masterUpdatedAt || !jobText.trim()} onClick={() => void estimateCost()}>Get cost estimate</button>
+    {jobFetchEnabled ? <div className="resume-actions">
+      <label><input id="tailoring-url-confirm" type="checkbox" checked={confirmURLFetch} disabled={busy} onChange={(event) => setConfirmURLFetch(event.target.checked)} /> I confirm Hireloop may fetch the posting link saved to this application and save its text as a private snapshot.</label>
+      <button className="button quiet" type="button" disabled={busy || !provider?.available || !operation?.enabled || !masterUpdatedAt || !confirmURLFetch} onClick={() => void estimateFromSavedURL()}>Fetch saved job posting</button>
+    </div> : <p className="muted">Fetching saved job links is disabled by server configuration. You can paste the job description instead.</p>}
     {estimate && <div className="message" aria-live="polite"><p><strong>Estimate: {estimate.cost_display}</strong></p><p>{estimate.tokens_in} input and {estimate.tokens_out} output tokens · Expires {new Date(estimate.expires_at).toLocaleString()}</p><p>This is an estimate in provider units, not a real price.</p></div>}
     {estimate && budget && budget.spent_units + estimate.units > budget.limit_units && <p className="message" role="status">This estimate exceeds the remaining monthly budget. Raise the budget before generating.</p>}
     <button className="button primary" type="button" disabled={busy || !canGenerate} onClick={() => void generate()}>Generate suggestions</button>
@@ -153,6 +175,6 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
     </section>)}
 
     <h3>Saved tailored versions</h3>
-    {versions.length === 0 ? <p className="muted">No tailored versions saved yet.</p> : <ul>{versions.map((version) => <li key={version.id}>Saved {new Date(version.created_at).toLocaleString()} <button className="button quiet" type="button" onClick={() => void download(version)}>Download Markdown</button></li>)}</ul>}
+    {versions.length === 0 ? <p className="muted">No tailored versions saved yet.</p> : <ul>{versions.map((version) => <li key={version.id}>Saved {new Date(version.created_at).toLocaleString()} <button className="button quiet" type="button" onClick={() => void download(version, "markdown")}>Download Markdown</button> <button className="button quiet" type="button" onClick={() => void download(version, "pdf")}>Download PDF</button></li>)}</ul>}
   </section>;
 }

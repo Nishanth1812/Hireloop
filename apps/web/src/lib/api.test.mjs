@@ -39,6 +39,44 @@ test("account export downloads the authenticated response body", async () => {
   }
 });
 
+test("tailored PDF export uses the authenticated PDF endpoint", async () => {
+  const originalFetch = globalThis.fetch;
+  let request;
+  globalThis.fetch = async (url, options) => {
+    request = { url, options };
+    return new Response("%PDF-1.4", { status: 200, headers: { "Content-Type": "application/pdf" } });
+  };
+  try {
+    const blob = await api.downloadTailoredPDF("access-token", "version-1");
+    assert.equal(request.url, "/api/resume/tailoring/versions/version-1/pdf");
+    assert.equal(request.options.headers.Authorization, "Bearer access-token");
+    assert.equal(await blob.text(), "%PDF-1.4");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("saved application URL snapshot requires an explicit confirmation and sends no URL", async () => {
+  const originalFetch = globalThis.fetch;
+  let request;
+  globalThis.fetch = async (url, options) => {
+    request = { url, options };
+    return Response.json({ id: "snapshot-1" }, { status: 201 });
+  };
+  try {
+    const result = await api.createJobSnapshotFromSavedURL("access-token", "application-1", true);
+    assert.equal(request.url, "/api/resume/jobs/snapshot");
+    assert.equal(request.options.method, "POST");
+    assert.equal(request.options.headers.Authorization, "Bearer access-token");
+    assert.deepEqual(JSON.parse(request.options.body), {
+      application_id: "application-1", source: "application_url", confirm: true,
+    });
+    assert.equal(result.id, "snapshot-1");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("account deletion distinguishes completed and pending provider deletion", async () => {
   const originalFetch = globalThis.fetch;
   const responses = [new Response(null, { status: 204 }), new Response('{"status":"pending"}', { status: 202 })];

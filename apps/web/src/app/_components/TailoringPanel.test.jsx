@@ -16,14 +16,17 @@ const { TailoringPanel } = await import("./TailoringPanel");
 let root;
 let container;
 let fetchCalls;
+let fetchRequests;
 
 beforeEach(() => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
   fetchCalls = [];
-  globalThis.fetch = async (path) => {
+  fetchRequests = [];
+  globalThis.fetch = async (path, options = {}) => {
     fetchCalls.push(String(path));
+    fetchRequests.push({ path: String(path), options });
     if (String(path).endsWith("/api/resume/providers")) return Response.json({ providers: [{ id: "mock", model: "mock-v1", available: false, operations: [{ operation: "tailor_resume", enabled: false }] }] });
     if (String(path).endsWith("/api/resume/budget")) return Response.json({ month: "2026-12", limit_units: 1000, spent_units: 0 });
     if (String(path).endsWith("/api/resume/master")) return Response.json({ sections: { summary: "", experience: [], education: [], projects: [], skills: [], certifications: [], other: [] }, updated_at: "2026-12-01T00:00:00Z" });
@@ -46,4 +49,40 @@ test("shows provider unavailable and prevents estimation and generation", async 
   expect(buttons.find((button) => button.textContent.includes("Get cost estimate")).disabled).toBe(true);
   expect(buttons.find((button) => button.textContent.includes("Generate suggestions")).disabled).toBe(true);
   expect(fetchCalls.some((path) => path.includes("/tailoring/estimate") || path.includes("/tailoring/generate"))).toBe(false);
+});
+
+test("requires confirmation to fetch a saved job link and offers Markdown and PDF exports", async () => {
+  const version = { id: "version-1", request_id: "request-1", created_at: "2026-12-01T00:00:00Z", sections: {} };
+  globalThis.fetch = async (path, options = {}) => {
+    fetchCalls.push(String(path));
+    fetchRequests.push({ path: String(path), options });
+    if (String(path).endsWith("/api/resume/providers")) return Response.json({ job_fetch_enabled: true, providers: [{ id: "mock", model: "mock-v1", available: true, operations: [{ operation: "tailor_resume", enabled: true }] }] });
+    if (String(path).endsWith("/api/resume/budget")) return Response.json({ month: "2026-12", limit_units: 1000, spent_units: 0 });
+    if (String(path).endsWith("/api/resume/master")) return Response.json({ sections: { summary: "", experience: [], education: [], projects: [], skills: [], certifications: [], other: [] }, updated_at: "2026-12-01T00:00:00Z" });
+    if (String(path).includes("/tailoring/requests")) return Response.json({ items: [] });
+    if (String(path).includes("/tailoring/versions")) return Response.json({ items: [version] });
+    if (String(path) === "/api/resume/jobs/snapshot") return Response.json({ id: "snapshot-1" }, { status: 201 });
+    if (String(path) === "/api/resume/tailoring/estimate") return Response.json({ estimate_id: "estimate-1", units: 1, tokens_in: 1, tokens_out: 1, cost_display: "1 provider unit", expires_at: "2026-12-05T00:00:00Z" }, { status: 201 });
+    throw new Error(`Unexpected request: ${path}`);
+  };
+
+  await act(async () => root.render(<TailoringPanel applicationId="application-1" getToken={async () => "token"} />));
+  const buttons = () => [...container.querySelectorAll("button")];
+  const fetchButton = () => buttons().find((button) => button.textContent.includes("Fetch saved job posting"));
+  expect(fetchButton()).toBeTruthy();
+  expect(fetchButton().disabled).toBe(true);
+  expect(buttons().some((button) => button.textContent.includes("Download Markdown"))).toBe(true);
+  expect(buttons().some((button) => button.textContent.includes("Download PDF"))).toBe(true);
+
+  const confirmation = container.querySelector("#tailoring-url-confirm");
+  await act(async () => confirmation.click());
+  expect(fetchButton().disabled).toBe(false);
+  await act(async () => fetchButton().click());
+
+  const snapshotRequest = fetchRequests.find((request) => request.path === "/api/resume/jobs/snapshot");
+  expect(snapshotRequest).toBeTruthy();
+  expect(JSON.parse(snapshotRequest.options.body)).toEqual({
+    application_id: "application-1", source: "application_url", confirm: true,
+  });
+  expect(fetchCalls).toContain("/api/resume/tailoring/estimate");
 });
