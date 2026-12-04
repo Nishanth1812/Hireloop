@@ -136,6 +136,12 @@ func main() {
 		signingKeys = strings.Split(raw, ",")
 	}
 	tailoringProvider := resume.ProviderFromConfig(os.Getenv("HIRELOOP_TAILORING_PROVIDER"))
+	// URL fetching stays disabled when the allowlist is empty or invalid.
+	jobFetcher, fetcherErr := resume.NewJobFetcher(strings.Split(os.Getenv("HIRELOOP_JOB_FETCH_ALLOWLIST"), ","))
+	if fetcherErr != nil {
+		log.Printf("invalid HIRELOOP_JOB_FETCH_ALLOWLIST; saved-link fetching is disabled")
+		jobFetcher, _ = resume.NewJobFetcher(nil)
+	}
 	var emailIdentityService *emailidentities.Service
 	if db != nil {
 		var sender emailidentities.Sender
@@ -153,7 +159,7 @@ func main() {
 	}
 	server := &http.Server{
 		Addr:              address,
-		Handler:           httpapi.NewHandlerWithForwardingAndTailoring(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, accountClerk, intakeStore, intakePolicy, resumeStore, aliases, os.Getenv("INTAKE_DOMAIN"), signingKeys, tailoringProvider, emailIdentityService),
+		Handler:           httpapi.NewHandlerWithForwardingAndTailoring(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, accountClerk, intakeStore, intakePolicy, resumeStore, aliases, os.Getenv("INTAKE_DOMAIN"), signingKeys, tailoringProvider, emailIdentityService, jobFetcher),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("Hireloop API listening on http://%s", server.Addr)

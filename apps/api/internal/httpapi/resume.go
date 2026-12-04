@@ -50,7 +50,8 @@ func resumeFailure(w http.ResponseWriter, err error) {
 	case errors.Is(err, resume.ErrProviderFailure):
 		http.Error(w, "tailoring output could not be validated", http.StatusBadGateway)
 	case errors.Is(err, resume.ErrInvalid), errors.Is(err, resume.ErrTooLarge),
-		errors.Is(err, resume.ErrConfirmRequired), errors.Is(err, resume.ErrConsentRequired):
+		errors.Is(err, resume.ErrConfirmRequired), errors.Is(err, resume.ErrConsentRequired),
+		errors.Is(err, resume.ErrJobFetchRejected):
 		http.Error(w, "invalid résumé input", http.StatusBadRequest)
 	default:
 		http.Error(w, "résumé unavailable", http.StatusServiceUnavailable)

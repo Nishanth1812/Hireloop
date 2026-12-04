@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"hireloop/api/internal/resume"
+	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"hireloop/api/internal/applications"
@@ -13,10 +15,16 @@ import (
 
 type snapshotStore interface {
 	CreateJobSnapshot(context.Context, string, string, string, bool) (resume.JobSnapshot, error)
+	CreateFetchedJobSnapshot(context.Context, string, string, string, string, bool) (resume.JobSnapshot, error)
 	GetJobSnapshot(context.Context, string, string) (resume.JobSnapshot, error)
 }
 
-func writeJobSnapshotCreate(w http.ResponseWriter, r *http.Request, store snapshotStore, owner string) {
+type jobDescriptionFetcher interface {
+	Fetch(context.Context, string) (string, error)
+	Enabled() bool
+}
+
+func writeJobSnapshotCreate(w http.ResponseWriter, r *http.Request, store snapshotStore, apps applicationReader, fetcher jobDescriptionFetcher, owner string) {
 	if store == nil {
 		resumeFailure(w, resume.ErrStoreUnavailable)
 		return
@@ -30,11 +38,54 @@ func writeJobSnapshotCreate(w http.ResponseWriter, r *http.Request, store snapsh
 	if !decodeResumeRequest(w, r, &in) {
 		return
 	}
-	if !in.Confirm || in.Source != "paste" {
+	if !in.Confirm {
+		resumeFailure(w, resume.ErrConfirmRequired)
+		return
+	}
+	var s resume.JobSnapshot
+	var err error
+	switch in.Source {
+	case "paste":
+		s, err = store.CreateJobSnapshot(r.Context(), owner, in.ApplicationID, in.Text, in.Confirm)
+	case "application_url":
+		if in.Text != "" {
+			resumeFailure(w, resume.ErrInvalid)
+			return
+		}
+		if fetcher == nil || !fetcher.Enabled() {
+			resumeFailure(w, resume.ErrJobFetchDisabled)
+			return
+		}
+		if apps == nil {
+			resumeFailure(w, resume.ErrStoreUnavailable)
+			return
+		}
+		application, readErr := apps.Get(r.Context(), owner, in.ApplicationID)
+		if readErr != nil {
+			resumeFailure(w, readErr)
+			return
+		}
+		if application.ID == "" {
+			resumeFailure(w, resume.ErrNotFound)
+			return
+		}
+		if strings.TrimSpace(application.URL) == "" {
+			resumeFailure(w, resume.ErrInvalid)
+			return
+		}
+		text, fetchErr := fetcher.Fetch(r.Context(), application.URL)
+		if fetchErr != nil {
+			if errors.Is(fetchErr, resume.ErrJobFetchRejected) {
+				log.Printf("event=job_fetch_rejected reason=%q", resume.JobFetchFailureReason(fetchErr))
+			}
+			resumeFailure(w, fetchErr)
+			return
+		}
+		s, err = store.CreateFetchedJobSnapshot(r.Context(), owner, in.ApplicationID, application.URL, text, in.Confirm)
+	default:
 		resumeFailure(w, resume.ErrInvalid)
 		return
 	}
-	s, err := store.CreateJobSnapshot(r.Context(), owner, in.ApplicationID, in.Text, in.Confirm)
 	if err != nil {
 		resumeFailure(w, err)
 		return
@@ -64,7 +115,8 @@ type applicationReader interface {
 }
 
 type tailoringProvidersResponse struct {
-	Providers []tailoringProviderInfo `json:"providers"`
+	Providers       []tailoringProviderInfo `json:"providers"`
+	JobFetchEnabled bool                    `json:"job_fetch_enabled"`
 }
 
 type tailoringProviderInfo struct {
@@ -79,7 +131,7 @@ type tailoringOperationInfo struct {
 	Enabled   bool             `json:"enabled"`
 }
 
-func writeTailoringProviders(w http.ResponseWriter, r *http.Request, store resume.TailoringStore, provider resume.Provider, owner string) {
+func writeTailoringProviders(w http.ResponseWriter, r *http.Request, store resume.TailoringStore, provider resume.Provider, jobFetchEnabled bool, owner string) {
 	if store == nil {
 		resumeFailure(w, resume.ErrStoreUnavailable)
 		return
@@ -103,7 +155,7 @@ func writeTailoringProviders(w http.ResponseWriter, r *http.Request, store resum
 	for _, operation := range []resume.Operation{resume.OpTailorResume, resume.OpParseJob, resume.OpExtractEmail} {
 		operations = append(operations, tailoringOperationInfo{Operation: operation, Enabled: enabled[operation]})
 	}
-	response := tailoringProvidersResponse{Providers: []tailoringProviderInfo{{
+	response := tailoringProvidersResponse{JobFetchEnabled: jobFetchEnabled, Providers: []tailoringProviderInfo{{
 		ID: resume.MockProviderID, Model: model, Available: provider != nil,
 		Operations: operations,
 	}}}

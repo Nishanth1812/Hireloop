@@ -244,4 +244,11 @@ func TestPostgresJobSnapshotOwnership(t *testing.T) {
 	if err != nil || got.Text != "job" {
 		t.Fatalf("read: %#v %v", got, err)
 	}
+	fetched, err := store.CreateFetchedJobSnapshot(ctx, owner, app, "https://jobs.example/posting", "fetched job", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fetched.SourceKind != "application_url" || fetched.SourceURL != "https://jobs.example/posting" || fetched.Text != "fetched job" {
+		t.Fatalf("fetched snapshot = %#v", fetched)
+	}
 }

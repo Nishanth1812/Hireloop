@@ -74,6 +74,14 @@ func scanJobSnapshot(row interface{ Scan(...any) error }) (JobSnapshot, error) {
 const snapshotColumns = `id::text, application_id::text, source_kind, source_url, text, content_hash, fetched_at, char_count`
 
 func (s *PostgresStore) CreateJobSnapshot(ctx context.Context, owner, applicationID, text string, confirm bool) (JobSnapshot, error) {
+	return s.createJobSnapshot(ctx, owner, applicationID, "paste", "", text, confirm)
+}
+
+func (s *PostgresStore) CreateFetchedJobSnapshot(ctx context.Context, owner, applicationID, sourceURL, text string, confirm bool) (JobSnapshot, error) {
+	return s.createJobSnapshot(ctx, owner, applicationID, "application_url", sourceURL, text, confirm)
+}
+
+func (s *PostgresStore) createJobSnapshot(ctx context.Context, owner, applicationID, sourceKind, sourceURL, text string, confirm bool) (JobSnapshot, error) {
 	if s == nil || s.DB == nil {
 		return JobSnapshot{}, ErrStoreUnavailable
 	}
@@ -83,10 +91,23 @@ func (s *PostgresStore) CreateJobSnapshot(ctx context.Context, owner, applicatio
 	if !confirm {
 		return JobSnapshot{}, ErrConfirmRequired
 	}
+	if sourceKind != "paste" && sourceKind != "application_url" || sourceKind == "paste" && sourceURL != "" {
+		return JobSnapshot{}, ErrInvalid
+	}
+	if sourceKind == "application_url" {
+		if len(sourceURL) > 2000 {
+			return JobSnapshot{}, ErrInvalid
+		}
+		if _, err := parseJobFetchURL(sourceURL); err != nil {
+			return JobSnapshot{}, ErrInvalid
+		}
+	}
 	snap, err := NewJobSnapshotText(text)
 	if err != nil {
 		return JobSnapshot{}, err
 	}
+	snap.SourceKind = sourceKind
+	snap.SourceURL = sourceURL
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return JobSnapshot{}, err
@@ -95,7 +116,7 @@ func (s *PostgresStore) CreateJobSnapshot(ctx context.Context, owner, applicatio
 	if err = lockOwner(ctx, tx, owner); err != nil {
 		return JobSnapshot{}, err
 	}
-	snap, err = scanJobSnapshot(tx.QueryRowContext(ctx, `INSERT INTO public.resume_job_snapshots (user_id,application_id,source_kind,text,content_hash,char_count) SELECT $1,id,'paste',$3,$4,$5 FROM public.applications WHERE id=$2 AND user_id=$1 RETURNING `+snapshotColumns, owner, applicationID, snap.Text, snap.ContentHash, snap.CharCount))
+	snap, err = scanJobSnapshot(tx.QueryRowContext(ctx, `INSERT INTO public.resume_job_snapshots (user_id,application_id,source_kind,source_url,text,content_hash,char_count) SELECT $1,id,$3,$4,$5,$6,$7 FROM public.applications WHERE id=$2 AND user_id=$1 RETURNING `+snapshotColumns, owner, applicationID, sourceKind, sourceURL, snap.Text, snap.ContentHash, snap.CharCount))
 	if err != nil {
 		return JobSnapshot{}, err
 	}
