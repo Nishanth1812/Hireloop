@@ -397,3 +397,14 @@ func hiddenSources(prefs Preferences) []string {
 	}
 	return prefs.HiddenSources
 }
+
+// Store is the persistence surface the HTTP layer depends on. PostgresStore
+// implements it; tests supply fakes.
+type Store interface {
+	List(ctx context.Context, owner string, now time.Time) (ListResult, error)
+	GetPreferences(ctx context.Context, owner string) (Preferences, error)
+	SavePreferences(ctx context.Context, owner, expectedStamp string, prefs Preferences) (Preferences, error)
+	SaveToTracker(ctx context.Context, owner, listingID string) (SaveResult, error)
+}
+
+var _ Store = PostgresStore{}

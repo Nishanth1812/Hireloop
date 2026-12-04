@@ -15,6 +15,7 @@ import (
 	"hireloop/api/internal/accounts"
 	"hireloop/api/internal/applications"
 	"hireloop/api/internal/clerk"
+	"hireloop/api/internal/discovery"
 	"hireloop/api/internal/emailidentities"
 	"hireloop/api/internal/httpapi"
 	"hireloop/api/internal/identities"
@@ -136,6 +137,13 @@ func main() {
 		signingKeys = strings.Split(raw, ",")
 	}
 	tailoringProvider := resume.ProviderFromConfig(os.Getenv("HIRELOOP_TAILORING_PROVIDER"))
+	// Job discovery is off unless HIRELOOP_DISCOVERY_ENABLED parses as true.
+	// The source registry is compiled in and empty, so enabling this alone
+	// fetches nothing and the API reports that no sources are configured.
+	var discoveryStore discovery.Store
+	if enabled, _ := strconv.ParseBool(os.Getenv("HIRELOOP_DISCOVERY_ENABLED")); enabled && db != nil {
+		discoveryStore = discovery.PostgresStore{DB: db}
+	}
 	// URL fetching stays disabled when the allowlist is empty or invalid.
 	jobFetcher, fetcherErr := resume.NewJobFetcher(strings.Split(os.Getenv("HIRELOOP_JOB_FETCH_ALLOWLIST"), ","))
 	if fetcherErr != nil {
@@ -159,7 +167,7 @@ func main() {
 	}
 	server := &http.Server{
 		Addr:              address,
-		Handler:           httpapi.NewHandlerWithForwardingAndTailoring(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, accountClerk, intakeStore, intakePolicy, resumeStore, aliases, os.Getenv("INTAKE_DOMAIN"), signingKeys, tailoringProvider, emailIdentityService, jobFetcher),
+		Handler:           httpapi.NewHandlerWithForwardingAndTailoring(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, accountClerk, intakeStore, intakePolicy, resumeStore, aliases, os.Getenv("INTAKE_DOMAIN"), signingKeys, tailoringProvider, emailIdentityService, jobFetcher, discoveryStore),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("Hireloop API listening on http://%s", server.Addr)
