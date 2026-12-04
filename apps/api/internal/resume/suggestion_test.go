@@ -65,3 +65,30 @@ func TestSuggestionAdversarialGoldSet(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateBatchRejectsUnsupportedParaphrasedFacts(t *testing.T) {
+	master := Sections{Experience: []Entry{{Title: "Engineer", Details: []string{"Built Go services"}}}}
+	evidence := map[string]EvidenceItem{"owned-evidence": {
+		ID: "owned-evidence", Description: "Built Go services for 10 users", Skills: []string{"Go"},
+	}}
+	base := Suggestion{
+		Type: SuggestRewriteBullet, Section: "experience", Original: "Built Go services",
+		EvidenceRefs:    []string{"experience[0].details[0]", "owned-evidence"},
+		MatchedKeywords: []string{"Go"}, Confidence: "medium", Reason: "Matches the role.",
+	}
+	for _, proposed := range []struct{ name, text string }{
+		{"paraphrased accomplishment", "Built durable Go platforms"},
+		{"number written as a word", "Built Go services for ten users"},
+		{"lowercase employer inflation", "Built Go services at acme labs"},
+		{"lowercase title inflation", "senior engineer built Go services"},
+		{"spelled out date inflation", "Built Go services from twenty twenty through twenty twenty four"},
+	} {
+		t.Run(proposed.name, func(t *testing.T) {
+			suggestion := base
+			suggestion.Proposed = proposed.text
+			if err := ValidateBatch(SuggestionBatch{Suggestions: []Suggestion{suggestion}}, master, evidence, "Go engineer"); err == nil {
+				t.Fatalf("accepted unsupported claim %q", proposed.text)
+			}
+		})
+	}
+}

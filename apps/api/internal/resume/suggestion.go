@@ -115,7 +115,13 @@ func uniqueJSON(d *json.Decoder) error {
 
 var locatorPattern = regexp.MustCompile(`^(experience|education|projects|certifications)\[([0-9]+)\]\.(title|subtitle|dates|details\[([0-9]+)\])$`)
 var simpleLocatorPattern = regexp.MustCompile(`^(skills|other)\[([0-9]+)\]$`)
-var factPattern = regexp.MustCompile(`[$€£₹]?[\pL\pN]+(?:[.,%$:/+-][\pL\pN%]+)*%?`)
+var factPattern = regexp.MustCompile(`[$€£₹]?[\pL\pN]+(?:[\p{Pd}.,%$:/+-][\pL\pN%]+)*%?`)
+
+var groundingStopWords = map[string]struct{}{
+	"a": {}, "an": {}, "and": {}, "as": {}, "at": {}, "by": {}, "for": {},
+	"from": {}, "in": {}, "into": {}, "of": {}, "on": {}, "or": {}, "the": {},
+	"to": {}, "with": {},
+}
 
 func masterText(s Sections, ref string) (string, bool) {
 	if ref == "summary" {
@@ -258,6 +264,9 @@ func ValidateBatch(batch SuggestionBatch, master Sections, evidence map[string]E
 			}
 		}
 		source := strings.Join(sources, " ")
+		if !claimWordsGrounded(s.Proposed, source+" "+s.Original) || !numbersBound(s.Proposed, source+" "+s.Original) {
+			return invalid()
+		}
 		for _, keyword := range s.MatchedKeywords {
 			if !safeSuggestionText(keyword, 100, true) || !containsWords(job, keyword) || !containsWords(source, keyword) {
 				return invalid()
@@ -274,10 +283,62 @@ func ValidateBatch(batch SuggestionBatch, master Sections, evidence map[string]E
 }
 
 func hasFact(text, token string) bool {
+	token = normalizeFact(token)
 	for _, candidate := range factPattern.FindAllString(text, -1) {
-		if candidate == token {
+		if normalizeFact(candidate) == token {
 			return true
 		}
 	}
 	return false
+}
+
+func normalizeFact(fact string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Pd, r) {
+			return '-'
+		}
+		return unicode.ToLower(r)
+	}, fact)
+}
+
+// numbersBound requires each number in the claim to keep a neighbour it had in
+// the sources, so "10 users" cannot be moved onto a different noun.
+func numbersBound(proposed, sources string) bool {
+	src, claim := words(sources), words(proposed)
+	pairs := make(map[string]struct{}, len(src))
+	for i := 0; i+1 < len(src); i++ {
+		pairs[src[i]+" "+src[i+1]] = struct{}{}
+	}
+	for i, word := range claim {
+		if strings.IndexFunc(word, unicode.IsDigit) < 0 {
+			continue
+		}
+		before, after := false, false
+		if i > 0 {
+			_, before = pairs[claim[i-1]+" "+word]
+		}
+		if i+1 < len(claim) {
+			_, after = pairs[word+" "+claim[i+1]]
+		}
+		if !before && !after {
+			return false
+		}
+	}
+	return true
+}
+
+func claimWordsGrounded(proposed, sources string) bool {
+	grounded := make(map[string]struct{})
+	for _, word := range words(sources) {
+		grounded[word] = struct{}{}
+	}
+	for _, word := range words(proposed) {
+		if _, ok := grounded[word]; ok {
+			continue
+		}
+		if _, ok := groundingStopWords[word]; !ok {
+			return false
+		}
+	}
+	return true
 }
