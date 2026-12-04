@@ -657,6 +657,23 @@ func applicationScanDest(a *Application) []any {
 }
 
 func (s PostgresStore) Create(ctx context.Context, userID string, in Input) (Application, error) {
+	// The row and its creation event must commit together: there is no state
+	// in which an application exists without its first history entry.
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Application{}, err
+	}
+	defer tx.Rollback()
+	a, err := s.CreateInTx(ctx, tx, userID, in)
+	if err != nil {
+		return Application{}, err
+	}
+	return a, tx.Commit()
+}
+
+// CreateInTx adds an application and its initial stage event to a caller's
+// transaction so domain operations can commit related records atomically.
+func (PostgresStore) CreateInTx(ctx context.Context, tx *sql.Tx, userID string, in Input) (Application, error) {
 	var a Application
 	// Empty optional values reach Postgres as NULL, never as an empty string.
 	// The channel column only permits NULL or the two campus values, so writing
@@ -670,24 +687,25 @@ func (s PostgresStore) Create(ctx context.Context, userID string, in Input) (App
 	if in.Channel != "" {
 		channel = in.Channel
 	}
-	// The row and its creation event must commit together: there is no state
-	// in which an application exists without its first history entry.
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return a, err
-	}
-	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, `INSERT INTO applications (user_id, company, role, status, source, address, url, channel, job_id, applied_on, application_email, notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+applicationColumns,
+	err := tx.QueryRowContext(ctx, `INSERT INTO applications (user_id, company, role, status, source, address, url, channel, job_id, applied_on, application_email, notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+applicationColumns,
 		userID, in.Company, in.Role, in.Status, in.Source, in.Address, in.URL, channel, in.JobID, appliedOn, in.ApplicationEmail, in.Notes).Scan(applicationScanDest(&a)...)
 	if err != nil {
-		return a, err
+		return Application{}, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO application_events (user_id, application_id, event_type, to_status)
 		VALUES ($1, $2, $3, $4)`, userID, a.ID, EventCreated, in.Status)
 	if err != nil {
-		return a, err
+		return Application{}, err
 	}
-	return a, tx.Commit()
+	return a, nil
+}
+
+// GetInTx reads one owner's application from an existing transaction.
+func GetInTx(ctx context.Context, tx *sql.Tx, userID, id string) (Application, error) {
+	var application Application
+	err := tx.QueryRowContext(ctx, `SELECT `+applicationColumns+` FROM public.applications WHERE user_id=$1 AND id=$2`, userID, id).
+		Scan(applicationScanDest(&application)...)
+	return application, err
 }
 
 func (s PostgresStore) List(ctx context.Context, userID string, query Query) (ListResult, error) {
