@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"hireloop/api/db/migrations"
+	"hireloop/api/internal/discovery"
 	"hireloop/api/internal/reminders"
 	"hireloop/api/internal/resume"
 
@@ -390,9 +391,40 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO intake_aliases (user_id, token_hash, status) VALUES ($1, $2, 'active')`, target.subject, aliasHash); err != nil {
 		t.Fatalf("seed forwarding alias: %v", err)
 	}
+	discoverySourceID := "export_" + aliasHash[:12]
+	if _, err := db.ExecContext(ctx, `INSERT INTO discovery_sources (id,name,adapter_id,endpoint,allowed_hosts)
+		VALUES ($1,'Fixture source','fixture',$2,'["jobs.example.test"]'::jsonb)`, discoverySourceID, "https://jobs.example.test/feed"); err != nil {
+		t.Fatalf("seed discovery source: %v", err)
+	}
+	var discoveryListingID string
+	if err := db.QueryRowContext(ctx, `INSERT INTO discovery_listings (source_id,title,company,location,fetched_at,freshness_at,listing_url,content_hash)
+		VALUES ($1,'Engineer','Acme','Remote',now(),now(),'https://jobs.example.test/42',repeat('e',64)) RETURNING id::text`, discoverySourceID).Scan(&discoveryListingID); err != nil {
+		t.Fatalf("seed discovery listing: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO discovery_preferences (user_id,role_keywords,locations,remote_policy,visa_required,hidden_sources)
+		VALUES ($1,'["Go"]'::jsonb,'["Remote"]'::jsonb,'remote',false,'["fixture"]'::jsonb)`, target.subject); err != nil {
+		t.Fatalf("seed discovery preferences: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO discovery_saved_listings (user_id,listing_id,application_id,attribution_snapshot)
+		VALUES ($1,$2,$3,'[{"source_id":"fixture","source_name":"Fixture source","listing_url":"https://jobs.example.test/42"}]'::jsonb)`,
+		target.subject, discoveryListingID, target.appID); err != nil {
+		t.Fatalf("seed saved discovery listing: %v", err)
+	}
 	t.Cleanup(func() {
 		if _, err := db.ExecContext(context.Background(), `DELETE FROM intake_aliases WHERE user_id = $1`, target.subject); err != nil {
 			t.Errorf("cleanup forwarding alias: %v", err)
+		}
+		if _, err := db.ExecContext(context.Background(), `DELETE FROM discovery_saved_listings WHERE user_id=$1`, target.subject); err != nil {
+			t.Errorf("cleanup saved discovery listing: %v", err)
+		}
+		if _, err := db.ExecContext(context.Background(), `DELETE FROM discovery_preferences WHERE user_id=$1`, target.subject); err != nil {
+			t.Errorf("cleanup discovery preferences: %v", err)
+		}
+		if _, err := db.ExecContext(context.Background(), `DELETE FROM discovery_listings WHERE id=$1`, discoveryListingID); err != nil {
+			t.Errorf("cleanup discovery listing: %v", err)
+		}
+		if _, err := db.ExecContext(context.Background(), `DELETE FROM discovery_sources WHERE id=$1`, discoverySourceID); err != nil {
+			t.Errorf("cleanup discovery source: %v", err)
 		}
 	})
 
@@ -423,14 +455,22 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 	if len(export.ForwardingAliases) != 1 {
 		t.Fatalf("forwarding aliases = %+v, want one alias", export.ForwardingAliases)
 	}
+	if len(export.DiscoveryPreferences) != 1 || len(export.DiscoverySavedListings) != 1 || len(export.DiscoverySavedListings[0].Attribution) != 1 {
+		t.Fatalf("discovery export omitted owner data: preferences=%+v saved=%+v", export.DiscoveryPreferences, export.DiscoverySavedListings)
+	}
+	if savedJSON, err := json.Marshal(export.DiscoverySavedListings); err != nil || strings.Contains(string(savedJSON), target.appID) || strings.Contains(string(savedJSON), "application_id") {
+		t.Fatalf("discovery export leaked internal ids: %s err=%v", savedJSON, err)
+	}
 	archiveData, err := json.Marshal(struct {
-		ForwardingAliases  []ForwardingAliasExport   `json:"forwarding_aliases"`
-		JobSnapshots       []JobSnapshotExport       `json:"job_snapshots"`
-		EmailIdentities    []EmailIdentityExport     `json:"email_identities"`
-		EmailIdentitySends []EmailIdentitySendExport `json:"email_identity_sends"`
-		AIConsents         []resume.ProviderConsent  `json:"ai_consents"`
-		AIBudgets          []resume.AIBudget         `json:"ai_budgets"`
-	}{export.ForwardingAliases, export.JobSnapshots, export.EmailIdentities, export.EmailIdentitySends, export.AIConsents, export.AIBudgets})
+		ForwardingAliases      []ForwardingAliasExport        `json:"forwarding_aliases"`
+		JobSnapshots           []JobSnapshotExport            `json:"job_snapshots"`
+		EmailIdentities        []EmailIdentityExport          `json:"email_identities"`
+		EmailIdentitySends     []EmailIdentitySendExport      `json:"email_identity_sends"`
+		AIConsents             []resume.ProviderConsent       `json:"ai_consents"`
+		AIBudgets              []resume.AIBudget              `json:"ai_budgets"`
+		DiscoveryPreferences   []discovery.PreferencesExport  `json:"discovery_preferences"`
+		DiscoverySavedListings []discovery.SavedListingExport `json:"discovery_saved_listings"`
+	}{export.ForwardingAliases, export.JobSnapshots, export.EmailIdentities, export.EmailIdentitySends, export.AIConsents, export.AIBudgets, export.DiscoveryPreferences, export.DiscoverySavedListings})
 	if err != nil {
 		t.Fatalf("marshal new export sections: %v", err)
 	}
@@ -547,7 +587,7 @@ func TestExportEmptyAccountIsValid(t *testing.T) {
 	}
 	if export.Applications == nil || export.Tasks == nil || export.EmailIdentities == nil || export.EmailIdentitySends == nil ||
 		export.ForwardingAliases == nil || export.JobSnapshots == nil || export.NotificationSettings == nil ||
-		export.MasterResume == nil || export.ResumeEvidence == nil {
+		export.MasterResume == nil || export.ResumeEvidence == nil || export.DiscoveryPreferences == nil || export.DiscoverySavedListings == nil {
 		t.Fatal("empty arrays must be present, not null")
 	}
 }

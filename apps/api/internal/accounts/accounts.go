@@ -19,6 +19,7 @@ import (
 	"github.com/lib/pq"
 
 	"hireloop/api/internal/applications"
+	"hireloop/api/internal/discovery"
 	"hireloop/api/internal/emailidentities"
 	"hireloop/api/internal/intake"
 	"hireloop/api/internal/resume"
@@ -33,8 +34,9 @@ import (
 // 8 adds forwarding aliases; version 9 adds job snapshots; version 10 adds
 // tailoring consent and usage; version 11 adds decisions and tailored versions;
 // version 12 adds application email identities; version 13 exports new records
-// without storage IDs or hashes and includes verification send timestamps.
-const ExportSchemaVersion = 13
+// without storage IDs or hashes and includes verification send timestamps;
+// version 14 adds discovery preferences and saved listing references.
+const ExportSchemaVersion = 14
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -156,23 +158,25 @@ type TailoringRequestExport struct {
 
 // Export is the complete account archive; slices are always present and unpaginated.
 type Export struct {
-	JobSnapshots         []JobSnapshotExport        `json:"job_snapshots"`
-	ForwardingAliases    []ForwardingAliasExport    `json:"forwarding_aliases"`
-	SchemaVersion        int                        `json:"schema_version"`
-	ExportedAt           string                     `json:"exported_at"`
-	Identity             ExportIdentity             `json:"identity"`
-	Applications         []ExportApplication        `json:"applications"`
-	Tasks                []tasks.Task               `json:"tasks"`
-	EmailIdentities      []EmailIdentityExport      `json:"email_identities"`
-	EmailIdentitySends   []EmailIdentitySendExport  `json:"email_identity_sends"`
-	NotificationSettings []NotificationSetting      `json:"notification_settings"`
-	CSVImportOperations  []CSVImportOperationExport `json:"csv_import_operations"`
-	IntakeEvidence       []intake.Evidence          `json:"intake_evidence"`
-	IntakeProposals      []intake.Proposal          `json:"intake_proposals"`
-	MasterResume         []resume.Master            `json:"master_resume"`
-	ResumeEvidence       []resume.EvidenceItem      `json:"resume_evidence"`
-	AIConsents           []resume.ProviderConsent   `json:"ai_consents"`
-	AIBudgets            []resume.AIBudget          `json:"ai_budgets"`
+	JobSnapshots           []JobSnapshotExport            `json:"job_snapshots"`
+	ForwardingAliases      []ForwardingAliasExport        `json:"forwarding_aliases"`
+	SchemaVersion          int                            `json:"schema_version"`
+	ExportedAt             string                         `json:"exported_at"`
+	Identity               ExportIdentity                 `json:"identity"`
+	Applications           []ExportApplication            `json:"applications"`
+	Tasks                  []tasks.Task                   `json:"tasks"`
+	EmailIdentities        []EmailIdentityExport          `json:"email_identities"`
+	EmailIdentitySends     []EmailIdentitySendExport      `json:"email_identity_sends"`
+	NotificationSettings   []NotificationSetting          `json:"notification_settings"`
+	CSVImportOperations    []CSVImportOperationExport     `json:"csv_import_operations"`
+	IntakeEvidence         []intake.Evidence              `json:"intake_evidence"`
+	IntakeProposals        []intake.Proposal              `json:"intake_proposals"`
+	MasterResume           []resume.Master                `json:"master_resume"`
+	ResumeEvidence         []resume.EvidenceItem          `json:"resume_evidence"`
+	AIConsents             []resume.ProviderConsent       `json:"ai_consents"`
+	AIBudgets              []resume.AIBudget              `json:"ai_budgets"`
+	DiscoveryPreferences   []discovery.PreferencesExport  `json:"discovery_preferences"`
+	DiscoverySavedListings []discovery.SavedListingExport `json:"discovery_saved_listings"`
 }
 
 // ExportApplication embeds the application's fields and adds its full stage
@@ -269,23 +273,25 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		return Export{}, err
 	}
 	export := Export{
-		ForwardingAliases:    []ForwardingAliasExport{},
-		JobSnapshots:         []JobSnapshotExport{},
-		SchemaVersion:        ExportSchemaVersion,
-		ExportedAt:           exportedAt.UTC().Format(time.RFC3339),
-		Identity:             ExportIdentity{ClerkSubject: subject, PrimaryEmail: email},
-		Applications:         []ExportApplication{},
-		Tasks:                []tasks.Task{},
-		EmailIdentities:      []EmailIdentityExport{},
-		EmailIdentitySends:   []EmailIdentitySendExport{},
-		NotificationSettings: []NotificationSetting{},
-		CSVImportOperations:  []CSVImportOperationExport{},
-		IntakeEvidence:       []intake.Evidence{},
-		IntakeProposals:      []intake.Proposal{},
-		MasterResume:         []resume.Master{},
-		ResumeEvidence:       []resume.EvidenceItem{},
-		AIConsents:           []resume.ProviderConsent{},
-		AIBudgets:            []resume.AIBudget{},
+		ForwardingAliases:      []ForwardingAliasExport{},
+		JobSnapshots:           []JobSnapshotExport{},
+		SchemaVersion:          ExportSchemaVersion,
+		ExportedAt:             exportedAt.UTC().Format(time.RFC3339),
+		Identity:               ExportIdentity{ClerkSubject: subject, PrimaryEmail: email},
+		Applications:           []ExportApplication{},
+		Tasks:                  []tasks.Task{},
+		EmailIdentities:        []EmailIdentityExport{},
+		EmailIdentitySends:     []EmailIdentitySendExport{},
+		NotificationSettings:   []NotificationSetting{},
+		CSVImportOperations:    []CSVImportOperationExport{},
+		IntakeEvidence:         []intake.Evidence{},
+		IntakeProposals:        []intake.Proposal{},
+		MasterResume:           []resume.Master{},
+		ResumeEvidence:         []resume.EvidenceItem{},
+		AIConsents:             []resume.ProviderConsent{},
+		AIBudgets:              []resume.AIBudget{},
+		DiscoveryPreferences:   []discovery.PreferencesExport{},
+		DiscoverySavedListings: []discovery.SavedListingExport{},
 	}
 
 	apps, err := exportApplications(ctx, tx, owners)
@@ -382,6 +388,14 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		return Export{}, err
 	}
 	export.AIBudgets, err = resume.ExportAIBudgets(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.DiscoveryPreferences, err = discovery.ExportPreferences(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.DiscoverySavedListings, err = discovery.ExportSavedListings(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}

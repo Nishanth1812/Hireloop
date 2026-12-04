@@ -43,14 +43,16 @@ import (
 // from the two opt-in environment variables; no .env file is read.
 
 type drillOwner struct {
-	subject        string
-	authID         string
-	appID          string
-	taskID         string
-	jobID          string
-	emailID        string
-	owners         []string
-	syntheticEmail string
+	subject            string
+	authID             string
+	appID              string
+	discoverySourceID  string
+	discoveryListingID string
+	taskID             string
+	jobID              string
+	emailID            string
+	owners             []string
+	syntheticEmail     string
 }
 
 // drillCounts covers every Hireloop-owned data table, including the provider
@@ -62,6 +64,7 @@ type drillCounts struct {
 	masterResume, resumeEvidence, intakeAliases, jobSnapshots          int
 	aiConsents, aiBudgets, aiCalls, tailoringRequests, suggestions     int
 	suggestionDecisions, tailoredVersions                              int
+	discoveryPreferences, discoverySavedListings                       int
 }
 
 func drillURLs(t *testing.T) (string, string) {
@@ -269,6 +272,23 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string) dril
 	if _, err := db.ExecContext(ctx, `INSERT INTO public.resume_tailored_versions (user_id, application_id, request_id, snapshot_id, master_updated_at, provider_id, model, job_hash, sections) VALUES ($1,$2,$3,$4,now(),'mock','deterministic-v1',repeat('a',64),'{"summary":"Tailored","experience":[],"education":[],"projects":[],"skills":["Go"],"certifications":[],"other":[]}'::jsonb)`, o.subject, o.appID, requestID, snapshotID); err != nil {
 		t.Fatalf("seed tailored version: %v", err)
 	}
+	o.discoverySourceID = "drill_" + suffix
+	if _, err := db.ExecContext(ctx, `INSERT INTO public.discovery_sources (id,name,adapter_id,endpoint,allowed_hosts)
+		VALUES ($1,'Fixture source','fixture','https://jobs.example.test/feed','["jobs.example.test"]'::jsonb)`, o.discoverySourceID); err != nil {
+		t.Fatalf("seed discovery source: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `INSERT INTO public.discovery_listings (source_id,title,company,location,fetched_at,freshness_at,listing_url,content_hash)
+		VALUES ($1,'Engineer','Drill Corp','Remote',now(),now(),'https://jobs.example.test/drill',repeat('d',64)) RETURNING id::text`, o.discoverySourceID).Scan(&o.discoveryListingID); err != nil {
+		t.Fatalf("seed discovery listing: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO public.discovery_preferences (user_id,role_keywords,locations,remote_policy,hidden_sources)
+		VALUES ($1,'["Go"]'::jsonb,'["Remote"]'::jsonb,'remote','[]'::jsonb)`, o.subject); err != nil {
+		t.Fatalf("seed discovery preferences: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO public.discovery_saved_listings (user_id,listing_id,application_id,attribution_snapshot)
+		VALUES ($1,$2,$3,'[{"source_id":"fixture","source_name":"Fixture source","listing_url":"https://jobs.example.test/drill"}]'::jsonb)`, o.subject, o.discoveryListingID, o.appID); err != nil {
+		t.Fatalf("seed saved discovery listing: %v", err)
+	}
 	return o
 }
 
@@ -304,6 +324,8 @@ func countOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) dri
 		{`SELECT count(*) FROM public.resume_tailored_versions WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.tailoredVersions},
 		{`SELECT count(*) FROM public.resume_master WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.masterResume},
 		{`SELECT count(*) FROM public.resume_evidence_items WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.resumeEvidence},
+		{`SELECT count(*) FROM public.discovery_preferences WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.discoveryPreferences},
+		{`SELECT count(*) FROM public.discovery_saved_listings WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.discoverySavedListings},
 	}
 	for _, q := range queries {
 		if err := db.QueryRowContext(ctx, q.query, q.args...).Scan(q.dest); err != nil {
@@ -334,6 +356,8 @@ func cleanupOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) {
 		{`DELETE FROM public.resume_job_snapshots WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.resume_ai_budgets WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.resume_provider_consents WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.discovery_saved_listings WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.discovery_preferences WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.applications WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.application_email_identity_sends WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.application_email_identities WHERE user_id = ANY($1::text[])`, o.owners},
@@ -342,6 +366,8 @@ func cleanupOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) {
 		{`DELETE FROM public.intake_aliases WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.resume_evidence_items WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.resume_master WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.discovery_listings WHERE id = $1`, o.discoveryListingID},
+		{`DELETE FROM public.discovery_sources WHERE id = $1`, o.discoverySourceID},
 		{`DELETE FROM public.user_identities WHERE clerk_subject = $1`, o.subject},
 		{`DELETE FROM auth.users WHERE id = $1`, o.authID},
 		{`DELETE FROM public.account_deletions WHERE clerk_subject = $1`, o.subject},
@@ -402,7 +428,8 @@ func TestRestoreDrillDeletedAccountDoesNotReturn(t *testing.T) {
 		wantControl.intakeAliases == 0 || wantControl.jobSnapshots == 0 || wantControl.aiConsents == 0 ||
 		wantControl.aiBudgets == 0 || wantControl.aiCalls == 0 || wantControl.tailoringRequests == 0 ||
 		wantControl.suggestions == 0 || wantControl.suggestionDecisions == 0 || wantControl.tailoredVersions == 0 ||
-		wantControl.masterResume == 0 || wantControl.resumeEvidence == 0 {
+		wantControl.masterResume == 0 || wantControl.resumeEvidence == 0 || wantControl.discoveryPreferences == 0 ||
+		wantControl.discoverySavedListings == 0 {
 		t.Fatalf("control owner was not seeded in all data tables: %+v", wantControl)
 	}
 
@@ -454,6 +481,7 @@ func TestRestoreDrillDeletedAccountDoesNotReturn(t *testing.T) {
 	afterNaiveRestore := countOwner(t, ctx, target, deleted)
 	if afterNaiveRestore == (drillCounts{}) || afterNaiveRestore.emailIdentities != 1 || afterNaiveRestore.emailIdentitySends != 1 ||
 		afterNaiveRestore.intakeAliases != 1 || afterNaiveRestore.jobSnapshots != 1 || afterNaiveRestore.aiConsents != 1 ||
+		afterNaiveRestore.discoveryPreferences != 1 || afterNaiveRestore.discoverySavedListings != 1 ||
 		afterNaiveRestore.aiBudgets != 1 || afterNaiveRestore.aiCalls != 1 || afterNaiveRestore.tailoringRequests != 1 ||
 		afterNaiveRestore.suggestions != 1 || afterNaiveRestore.suggestionDecisions != 1 || afterNaiveRestore.tailoredVersions != 1 {
 		t.Fatalf("R2-05 gap check: naive restore did NOT resurrect the deleted owner (%+v); investigate the backup", afterNaiveRestore)

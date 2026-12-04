@@ -388,6 +388,10 @@ func eraseOwner(ctx context.Context, tx *sql.Tx, subject, supabaseID string) err
 		{`DELETE FROM resume_ai_calls WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM resume_ai_budgets WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM resume_provider_consents WHERE user_id = ANY($1::text[])`, []any{owners}},
+		// Listing attribution snapshots remain owner data even when a shared
+		// source listing is later removed from the global corpus.
+		{`DELETE FROM discovery_saved_listings WHERE user_id = ANY($1::text[])`, []any{owners}},
+		{`DELETE FROM discovery_preferences WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM applications WHERE user_id = ANY($1::text[])`, []any{owners}},
 		// CSV import operation records are idempotency keys, not a second copy
 		// of the applications. They are owner-scoped and must be erased with
