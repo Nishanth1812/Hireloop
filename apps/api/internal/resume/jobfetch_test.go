@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -207,5 +209,149 @@ func TestNewJobFetcherIsDisabledWithoutAnAllowlist(t *testing.T) {
 	}
 	if _, err := NewJobFetcher([]string{"*.example.com"}); err == nil {
 		t.Fatal("accepted wildcard fetch allowlist")
+	}
+}
+
+func blockingJobFetcher(t *testing.T, entered chan<- struct{}, release <-chan struct{}, calls *atomic.Int32) *JobFetcher {
+	t.Helper()
+	return newTestJobFetcher(t, []string{"jobs.example"}, func(context.Context, string) ([]net.IPAddr, error) {
+		return publicJobAddresses(), nil
+	}, func([]net.IPAddr) http.RoundTripper {
+		return jobRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			entered <- struct{}{}
+			select {
+			case <-release:
+				return jobResponse(http.StatusOK, "text/plain", "job", nil), nil
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		})
+	})
+}
+
+func waitForJobFetchEntry(t *testing.T, entered <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fetch did not reach the transport")
+	}
+}
+
+func waitForJobFetch(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("blocked fetch failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocked fetch did not finish")
+	}
+}
+
+func TestJobFetcherPerOwnerConcurrencyCap(t *testing.T) {
+	entered := make(chan struct{}, 4)
+	releaseCh := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseCh) }) }
+	defer release()
+	var calls atomic.Int32
+	fetcher := blockingJobFetcher(t, entered, releaseCh, &calls)
+	const url = "https://jobs.example/posting"
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := fetcher.FetchForOwner(context.Background(), "owner-a", url)
+		firstDone <- err
+	}()
+	waitForJobFetchEntry(t, entered)
+
+	if _, err := fetcher.FetchForOwner(context.Background(), "owner-a", url); !errors.Is(err, ErrJobFetchBusy) {
+		t.Fatalf("second owner-a fetch error = %v, want busy", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("transport calls = %d, want 1 without fetching while owner-a is busy", got)
+	}
+
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := fetcher.FetchForOwner(context.Background(), "owner-b", url)
+		secondDone <- err
+	}()
+	waitForJobFetchEntry(t, entered)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("transport calls = %d, want owner-b fetch to proceed", got)
+	}
+	if _, err := fetcher.FetchForOwner(context.Background(), "owner-b", url); !errors.Is(err, ErrJobFetchBusy) {
+		t.Fatalf("second owner-b fetch error = %v, want busy", err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("transport calls = %d, want 2 without fetching while owner-b is busy", got)
+	}
+
+	release()
+	waitForJobFetch(t, firstDone)
+	waitForJobFetch(t, secondDone)
+
+	if _, err := fetcher.FetchForOwner(context.Background(), "owner-a", url); err != nil {
+		t.Fatalf("owner-a fetch after completion error = %v, want slot freed", err)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("transport calls = %d, want 3 after owner-a refetch", got)
+	}
+}
+
+func TestJobFetcherGlobalConcurrencyCap(t *testing.T) {
+	previous := jobFetchSemaphore
+	jobFetchSemaphore = make(chan struct{}, 1)
+	t.Cleanup(func() { jobFetchSemaphore = previous })
+
+	entered := make(chan struct{}, 4)
+	releaseCh := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseCh) }) }
+	defer release()
+	var calls atomic.Int32
+	fetcher := blockingJobFetcher(t, entered, releaseCh, &calls)
+	const url = "https://jobs.example/posting"
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := fetcher.FetchForOwner(context.Background(), "owner-a", url)
+		done <- err
+	}()
+	waitForJobFetchEntry(t, entered)
+
+	if _, err := fetcher.FetchForOwner(context.Background(), "owner-b", url); !errors.Is(err, ErrJobFetchBusy) {
+		t.Fatalf("owner-b fetch error = %v, want busy at the global cap", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("transport calls = %d, want 1 without fetching over the global cap", got)
+	}
+
+	release()
+	waitForJobFetch(t, done)
+}
+
+func TestJobFetchMaxConcurrencyFromEnv(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  int
+	}{
+		{name: "override", value: "2", want: 2},
+		{name: "empty", value: "", want: defaultJobFetchMaxConcurrency},
+		{name: "not a number", value: "many", want: defaultJobFetchMaxConcurrency},
+		{name: "zero", value: "0", want: defaultJobFetchMaxConcurrency},
+		{name: "negative", value: "-3", want: defaultJobFetchMaxConcurrency},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HIRELOOP_JOB_FETCH_MAX_CONCURRENCY", tc.value)
+			if got := jobFetchMaxConcurrency(); got != tc.want {
+				t.Fatalf("jobFetchMaxConcurrency() = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }

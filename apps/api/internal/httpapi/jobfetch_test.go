@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -46,14 +47,15 @@ func (f *snapshotStoreFake) GetJobSnapshot(context.Context, string, string) (res
 }
 
 type snapshotFetcherFake struct {
+	owner string
 	url   string
 	text  string
 	err   error
 	calls int
 }
 
-func (f *snapshotFetcherFake) Fetch(_ context.Context, url string) (string, error) {
-	f.url, f.calls = url, f.calls+1
+func (f *snapshotFetcherFake) FetchForOwner(_ context.Context, owner, url string) (string, error) {
+	f.owner, f.url, f.calls = owner, url, f.calls+1
 	return f.text, f.err
 }
 
@@ -67,11 +69,24 @@ func TestWriteJobSnapshotCreateFetchesSavedApplicationURLAfterConfirmation(t *te
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/resume/jobs/snapshot", strings.NewReader(body))
 	writeJobSnapshotCreate(w, r, store, apps, fetcher, "verified-owner")
-	if w.Code != 201 || apps.owner != "verified-owner" || apps.id != testApplicationID || apps.calls != 1 || fetcher.url != "https://jobs.example/saved-role" || fetcher.calls != 1 {
+	if w.Code != 201 || apps.owner != "verified-owner" || apps.id != testApplicationID || apps.calls != 1 || fetcher.owner != "verified-owner" || fetcher.url != "https://jobs.example/saved-role" || fetcher.calls != 1 {
 		t.Fatalf("status=%d app=%+v fetch=%+v body=%s", w.Code, apps, fetcher, w.Body.String())
 	}
 	if store.owner != "verified-owner" || store.applicationID != testApplicationID || store.sourceURL != apps.application.URL || store.text != "Fetched role text" || !store.confirm || store.calls != 1 {
 		t.Fatalf("snapshot store args = %+v", store)
+	}
+}
+
+func TestWriteJobSnapshotCreateReturns429WhenJobFetchBusy(t *testing.T) {
+	store := &snapshotStoreFake{}
+	apps := &snapshotApplicationFake{application: applications.Application{ID: testApplicationID, URL: "https://jobs.example/saved-role"}}
+	fetcher := &snapshotFetcherFake{err: resume.ErrJobFetchBusy}
+	body := `{"application_id":"` + testApplicationID + `","source":"application_url","confirm":true}`
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("POST", "/api/resume/jobs/snapshot", strings.NewReader(body))
+	writeJobSnapshotCreate(w, r, store, apps, fetcher, "verified-owner")
+	if w.Code != http.StatusTooManyRequests || fetcher.owner != "verified-owner" || fetcher.calls != 1 || store.calls != 0 {
+		t.Fatalf("status=%d fetch=%+v store calls=%d body=%s", w.Code, fetcher, store.calls, w.Body.String())
 	}
 }
 

@@ -20,7 +20,7 @@ type snapshotStore interface {
 }
 
 type jobDescriptionFetcher interface {
-	Fetch(context.Context, string) (string, error)
+	FetchForOwner(context.Context, string, string) (string, error)
 	Enabled() bool
 }
 
@@ -73,7 +73,7 @@ func writeJobSnapshotCreate(w http.ResponseWriter, r *http.Request, store snapsh
 			resumeFailure(w, resume.ErrInvalid)
 			return
 		}
-		text, fetchErr := fetcher.Fetch(r.Context(), application.URL)
+		text, fetchErr := fetcher.FetchForOwner(r.Context(), owner, application.URL)
 		if fetchErr != nil {
 			if errors.Is(fetchErr, resume.ErrJobFetchRejected) {
 				log.Printf("event=job_fetch_rejected reason=%q", resume.JobFetchFailureReason(fetchErr))

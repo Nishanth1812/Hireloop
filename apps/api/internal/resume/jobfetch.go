@@ -9,7 +9,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,7 +28,66 @@ const (
 var (
 	ErrJobFetchDisabled = errors.New("job URL fetch is disabled")
 	ErrJobFetchRejected = errors.New("job URL fetch was rejected")
+	ErrJobFetchBusy     = errors.New("job URL fetch is busy")
 )
+
+const defaultJobFetchMaxConcurrency = 4
+
+// HIRELOOP_JOB_FETCH_MAX_CONCURRENCY overrides the global in-process job-fetch limit (default 4).
+func jobFetchMaxConcurrency() int {
+	raw := strings.TrimSpace(os.Getenv("HIRELOOP_JOB_FETCH_MAX_CONCURRENCY"))
+	if raw == "" {
+		return defaultJobFetchMaxConcurrency
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return defaultJobFetchMaxConcurrency
+	}
+	return n
+}
+
+var jobFetchSemaphore = make(chan struct{}, jobFetchMaxConcurrency())
+
+var (
+	jobFetchOwnersMu sync.Mutex
+	jobFetchOwners   = map[string]struct{}{}
+)
+
+// acquireJobFetch takes the per-owner slot (cap 1; an empty owner has none)
+// and a global slot without blocking. Failing either returns ErrJobFetchBusy
+// and takes neither slot.
+func acquireJobFetch(owner string) (func(), error) {
+	if owner != "" {
+		jobFetchOwnersMu.Lock()
+		if _, busy := jobFetchOwners[owner]; busy {
+			jobFetchOwnersMu.Unlock()
+			return nil, ErrJobFetchBusy
+		}
+		jobFetchOwners[owner] = struct{}{}
+		jobFetchOwnersMu.Unlock()
+	}
+	select {
+	case jobFetchSemaphore <- struct{}{}:
+	default:
+		if owner != "" {
+			jobFetchOwnersMu.Lock()
+			delete(jobFetchOwners, owner)
+			jobFetchOwnersMu.Unlock()
+		}
+		return nil, ErrJobFetchBusy
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			<-jobFetchSemaphore
+			if owner != "" {
+				jobFetchOwnersMu.Lock()
+				delete(jobFetchOwners, owner)
+				jobFetchOwnersMu.Unlock()
+			}
+		})
+	}, nil
+}
 
 type jobIPResolver interface {
 	LookupIPAddr(context.Context, string) ([]net.IPAddr, error)
@@ -73,6 +135,25 @@ func NewJobFetcher(allowedHosts []string) (*JobFetcher, error) {
 func (f *JobFetcher) Enabled() bool { return f != nil && len(f.allowedHosts) != 0 }
 
 func (f *JobFetcher) Fetch(ctx context.Context, rawURL string) (string, error) {
+	return f.FetchForOwner(ctx, "", rawURL)
+}
+
+// FetchForOwner fetches under the global in-process cap and a per-owner cap
+// of one fetch in flight. When either cap is full it returns ErrJobFetchBusy
+// without fetching.
+func (f *JobFetcher) FetchForOwner(ctx context.Context, owner, rawURL string) (string, error) {
+	if !f.Enabled() {
+		return "", ErrJobFetchDisabled
+	}
+	release, err := acquireJobFetch(owner)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	return f.fetch(ctx, rawURL)
+}
+
+func (f *JobFetcher) fetch(ctx context.Context, rawURL string) (string, error) {
 	if !f.Enabled() {
 		return "", ErrJobFetchDisabled
 	}

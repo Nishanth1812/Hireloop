@@ -49,6 +49,8 @@ func resumeFailure(w http.ResponseWriter, err error) {
 		http.Error(w, "estimate unavailable or budget exceeded", http.StatusConflict)
 	case errors.Is(err, resume.ErrProviderFailure):
 		http.Error(w, "tailoring output could not be validated", http.StatusBadGateway)
+	case errors.Is(err, resume.ErrJobFetchBusy):
+		http.Error(w, "job fetch is busy; try again later", http.StatusTooManyRequests)
 	case errors.Is(err, resume.ErrInvalid), errors.Is(err, resume.ErrTooLarge),
 		errors.Is(err, resume.ErrConfirmRequired), errors.Is(err, resume.ErrConsentRequired),
 		errors.Is(err, resume.ErrJobFetchRejected):
