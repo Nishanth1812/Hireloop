@@ -1,3 +1,8 @@
+{
+	http_port 8080
+	https_port 8443
+}
+
 {$DOMAIN} {
 	encode zstd gzip
 	# Only these paths reach the API. /internal/metrics and the worker's :8081 endpoints are never routed here.
