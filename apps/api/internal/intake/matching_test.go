@@ -199,6 +199,82 @@ func TestUntrustedMailNeverUsesRequisitionForHighConfidence(t *testing.T) {
 	}
 }
 
+func TestLookalikeDomainNeverHighConfidence(t *testing.T) {
+	candidate := Candidate{ID: "acme", Company: "Acme", Role: "Backend Engineer", JobID: "REQ-12345", URL: "https://careers.acme.test/jobs/42", ApplicationEmail: "jobs@acme.test"}
+	cases := []Evidence{
+		// The candidate host is embedded as the leading labels of an impostor host.
+		{Subject: "Offer document", FromAddress: "hr@acme.test", Excerpt: "Please review the offer document: https://careers.acme.test.evil.test/login. Requisition REQ-12345."},
+		{Subject: "Offer", FromAddress: "hr@acme.test", Excerpt: "Your offer is ready at https://careers.acme.test.post/42/login. Requisition REQ-12345."},
+		// The brand label sits on a different registrable domain.
+		{Subject: "Offer", FromAddress: "hr@acme.test", Excerpt: "Your offer is ready: https://acme.evil.test/ready. Ref REQ-12345."},
+		// The sender domain disagrees with the claimed company domain.
+		{Subject: "Interview", FromAddress: "hr@acme.test.evil.test", Excerpt: "Your interview for REQ-12345 is confirmed for 2026-12-18."},
+	}
+	for _, evidence := range cases {
+		draft := BuildDraft(evidence, []Candidate{candidate})
+		if draft.EventType != EventUpdate {
+			t.Errorf("lookalike-domain message event = %q, want update (%+v)", draft.EventType, evidence)
+		}
+		if draft.Confidence == ConfidenceHigh {
+			t.Errorf("lookalike-domain message was high confidence: %+v", draft)
+		}
+		for _, match := range draft.Matches {
+			for _, signal := range match.Signals {
+				if signal.Name == SignalRequisition || signal.Name == SignalJobURL {
+					t.Errorf("lookalike-domain strong signal was trusted: %+v", match.Signals)
+				}
+			}
+		}
+	}
+}
+
+func TestCredentialRequestNeverHighConfidence(t *testing.T) {
+	candidate := Candidate{ID: "acme", Company: "Acme", Role: "Backend Engineer", JobID: "REQ-12345", URL: "https://careers.acme.test/jobs/42"}
+	for _, excerpt := range []string{
+		"Your interview is confirmed. Reply with your bank details for identity verification. REQ-12345.",
+		"We are not proceeding with your application - verify your identity to appeal. REQ-12345.",
+		"Please confirm your payment settings to keep your slot. REQ-12345.",
+	} {
+		evidence := matchEvidence(excerpt)
+		draft := BuildDraft(evidence, []Candidate{candidate})
+		if draft.Confidence == ConfidenceHigh || draft.EventType != EventUpdate {
+			t.Errorf("credential/payment request was trusted: %+v (%q)", draft, excerpt)
+		}
+	}
+}
+
+func TestApplicationSolicitationNeverHighConfidence(t *testing.T) {
+	candidate := Candidate{ID: "acme", Company: "Acme", Role: "Backend Engineer", JobID: "REQ-12345", URL: "https://careers.acme.test/jobs/42"}
+	for _, excerpt := range []string{
+		"Backend Engineer role, req REQ-12345 at Acme. Apply now and mention this mail.",
+		"Apply to Acme with this link: https://careers.acme.test/jobs/42 - a recruiter will call you about the opening.",
+		"New job alert: REQ-12345. To unsubscribe from this list, follow the link below.",
+	} {
+		evidence := matchEvidence(excerpt)
+		draft := BuildDraft(evidence, []Candidate{candidate})
+		if draft.Confidence == ConfidenceHigh || draft.EventType != EventUpdate {
+			t.Errorf("application solicitation was trusted: %+v (%q)", draft, excerpt)
+		}
+		for _, match := range draft.Matches {
+			for _, signal := range match.Signals {
+				if signal.Name == SignalRequisition || signal.Name == SignalJobURL {
+					t.Errorf("solicitation strong signal was trusted: %+v (%q)", match.Signals, excerpt)
+				}
+			}
+		}
+	}
+}
+
+func TestGenuineSubdomainStaysHighConfidence(t *testing.T) {
+	candidate := Candidate{ID: "acme", Company: "Acme", Role: "Backend Engineer", JobID: "REQ-12345", URL: "https://acme.test/jobs/1", ApplicationEmail: "jobs@acme.test"}
+	evidence := matchEvidence("Your interview for REQ-12345 is confirmed. Details: https://careers.acme.test/jobs/1")
+	evidence.FromAddress = "Recruiter <jobs@acme.test>"
+	draft := BuildDraft(evidence, []Candidate{candidate})
+	if draft.Confidence != ConfidenceHigh {
+		t.Fatalf("genuine subdomain link was downgraded: %+v", draft)
+	}
+}
+
 func TestSpecificEvidenceDisambiguatesSiblingApplications(t *testing.T) {
 	evidence := matchEvidence("Northwind would like to interview you for the Backend Engineer II role. Req NW-2202.")
 	evidence.Subject = "Interview invitation"

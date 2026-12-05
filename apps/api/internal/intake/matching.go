@@ -115,7 +115,11 @@ func BuildDraft(evidence Evidence, candidates []Candidate) Draft {
 	text := strings.ToLower(strings.TrimSpace(evidence.Subject + "\n" + newestMessageText(evidence.Excerpt)))
 	// Bulk-mail footers are trust markers, so they are checked on the full
 	// message; the wording of the newest message alone is not enough for them.
-	untrusted := isUntrustedMail(evidence, text) || hasBulkFooter(strings.ToLower(evidence.Subject+"\n"+evidence.Excerpt))
+	// A host that embeds a candidate's own domain, or carries a candidate's
+	// brand label on a different registrable domain, is a lookalike-domain
+	// marker: the claimed company and the sender/link domain disagree.
+	untrusted := isUntrustedMail(evidence, text) || hasBulkFooter(strings.ToLower(evidence.Subject+"\n"+evidence.Excerpt)) ||
+		isApplicationSolicitation(text) || hasLookalikeDomain(evidence, text, candidates)
 	matches := make([]Match, 0, len(candidates))
 	byID := make(map[string]Candidate, len(candidates))
 	for _, candidate := range candidates {
@@ -546,10 +550,13 @@ func newestMessageText(text string) string {
 // hasBulkFooter recognises the standard mass-mail footer wording that ATS
 // notices do not use. It is kept apart from the phrase list so that ordinary
 // "unsubscribe" or "link below" text in a real status update does not count.
+// The list-unsubscribe header name can appear when a full message (headers
+// included) is pasted as text, so it is a footer marker here too.
 func hasBulkFooter(text string) bool {
 	return hasAnyPhrase(text, []string{
 		"you are receiving this email because", "you received this email because", "you're receiving this email because",
 		"view this email in your browser", "view in browser", "why am i receiving this", "unsubscribe from this list",
+		"list-unsubscribe", "to unsubscribe from", "unsubscribe here", "manage your subscription",
 	})
 }
 
@@ -559,8 +566,165 @@ func isUntrustedMail(evidence Evidence, text string) bool {
 	}
 	return hasAnyPhrase(text, []string{
 		"verify your account", "confirm your account", "confirm your identity", "confirm your details", "sign in at https://", "sign in to verify", "sign in to confirm", "log in to verify", "login to verify", "password", "credentials", "account is suspended", "account has been suspended", "account will be closed", "mailbox is full", "upgrade storage", "failure to verify", "will expire", "offer will expire", "click here to", "use the link in this message", "link below", "invoice attached", "unfreeze your application", "your application will be frozen", "security alert", "urgent action required", "verify at https://",
+		"verify your identity", "identity verification", "requires verification", "verification at http", "bank details", "payment settings", "confirm your payment", "credit card details", "claim it at", "claim your offer", "reply with your bank",
 		"newsletter", "weekly digest", "weekly job alert", "job alert", "new jobs matching your profile", "featured jobs", "blog:", "careers blog", "research roundup", "limited time offer", "resume review service", "crash course", "interview-ready", "coupon", "flash sale", "sale:", "upgrade to premium", "free consultation", "conference invitation", "early bird", "documentary about job hunting", "not related to any application", "no relation to any application", "we reject boring resumes", "cancel your plan",
 	})
+}
+
+// isApplicationSolicitation recognises a message that invites the reader to
+// start a new application ("apply now", "apply to X with this link") rather
+// than reporting on an application they already made. Its requisition ids and
+// job URLs describe the advertised opening, not the reader's application, so
+// they must never produce a confident association. A routine status update
+// does not ask the reader to apply.
+func isApplicationSolicitation(text string) bool {
+	if hasAnyPhrase(text, []string{"apply now", "apply today", "apply here", "apply online today"}) {
+		return true
+	}
+	return strings.Contains(text, "apply to ") && strings.Contains(text, "link")
+}
+
+// hasLookalikeDomain reports whether a sender or link host disagrees with a
+// candidate's own domain: either the candidate host is embedded as the leading
+// labels of a longer impostor host (jobs.example.com.evil.test), or a host
+// carries the candidate's brand label on a different registrable domain
+// (brand.example.net where the candidate lives at brand.example.com). A
+// genuine subdomain of the candidate host, or any host on the same
+// registrable domain, is not a lookalike. The comparison uses only hosts
+// already present in the evidence and the candidate's own saved URL/email.
+func hasLookalikeDomain(evidence Evidence, text string, candidates []Candidate) bool {
+	hosts := evidenceHosts(evidence, text)
+	if len(hosts) == 0 {
+		return false
+	}
+	for _, candidate := range candidates {
+		expected := expectedCandidateHosts(candidate)
+		for _, want := range expected {
+			wantDomain := registrableDomain(want)
+			brand := brandLabel(want)
+			for _, host := range hosts {
+				if host == want || strings.HasSuffix(host, "."+want) {
+					continue
+				}
+				if strings.HasPrefix(host, want+".") {
+					return true
+				}
+				if brand != "" && registrableDomain(host) != wantDomain && hostHasLabel(host, brand) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// evidenceHosts collects the from-address domain and every link host already
+// present in the newest message text, normalised (lowercase, no trailing dot,
+// no leading www.). Hosts are not fetched or resolved.
+func evidenceHosts(evidence Evidence, text string) []string {
+	seen := map[string]bool{}
+	hosts := []string{}
+	add := func(host string) {
+		host = cleanEvidenceHost(host)
+		if host != "" && !seen[host] {
+			seen[host] = true
+			hosts = append(hosts, host)
+		}
+	}
+	if address, err := mail.ParseAddress(evidence.FromAddress); err == nil {
+		if at := strings.LastIndexByte(address.Address, '@'); at >= 0 {
+			add(address.Address[at+1:])
+		}
+	} else if at := strings.LastIndexByte(evidence.FromAddress, '@'); at >= 0 {
+		add(evidence.FromAddress[at+1:])
+	}
+	for _, raw := range urlPattern.FindAllString(text, -1) {
+		add(urlHost(raw))
+	}
+	return hosts
+}
+
+func expectedCandidateHosts(candidate Candidate) []string {
+	hosts := []string{}
+	if host := urlHost(candidate.URL); host != "" {
+		hosts = append(hosts, host)
+	}
+	if email := strings.TrimSpace(candidate.ApplicationEmail); strings.Count(email, "@") == 1 {
+		if host := cleanEvidenceHost(email[strings.LastIndexByte(email, '@')+1:]); host != "" {
+			hosts = append(hosts, host)
+		}
+	}
+	return hosts
+}
+
+func cleanEvidenceHost(host string) string {
+	host = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(host), ".")))
+	host = strings.TrimPrefix(host, "www.")
+	// A from-address may carry trailing display debris after the domain
+	// (for example "hr@acme.test>"); keep only the host characters.
+	end := len(host)
+	for i, r := range host {
+		if !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '.') {
+			end = i
+			break
+		}
+	}
+	return strings.TrimSuffix(host[:end], ".")
+}
+
+func hostLabels(host string) []string {
+	if host == "" {
+		return nil
+	}
+	return strings.Split(host, ".")
+}
+
+func hostHasLabel(host, label string) bool {
+	for _, part := range hostLabels(host) {
+		if part == label {
+			return true
+		}
+	}
+	return false
+}
+
+// registrableDomain approximates the registrable domain as the last two
+// labels, or the last three behind a common second-level suffix (co.uk and
+// friends). It is used only to compare two hosts already in hand, never to
+// resolve or fetch anything.
+func registrableDomain(host string) string {
+	labels := hostLabels(host)
+	if len(labels) <= 2 {
+		return host
+	}
+	switch labels[len(labels)-2] {
+	case "co", "com", "org", "net", "ac", "gov", "edu", "mil":
+		return strings.Join(labels[len(labels)-3:], ".")
+	}
+	return strings.Join(labels[len(labels)-2:], ".")
+}
+
+// brandLabel returns the label immediately left of the registrable domain
+// (northwind in careers.northwind.example.com), or the registrable domain's
+// first label when the host has no subdomain (northwind.com). Generic
+// placeholder labels are never treated as a brand.
+func brandLabel(host string) string {
+	labels := hostLabels(host)
+	regLen := len(hostLabels(registrableDomain(host)))
+	var brand string
+	if len(labels) > regLen {
+		brand = labels[len(labels)-regLen-1]
+	} else if len(labels) > 0 {
+		brand = labels[0]
+	}
+	switch brand {
+	case "", "example", "test", "invalid", "localhost":
+		return ""
+	}
+	if len(brand) < 3 {
+		return ""
+	}
+	return brand
 }
 
 func hasAnyPhrase(text string, phrases []string) bool {

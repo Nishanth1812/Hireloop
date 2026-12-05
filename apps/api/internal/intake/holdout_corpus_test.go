@@ -118,17 +118,21 @@ var holdoutEventClasses = []string{
 }
 
 // Gates are set just below the SEALED (odd-indexed) numbers measured after the
-// development-split tuning (2026-12-04). The development split is tuned on, so
-// it is not a fair estimate; the sealed split is reported as the honest result.
-// A drop below any gate means the matcher got worse on unseen styles.
-var holdoutMinEventAccuracy = 0.70
+// development-split tuning (2026-12-04), raised again after the phishing/bulk
+// downgrades (lookalike domains, credential/payment requests, application
+// solicitations): sealed event accuracy 0.768, association accuracy 0.968,
+// deadline accuracy 0.794, wrong high-confidence associations 3. The
+// development split is tuned on, so it is not a fair estimate; the sealed
+// split is reported as the honest result. A drop below any gate means the
+// matcher got worse on unseen styles.
+var holdoutMinEventAccuracy = 0.76
 var holdoutMinEventPrecision = map[string]float64{
-	EventInterview:    0.61,
-	EventOffer:        0.61,
-	EventRejection:    0.74,
+	EventInterview:    0.64,
+	EventOffer:        0.73,
+	EventRejection:    0.85,
 	EventReschedule:   0.99,
 	EventCancellation: 0.99,
-	EventUpdate:       0.81,
+	EventUpdate:       0.86,
 }
 var holdoutMinEventRecall = map[string]float64{
 	EventInterview:    0.89,
@@ -136,12 +140,12 @@ var holdoutMinEventRecall = map[string]float64{
 	EventRejection:    0.99,
 	EventReschedule:   0.59,
 	EventCancellation: 0.66,
-	EventUpdate:       0.41,
+	EventUpdate:       0.61,
 }
 var holdoutMinAssociationPrecision = map[string]float64{
-	"app-h01": 0.71, "app-h02": 0.99, "app-h03": 0.66, "app-h04": 0.87,
-	"app-h05": 0.99, "app-h06": 0.99, "app-h07": 0.66, "app-h08": 0.99,
-	"app-h09": 0.66, "app-h10": 0.75, "app-h11": 0.75, "app-h12": 0.99,
+	"app-h01": 0.71, "app-h02": 0.99, "app-h03": 0.99, "app-h04": 0.87,
+	"app-h05": 0.99, "app-h06": 0.99, "app-h07": 0.99, "app-h08": 0.99,
+	"app-h09": 0.99, "app-h10": 0.99, "app-h11": 0.99, "app-h12": 0.99,
 	"review": 0.99,
 }
 var holdoutMinAssociationRecall = map[string]float64{
@@ -149,8 +153,8 @@ var holdoutMinAssociationRecall = map[string]float64{
 	"app-h05": 0.99, "app-h06": 0.99, "app-h07": 0.99, "app-h08": 0.99,
 	"app-h09": 0.99, "app-h10": 0.99, "app-h11": 0.99, "app-h12": 0.99,
 }
-var holdoutMinAssociationOverall = 0.89
-var holdoutMaxWrongHigh = 10
+var holdoutMinAssociationOverall = 0.96
+var holdoutMaxWrongHigh = 4
 var holdoutMinDateAccuracy = 0.79
 
 func TestHoldoutDevelopmentMeasurements(t *testing.T) {
