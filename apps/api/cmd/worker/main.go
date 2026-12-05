@@ -9,6 +9,12 @@
 // Retention cleanup runs automatically every hour (configurable via
 // CleanupInterval in worker.Config) even when sending is disabled, so PII
 // payloads and stale pending events are bounded in all deployments.
+//
+// Job discovery polling is opt-in and shares this process: it runs only when
+// HIRELOOP_DISCOVERY_ENABLED parses as true, on
+// HIRELOOP_DISCOVERY_POLL_INTERVAL (default 1h, minimum 5m). The compiled-in
+// source registry is empty, so until a compliant source is registered with a
+// complete compliance record the poller fetches nothing.
 package main
 
 import (
@@ -21,12 +27,14 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"hireloop/api/db/migrations"
 	"hireloop/api/internal/accounts"
 	"hireloop/api/internal/clerk"
+	"hireloop/api/internal/discovery"
 	"hireloop/api/internal/monitoring"
 	"hireloop/api/internal/reminders"
 	"hireloop/api/internal/resend"
@@ -74,6 +82,25 @@ func main() {
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Discovery polling shares the worker context, so shutdown cancels an
+	// in-flight fetch. It stays off unless explicitly enabled; the registry
+	// built here is the compiled-in empty one, which fetches nothing.
+	var discoveryWG sync.WaitGroup
+	if envBool(os.Getenv("HIRELOOP_DISCOVERY_ENABLED")) {
+		interval := discovery.ParsePollInterval(os.Getenv("HIRELOOP_DISCOVERY_POLL_INTERVAL"))
+		poller := &discovery.Poller{
+			Registry:  discovery.NewRegistry(nil, nil),
+			Publisher: discovery.PostgresStore{DB: db},
+			Interval:  interval,
+		}
+		discoveryWG.Add(1)
+		go func() {
+			defer discoveryWG.Done()
+			_ = poller.Run(ctx)
+		}()
+		log.Printf("discovery polling enabled interval=%s", interval)
+	}
 	healthServer := &http.Server{Addr: ":8081", Handler: workerHealthHandler(worker), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := healthServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -89,6 +116,7 @@ func main() {
 	if err := worker.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		log.Fatal(err)
 	}
+	discoveryWG.Wait()
 	log.Printf("Hireloop reminder worker stopped")
 }
 
