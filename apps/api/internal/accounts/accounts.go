@@ -35,8 +35,9 @@ import (
 // tailoring consent and usage; version 11 adds decisions and tailored versions;
 // version 12 adds application email identities; version 13 exports new records
 // without storage IDs or hashes and includes verification send timestamps;
-// version 14 adds discovery preferences and saved listing references.
-const ExportSchemaVersion = 14
+// version 14 adds discovery preferences and saved listing references;
+// version 15 stops exporting the intake evidence message_id and content_hash.
+const ExportSchemaVersion = 15
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -56,6 +57,23 @@ const (
 type ExportIdentity struct {
 	ClerkSubject string `json:"clerk_subject"`
 	PrimaryEmail string `json:"primary_email"`
+}
+
+// IntakeEvidenceExport is the archived shape of one intake capture. It
+// deliberately omits the provider message_id and the stored content_hash:
+// neither leaves the database in an export. The evidence id stays because
+// exported proposals reference it, and the owner key is never serialized.
+type IntakeEvidenceExport struct {
+	ID             string          `json:"id"`
+	SourceType     string          `json:"source_type"`
+	Subject        string          `json:"subject"`
+	FromAddress    string          `json:"from_address"`
+	DateHeader     string          `json:"date_header"`
+	Excerpt        string          `json:"excerpt"`
+	Metadata       intake.Metadata `json:"metadata"`
+	RetentionUntil string          `json:"retention_until"`
+	CreatedAt      string          `json:"created_at"`
+	ReviewStatus   string          `json:"review_status"`
 }
 
 // NotificationSetting is one owner's reminder preference.
@@ -169,7 +187,7 @@ type Export struct {
 	EmailIdentitySends     []EmailIdentitySendExport      `json:"email_identity_sends"`
 	NotificationSettings   []NotificationSetting          `json:"notification_settings"`
 	CSVImportOperations    []CSVImportOperationExport     `json:"csv_import_operations"`
-	IntakeEvidence         []intake.Evidence              `json:"intake_evidence"`
+	IntakeEvidence         []IntakeEvidenceExport         `json:"intake_evidence"`
 	IntakeProposals        []intake.Proposal              `json:"intake_proposals"`
 	MasterResume           []resume.Master                `json:"master_resume"`
 	ResumeEvidence         []resume.EvidenceItem          `json:"resume_evidence"`
@@ -284,7 +302,7 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		EmailIdentitySends:     []EmailIdentitySendExport{},
 		NotificationSettings:   []NotificationSetting{},
 		CSVImportOperations:    []CSVImportOperationExport{},
-		IntakeEvidence:         []intake.Evidence{},
+		IntakeEvidence:         []IntakeEvidenceExport{},
 		IntakeProposals:        []intake.Proposal{},
 		MasterResume:           []resume.Master{},
 		ResumeEvidence:         []resume.EvidenceItem{},
@@ -676,11 +694,12 @@ func exportCSVImportOperations(ctx context.Context, tx *sql.Tx, owners []string)
 // retention window. Expired rows are filtered here as well as in the list
 // store so an archive never surfaces a stale excerpt when the worker is late.
 // Only bounded metadata and the excerpt leave the database; the submitted
-// body was never stored and the owner key is not serialized.
-func exportIntakeEvidence(ctx context.Context, tx *sql.Tx, owners []string) ([]intake.Evidence, error) {
+// body was never stored, the owner key is not serialized, and the stored
+// message_id and content_hash are not selected for the archive.
+func exportIntakeEvidence(ctx context.Context, tx *sql.Tx, owners []string) ([]IntakeEvidenceExport, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id::text, source_type, subject, from_address, date_header, message_id,
-		       excerpt, content_hash, metadata::text, retention_until, created_at, review_status
+		SELECT id::text, source_type, subject, from_address, date_header,
+		       excerpt, metadata::text, retention_until, created_at, review_status
 		FROM intake_evidence
 		WHERE user_id = ANY($1::text[]) AND retention_until > now()
 		ORDER BY created_at, id`, owners)
@@ -688,13 +707,13 @@ func exportIntakeEvidence(ctx context.Context, tx *sql.Tx, owners []string) ([]i
 		return nil, err
 	}
 	defer rows.Close()
-	result := []intake.Evidence{}
+	result := []IntakeEvidenceExport{}
 	for rows.Next() {
-		var item intake.Evidence
+		var item IntakeEvidenceExport
 		var metadata string
 		var retention, created time.Time
 		if err := rows.Scan(&item.ID, &item.SourceType, &item.Subject, &item.FromAddress,
-			&item.DateHeader, &item.MessageID, &item.Excerpt, &item.ContentHash,
+			&item.DateHeader, &item.Excerpt,
 			&metadata, &retention, &created, &item.ReviewStatus); err != nil {
 			return nil, err
 		}

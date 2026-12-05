@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -473,6 +475,26 @@ func TestRestoreDrillDeletedAccountDoesNotReturn(t *testing.T) {
 	}
 	requireZero(t, "source after deletion", countOwner(t, ctx, source, deleted))
 	requireEqual(t, "control after source deletion", countOwner(t, ctx, source, control), wantControl)
+
+	// The surviving control owner's archive pins the current export contract:
+	// schema version 15, and intake evidence without message_id/content_hash
+	// even though the stored rows carry both.
+	controlExport, err := sourceStore.Export(ctx, control.subject)
+	if err != nil {
+		t.Fatalf("export control owner for drill: %v", err)
+	}
+	if controlExport.SchemaVersion != 15 {
+		t.Fatalf("drill export schema version = %d, want 15 (accounts.ExportSchemaVersion = %d)", controlExport.SchemaVersion, accounts.ExportSchemaVersion)
+	}
+	evidenceJSON, err := json.Marshal(controlExport.IntakeEvidence)
+	if err != nil {
+		t.Fatalf("marshal drill intake evidence export: %v", err)
+	}
+	for _, forbidden := range []string{`"message_id"`, `"content_hash"`} {
+		if strings.Contains(string(evidenceJSON), forbidden) {
+			t.Fatalf("drill intake evidence export contains %q: %s", forbidden, evidenceJSON)
+		}
+	}
 
 	journal, err := sourceStore.Journal(ctx)
 	if err != nil {

@@ -446,8 +446,8 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 	if decision := request.Suggestions[0].Decision; decision == nil || decision.Decision != "accepted" {
 		t.Fatalf("suggestion decision missing from request export: %+v", request.Suggestions[0])
 	}
-	if export.SchemaVersion != ExportSchemaVersion {
-		t.Fatalf("schema version = %d", export.SchemaVersion)
+	if export.SchemaVersion != 15 {
+		t.Fatalf("schema version = %d, want 15 (ExportSchemaVersion)", export.SchemaVersion)
 	}
 	if len(export.EmailIdentities) != 2 || !export.EmailIdentities[0].Verified || !export.EmailIdentities[1].Verified || len(export.EmailIdentitySends) != 2 {
 		t.Fatalf("email identities = %+v, want both owner-key variants", export.EmailIdentities)
@@ -547,11 +547,20 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 		t.Fatalf("intake evidence = %d, want 2 (both owner-key variants)", len(export.IntakeEvidence))
 	}
 	for _, item := range export.IntakeEvidence {
-		if !strings.Contains(item.Excerpt, "Seeded evidence for export_target") || len(item.ContentHash) != 64 {
+		if !strings.Contains(item.Excerpt, "Seeded evidence for export_target") {
 			t.Fatalf("intake evidence missing from export: %+v", item)
 		}
-		if item.OwnerID != "" || item.Metadata.SourceKind != "text" {
-			t.Fatalf("export exposed an owner key or lost metadata: %+v", item)
+		if item.Metadata.SourceKind != "text" {
+			t.Fatalf("export lost intake metadata: %+v", item)
+		}
+		evidenceJSON, err := json.Marshal(item)
+		if err != nil {
+			t.Fatalf("marshal intake evidence export: %v", err)
+		}
+		for _, forbidden := range []string{`"message_id"`, `"content_hash"`, strings.Repeat("a", 64)} {
+			if strings.Contains(string(evidenceJSON), forbidden) {
+				t.Fatalf("intake evidence export contains %q: %s", forbidden, evidenceJSON)
+			}
 		}
 	}
 	raw, err := json.Marshal(export)
@@ -559,7 +568,7 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := string(raw)
-	for _, forbidden := range []string{"provider_email_id", "text_body", "recipient", "lease_token", "delivery_payloads", "Seeded evidence for export_control", "Seeded master for export_control", "Item for export_control", "Seeded resume evidence for export_control"} {
+	for _, forbidden := range []string{"provider_email_id", "text_body", "recipient", "lease_token", "delivery_payloads", `"message_id"`, `"content_hash"`, "Seeded evidence for export_control", "Seeded master for export_control", "Item for export_control", "Seeded resume evidence for export_control"} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("export leaks operational internals or another owner's evidence: %q", forbidden)
 		}
@@ -586,7 +595,7 @@ func TestExportEmptyAccountIsValid(t *testing.T) {
 		t.Fatalf("export empty account: %v", err)
 	}
 	if export.Applications == nil || export.Tasks == nil || export.EmailIdentities == nil || export.EmailIdentitySends == nil ||
-		export.ForwardingAliases == nil || export.JobSnapshots == nil || export.NotificationSettings == nil ||
+		export.ForwardingAliases == nil || export.JobSnapshots == nil || export.NotificationSettings == nil || export.IntakeEvidence == nil ||
 		export.MasterResume == nil || export.ResumeEvidence == nil || export.DiscoveryPreferences == nil || export.DiscoverySavedListings == nil {
 		t.Fatal("empty arrays must be present, not null")
 	}
