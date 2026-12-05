@@ -178,6 +178,36 @@ func masterText(s Sections, ref string) (string, bool) {
 	}
 	return entry.Details[j], true
 }
+
+// masterRecordText returns the single source record a master reference points
+// into. A title/subtitle/dates reference resolves to that entry's header; a
+// detail reference resolves to the header plus that one detail. Summary and
+// skill/other lines are their own records. Facts from two details, two
+// entries, or two sections therefore never share one record.
+func masterRecordText(s Sections, ref string) (string, bool) {
+	if ref == "summary" || simpleLocatorPattern.MatchString(ref) {
+		return masterText(s, ref)
+	}
+	m := locatorPattern.FindStringSubmatch(ref)
+	if m == nil {
+		return "", false
+	}
+	entries := entrySection(&s, m[1])
+	i, err := strconv.Atoi(m[2])
+	if entries == nil || err != nil || i >= len(*entries) {
+		return "", false
+	}
+	entry := (*entries)[i]
+	header := strings.Join([]string{entry.Title, entry.Subtitle, entry.Dates}, " ")
+	if m[4] == "" {
+		return header, true
+	}
+	j, err := strconv.Atoi(m[4])
+	if err != nil || j >= len(entry.Details) {
+		return "", false
+	}
+	return header + " " + entry.Details[j], true
+}
 func safeSuggestionText(s string, max int, required bool) bool {
 	return utf8.ValidString(s) && len(s) <= max && (!required || strings.TrimSpace(s) != "") && strings.IndexFunc(s, unicode.IsControl) < 0
 }
@@ -227,20 +257,28 @@ func ValidateBatch(batch SuggestionBatch, master Sections, evidence map[string]E
 			return invalid()
 		}
 		var sources []string
+		var records []string
 		originalFound := s.Original == "" && add
 		for _, ref := range s.EvidenceRefs {
 			if !safeSuggestionText(ref, 200, true) {
 				return invalid()
 			}
 			if item, ok := evidence[ref]; ok {
-				sources = append(sources, strings.Join(append([]string{item.Title, item.Description, item.Dates}, item.Skills...), " "))
+				text := strings.Join(append([]string{item.Title, item.Description, item.Dates}, item.Skills...), " ")
+				sources = append(sources, text)
+				records = append(records, text)
 				continue
 			}
 			text, ok := masterText(master, ref)
 			if !ok {
 				return invalid()
 			}
+			record, ok := masterRecordText(master, ref)
+			if !ok {
+				return invalid()
+			}
 			sources = append(sources, text)
+			records = append(records, record)
 			if (ref == s.Section || strings.HasPrefix(ref, s.Section+"[")) && s.Original != "" && strings.Contains(text, s.Original) {
 				originalFound = true
 			}
@@ -264,7 +302,18 @@ func ValidateBatch(batch SuggestionBatch, master Sections, evidence map[string]E
 			}
 		}
 		source := strings.Join(sources, " ")
-		if !claimWordsGrounded(s.Proposed, source+" "+s.Original) || !numbersBound(s.Proposed, source+" "+s.Original) {
+		// Every fact in the claim must be supported within a single
+		// referenced record. Grounding against the pooled references would
+		// let a claim splice, say, an employer from one role with a metric
+		// or skill from another role or section.
+		grounded := false
+		for _, record := range records {
+			if groundedInRecord(s.Proposed, record) {
+				grounded = true
+				break
+			}
+		}
+		if !grounded {
 			return invalid()
 		}
 		for _, keyword := range s.MatchedKeywords {
@@ -272,14 +321,23 @@ func ValidateBatch(batch SuggestionBatch, master Sections, evidence map[string]E
 				return invalid()
 			}
 		}
-		for _, token := range factPattern.FindAllString(s.Proposed, -1) {
-			r, _ := utf8.DecodeRuneInString(token)
-			if (unicode.IsUpper(r) || strings.IndexFunc(token, unicode.IsDigit) >= 0 || strings.ContainsAny(token, "%$")) && !hasFact(s.Original, token) && !hasFact(source, token) {
-				return invalid()
-			}
-		}
 	}
 	return nil
+}
+
+// groundedInRecord applies the existing claim, number-binding and fact-token
+// checks against one source record alone.
+func groundedInRecord(proposed, record string) bool {
+	if !claimWordsGrounded(proposed, record) || !numbersBound(proposed, record) {
+		return false
+	}
+	for _, token := range factPattern.FindAllString(proposed, -1) {
+		r, _ := utf8.DecodeRuneInString(token)
+		if (unicode.IsUpper(r) || strings.IndexFunc(token, unicode.IsDigit) >= 0 || strings.ContainsAny(token, "%$")) && !hasFact(record, token) {
+			return false
+		}
+	}
+	return true
 }
 
 func hasFact(text, token string) bool {
