@@ -1,0 +1,10 @@
+name = "hireloop-email-forwarder"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[vars]
+HIRELOOP_API_URL = "https://api.example.com"
+HIRELOOP_FORWARDING_DOMAIN = "in.example.com"
+
+# Configure HIRELOOP_FORWARDING_SECRET as a Cloudflare Worker secret:
+# wrangler secret put HIRELOOP_FORWARDING_SECRET

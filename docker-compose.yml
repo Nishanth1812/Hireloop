@@ -1,0 +1,164 @@
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    # The entrypoint supports starting directly as the postgres OS user
+    # (the uid the server ran as when the entrypoint dropped privileges),
+    # so no capabilities are needed. The postgres_data volume plus the
+    # /run/postgresql socket dir and /tmp are the only writable paths.
+    user: postgres
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /run/postgresql
+      - /tmp
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hireloop}
+      POSTGRES_USER: ${POSTGRES_USER:-hireloop}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./ops/postgres/init.sql:/docker-entrypoint-initdb.d/00-auth.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - app
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile.api
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-hireloop}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-hireloop}?sslmode=disable
+      HIRELOOP_API_ADDR: ${HIRELOOP_API_ADDR:-0.0.0.0:8080}
+      CLERK_ISSUER: ${CLERK_ISSUER:-}
+      CLERK_JWKS_URL: ${CLERK_JWKS_URL:-}
+      CLERK_AUTHORIZED_PARTIES: ${CLERK_AUTHORIZED_PARTIES:-}
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM: ${RESEND_FROM:-}
+      RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
+      HIRELOOP_INTAKE_ENABLED: ${HIRELOOP_INTAKE_ENABLED:-true}
+      INTAKE_DOMAIN: ${INTAKE_DOMAIN:-}
+      INTAKE_WORKER_SIGNING_KEYS: ${INTAKE_WORKER_SIGNING_KEYS:-}
+      HIRELOOP_TAILORING_PROVIDER: ${HIRELOOP_TAILORING_PROVIDER:-}
+      HIRELOOP_JOB_FETCH_ALLOWLIST: ${HIRELOOP_JOB_FETCH_ALLOWLIST:-}
+      HIRELOOP_DISCOVERY_ENABLED: ${HIRELOOP_DISCOVERY_ENABLED:-false}
+      HIRELOOP_JOB_FETCH_MAX_CONCURRENCY: ${HIRELOOP_JOB_FETCH_MAX_CONCURRENCY:-4}
+    networks:
+      - app
+      - edge
+
+  # Port 8081 serves /health and the unauthenticated /internal/metrics counters
+  # to the app network only. Do not publish it with ports:.
+  worker:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile.worker
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-hireloop}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-hireloop}?sslmode=disable
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:-}
+      RESEND_ENABLED: ${RESEND_ENABLED:-false}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM: ${RESEND_FROM:-}
+      HIRELOOP_DISCOVERY_ENABLED: ${HIRELOOP_DISCOVERY_ENABLED:-false}
+      HIRELOOP_DISCOVERY_POLL_INTERVAL: ${HIRELOOP_DISCOVERY_POLL_INTERVAL:-1h}
+    networks:
+      - app
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:?Set NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY in .env}
+        HIRELOOP_API_URL: ${HIRELOOP_API_URL:-http://api:8080}
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+      - /app/.next/cache
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:?Set NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY in .env}
+    networks:
+      - app
+      - edge
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    # The official image sets no USER and defaults to root; its binary also
+    # carries a file capability that no-new-privileges would blunt. Run as
+    # an arbitrary non-root uid on high ports instead (http_port/https_port
+    # in the Caddyfile): Caddy redirects http:// to the standard https
+    # port, so publishing host 80/443 is unchanged and no capability is
+    # needed to bind. If the caddy_data/caddy_config volumes already hold
+    # root-owned files from a previous run, chown them to 1001:1001 first
+    # or Caddy cannot read its stored certificates.
+    user: "1001:1001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    depends_on:
+      - api
+      - web
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+    ports:
+      - "80:8080"
+      - "443:8443"
+      - "443:8443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - edge
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  app:
+  edge:

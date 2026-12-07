@@ -1,0 +1,2015 @@
+{
+  "candidates": [
+    {
+      "id": "app-h01",
+      "company": "Northwind",
+      "role": "Backend Engineer",
+      "url": "https://careers.northwind.example.com/jobs/2201",
+      "job_id": "NW-2201",
+      "application_email": "careers@northwind.example.com",
+      "applied_on": "2026-01-12"
+    },
+    {
+      "id": "app-h02",
+      "company": "Northwind",
+      "role": "Backend Engineer II",
+      "url": "https://careers.northwind.example.com/jobs/2202",
+      "job_id": "NW-2202",
+      "application_email": "talent@northwind.example.com",
+      "applied_on": "2026-01-14"
+    },
+    {
+      "id": "app-h03",
+      "company": "Contoso",
+      "role": "Data Analyst",
+      "url": "https://jobs.contoso.example.com/requisitions/3301",
+      "job_id": "CTO-3301",
+      "application_email": "hr@contoso.example.com",
+      "applied_on": "2026-01-09"
+    },
+    {
+      "id": "app-h04",
+      "company": "Fabrikam",
+      "role": "Product Designer",
+      "url": "https://careers.fabrikam.example.com/openings/4401",
+      "job_id": "FB-4401",
+      "application_email": "design@fabrikam.example.com",
+      "applied_on": "2026-01-19"
+    },
+    {
+      "id": "app-h05",
+      "company": "Tailspin",
+      "role": "Site Reliability Engineer",
+      "url": "https://careers.tailspin.example.com/jobs/5501",
+      "job_id": "TS-5501",
+      "application_email": "ops@tailspin.example.com",
+      "applied_on": "2026-01-11"
+    },
+    {
+      "id": "app-h06",
+      "company": "Adventure Works",
+      "role": "QA Analyst",
+      "url": "https://careers.adventureworks.example.com/jobs/6601",
+      "job_id": "AW-6601",
+      "application_email": "recruiting@adventureworks.example.com",
+      "applied_on": "2026-01-23"
+    },
+    {
+      "id": "app-h07",
+      "company": "Litware",
+      "role": "iOS Engineer",
+      "url": "https://jobs.litware.example.com/post/7701",
+      "job_id": "LW-7701",
+      "application_email": "jobs@litware.example.com",
+      "applied_on": "2026-01-16"
+    },
+    {
+      "id": "app-h08",
+      "company": "Proseware",
+      "role": "Technical Writer",
+      "url": "https://careers.proseware.example.com/jobs/8801",
+      "job_id": "PW-8801",
+      "application_email": "editorial@proseware.example.com",
+      "applied_on": "2026-01-27"
+    },
+    {
+      "id": "app-h09",
+      "company": "Wingtip",
+      "role": "Support Engineer",
+      "url": "https://careers.wingtip.example.com/jobs/9901",
+      "job_id": "WT-9901",
+      "application_email": "support@wingtip.example.com",
+      "applied_on": "2026-01-30"
+    },
+    {
+      "id": "app-h10",
+      "company": "Blue Yonder",
+      "role": "Machine Learning Engineer",
+      "url": "https://jobs.blueyonder.example.com/roles/10101",
+      "job_id": "BY-10101",
+      "application_email": "ml@blueyonder.example.com",
+      "applied_on": "2026-02-02"
+    },
+    {
+      "id": "app-h11",
+      "company": "Fourth Coffee",
+      "role": "Android Engineer",
+      "url": "https://careers.fourthcoffee.example.com/jobs/11101",
+      "job_id": "FC-11101",
+      "application_email": "dev@fourthcoffee.example.com",
+      "applied_on": "2026-02-05"
+    },
+    {
+      "id": "app-h12",
+      "company": "Coho Vineyard",
+      "role": "Account Manager",
+      "url": "https://careers.cohovineyard.example.com/jobs/12101",
+      "job_id": "CV-12101",
+      "application_email": "people@cohovineyard.example.com",
+      "applied_on": "2026-02-08"
+    }
+  ],
+  "messages": [
+    {
+      "id": "hold-A01",
+      "content": "From: maya@example.com\nSubject: Fwd: panel confirmation\nDate: Wed, 16 Dec 2026 10:04:00 +0000\n\nForwarding this along - the panel for NW-2201 is now confirmed for 2026-12-17.\nLet me know if that works for you.\n\n---------- Forwarded message ----------\nFrom: recruiter@example.org\nDate: Mon, 5 Jan 2026 08:00:00 +0000\nSubject: your application\nWe were impressed and would like to offer you the analyst role, CTO-3301.\nLooking forward to an interview next week.",
+      "source_type": "forwarded",
+      "want_event": "interview",
+      "want_app": "app-h01",
+      "uncertain": false,
+      "want_date": "2026-12-17",
+      "note": "Top line confirms the Northwind panel with NW-2201; the quoted CTO-3301 offer is stale history."
+    },
+    {
+      "id": "hold-A02",
+      "content": "Can you move my interview from 2026-12-10 to 2026-12-19? Req NW-2202.\nThanks,\nPriya\n\nOn Tue, 15 Dec 2026, talent@example.com wrote:\n> A meeting with the team is set for 2026-12-10.\n> We sent an offer last month for a different position.",
+      "source_type": "forwarded",
+      "want_event": "reschedule",
+      "want_app": "app-h02",
+      "uncertain": false,
+      "want_date": "2026-12-19",
+      "note": "Newest request reschedules the NW-2202 interview; quoted lines are history."
+    },
+    {
+      "id": "hold-A03",
+      "content": "Please ignore the earlier note below. Your Fabrikam interview is set for 2026-12-22 (req FB-4401).\n\n-----Original Message-----\nUnfortunately we are rejecting your application for req FB-4401 after the first round.\nWe will call you with feedback.",
+      "source_type": "forwarded",
+      "want_event": "interview",
+      "want_app": "app-h04",
+      "uncertain": false,
+      "want_date": "2026-12-22",
+      "note": "Top line supersedes the quoted rejection; the interview is the live fact."
+    },
+    {
+      "id": "hold-A04",
+      "content": "From: sam@example.com\nSubject: Fwd: SRE panel\nDate: Thu, 17 Dec 2026 07:30:00 +0000\n\nForwarded: the SRE interview with Tailspin is confirmed. Req TS-5501.\n\n------- Forwarded -------\nFrom: other@example.org\nSubject: update on NW-2201\nPlease cancel the inventory meeting; req NW-2201 is on hold.",
+      "source_type": "forwarded",
+      "want_event": "interview",
+      "want_app": "app-h05",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Live note is the TS-5501 interview; the quoted cancellation and other req belong to history."
+    },
+    {
+      "id": "hold-A05",
+      "content": "Resending because the original went to spam. Interview slot 2026-12-16, req AW-6601.\n\nOn 14 Dec 2026, coordinator@example.com wrote:\n> Please cancel the meeting scheduled for that day.",
+      "source_type": "forwarded",
+      "want_event": "interview",
+      "want_app": "app-h06",
+      "uncertain": false,
+      "want_date": "2026-12-16",
+      "note": "Resend confirms an interview; the quoted cancellation is from the older message."
+    },
+    {
+      "id": "hold-A06",
+      "content": "FYI: Litware would like to offer you the iOS Engineer role, req LW-7701.\n\n> On Monday: we are rejecting your application for the designer role; see\n> https://careers.fabrikam.example.com/openings/4401 for details.",
+      "source_type": "forwarded",
+      "want_event": "offer",
+      "want_app": "app-h07",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Top line is the live offer; quoted rejection and URL are old history."
+    },
+    {
+      "id": "hold-A07",
+      "content": "The panel is asking to reschedule from 2026-12-14 to 2026-12-21. Req PW-8801.\n\nForwarded below for reference:\nOriginal interview was scheduled for 2026-12-14. Please confirm.",
+      "source_type": "forwarded",
+      "want_event": "reschedule",
+      "want_app": "app-h08",
+      "uncertain": false,
+      "want_date": "2026-12-21",
+      "note": "Live change is 14 Dec to 21 Dec; the third date merely repeats the old one."
+    },
+    {
+      "id": "hold-A08",
+      "content": "Please confirm your Wingtip support interview on 2026-12-18 (REQ WT-9901).\n\n> From last week's marketing thread: Call us if you want the newsletter; cancel any time.",
+      "source_type": "forwarded",
+      "want_event": "interview",
+      "want_app": "app-h09",
+      "uncertain": false,
+      "want_date": "2026-12-18",
+      "note": "Top-level interview confirmation; the quoted marketing line is unrelated."
+    },
+    {
+      "id": "hold-A09",
+      "content": "Blue Yonder ML interview moved to 2026-12-23; req BY-10101.\n\n----- Forwarded -----\nOriginal session: 2026-12-11. It was postponed because the panel was unavailable.",
+      "source_type": "forwarded",
+      "want_event": "reschedule",
+      "want_app": "app-h10",
+      "uncertain": false,
+      "want_date": "2026-12-23",
+      "note": "The genuine update moves the interview to 23 Dec; 11 Dec is the earlier date."
+    },
+    {
+      "id": "hold-A10",
+      "content": "Fourth Coffee interview confirmed for 2026-12-26, req FC-11101.\n\nOn 5 Dec 2026, scheduler@example.com wrote:\n> Please cancel our 2026-12-05 call; the room was double booked.",
+      "source_type": "forwarded",
+      "want_event": "interview",
+      "want_app": "app-h11",
+      "uncertain": false,
+      "want_date": "2026-12-26",
+      "note": "Top line confirms the interview; quoted cancellation concerns an older call."
+    },
+    {
+      "id": "hold-A11",
+      "content": "Coho Vineyard account manager interview is booked for 2026-12-27; CV-12101.\n\n> Quoted signature: An offer letter from another employer is attached for comparison.",
+      "source_type": "forwarded",
+      "want_event": "interview",
+      "want_app": "app-h12",
+      "uncertain": false,
+      "want_date": "2026-12-27",
+      "note": "Booked interview is the live fact; the quoted offer is from a third party."
+    },
+    {
+      "id": "hold-A12",
+      "content": "Contoso rejected my application, req CTO-3301. Asking for feedback.\n\nForwarded invite below: interview with the analytics lead scheduled for 2026-12-20.",
+      "source_type": "forwarded",
+      "want_event": "rejection",
+      "want_app": "app-h03",
+      "uncertain": false,
+      "want_date": "",
+      "note": "The newest statement is the rejection; the quoted invite was never acted on."
+    },
+    {
+      "id": "hold-A13",
+      "content": "Northwind asked me to reschedule the Backend Engineer II panel from 2026-12-13 to 2026-12-24 (NW-2202).\n\n------- Original -------\nBackend Engineer req NW-2201: the interview was cancelled in January.",
+      "source_type": "forwarded",
+      "want_event": "reschedule",
+      "want_app": "app-h02",
+      "uncertain": false,
+      "want_date": "2026-12-24",
+      "note": "Live request concerns NW-2202; quoted cancellation concerns the other Northwind req."
+    },
+    {
+      "id": "hold-A14",
+      "content": "Fabrikam call at 2026-12-17 confirmed, FB-4401.\n\n> On 3 Dec: we are not proceeding with a different candidate for that team.",
+      "source_type": "forwarded",
+      "want_event": "interview",
+      "want_app": "app-h04",
+      "uncertain": false,
+      "want_date": "2026-12-17",
+      "note": "Top line confirms my call; the quoted note is about somebody else."
+    },
+    {
+      "id": "hold-A15",
+      "content": "Tailspin, req TS-5501: the SRE interview is confirmed.\n\n> Quoted: an offer for a Platform Engineer job at another employer.",
+      "source_type": "forwarded",
+      "want_event": "interview",
+      "want_app": "app-h05",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Confirmed interview is the live fact; quoted offer is not mine."
+    },
+    {
+      "id": "hold-A16",
+      "content": "Reviewing the offer from Litware, LW-7701 - looks good so far.\n\n> Earlier: interview with the hiring manager was scheduled for 2026-12-12.",
+      "source_type": "forwarded",
+      "want_event": "offer",
+      "want_app": "app-h07",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Top-level statement is about the offer; the quoted interview is older history."
+    },
+    {
+      "id": "hold-B01",
+      "content": "From: recruiter@example.com\nSubject: Interview with Northwind\nDate: Wed, 16 Dec 2026 09:00:00 +0000\n\nHi, your interview for req NW-2201 is confirmed for 2026-12-16.\nPlease reply with your availability.\n\nConfidentiality notice: This message and its attachments may contain privileged information.\nIf you received this in error, please cancel the distribution and delete the message.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "app-h01",
+      "uncertain": false,
+      "want_date": "2026-12-16",
+      "note": "The footer's 'cancel the distribution' is a legal notice, not a cancellation of the interview."
+    },
+    {
+      "id": "hold-B02",
+      "content": "From: people@example.com\nSubject: Next step at Northwind\nDate: Wed, 16 Dec 2026 11:00:00 +0000\n\nWe are pleased to offer you the Backend Engineer II position, requisition NW-2202.\nDetails follow in the portal.\n\nThis message does not constitute an offer of employment until the written agreement is signed.",
+      "source_type": "upload",
+      "want_event": "offer",
+      "want_app": "app-h02",
+      "uncertain": false,
+      "want_date": "",
+      "note": "The body makes an offer; the disclaimer only limits its legal effect."
+    },
+    {
+      "id": "hold-B03",
+      "content": "From: hr@contoso.example.com\nSubject: Application update\nDate: Wed, 16 Dec 2026 12:00:00 +0000\n\nThank you for your interest. After review we are rejecting your application for CTO-3301.\n\nQuestions? Call our candidate support line during business hours.",
+      "source_type": "upload",
+      "want_event": "rejection",
+      "want_app": "app-h03",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Rejection is the message; 'call' appears only in the support footer."
+    },
+    {
+      "id": "hold-B04",
+      "content": "From: design@fabrikam.example.com\nSubject: Acknowledgement\nDate: Wed, 16 Dec 2026 13:00:00 +0000\n\nWe confirmed receipt of your portfolio for requisition FB-4401.\nThe design team will review it next week.\n\nThis mailbox is monitored for quality assurance meetings only.",
+      "source_type": "upload",
+      "want_event": "update",
+      "want_app": "app-h04",
+      "uncertain": false,
+      "want_date": "",
+      "note": "A receipt acknowledgement is an update; the footer mentions meetings in a monitoring note."
+    },
+    {
+      "id": "hold-B05",
+      "content": "From: ops@tailspin.example.com\nSubject: Panel timing\nDate: Wed, 16 Dec 2026 14:00:00 +0000\n\nCould we move the panel from 2026-12-09 to 2026-12-18? Req TS-5501 remains open.\n\nPlease cancel any calendar hold you created for the old time; the new slot supersedes it.",
+      "source_type": "upload",
+      "want_event": "reschedule",
+      "want_app": "app-h05",
+      "uncertain": false,
+      "want_date": "2026-12-18",
+      "note": "The message reschedules; 'cancel any calendar hold' refers to the obsolete invitation."
+    },
+    {
+      "id": "hold-B06",
+      "content": "From: recruiting@adventureworks.example.com\nSubject: Interview confirmation\nDate: Wed, 16 Dec 2026 15:00:00 +0000\n\nYour QA Analyst interview for AW-6601 is confirmed for 2026-12-19.\n\nLegal: interview details in this email are confidential and may not be shared with third parties.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "app-h06",
+      "uncertain": false,
+      "want_date": "2026-12-19",
+      "note": "Both body and footer concern the same confirmed interview."
+    },
+    {
+      "id": "hold-B07",
+      "content": "From: jobs@litware.example.com\nSubject: Schedule change\nDate: Wed, 16 Dec 2026 16:00:00 +0000\n\nWe are cancelling the panel scheduled for LW-7701. Apologies for the disruption.\nA new invitation will follow separately.\n\nFootnote: the role remains open and an offer may be extended to another candidate.",
+      "source_type": "upload",
+      "want_event": "cancellation",
+      "want_app": "app-h07",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Cancellation is the event; 'offer' appears only in a speculative footnote."
+    },
+    {
+      "id": "hold-B08",
+      "content": "From: editorial@proseware.example.com\nSubject: Your documentation exercise\nDate: Wed, 16 Dec 2026 17:00:00 +0000\n\nThe writing exercise for PW-8801 is due next Friday; your interview is on 2026-12-20.\n\nMarketing footnote: discover our latest offer on document design workshops.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "app-h08",
+      "uncertain": false,
+      "want_date": "2026-12-20",
+      "note": "Interview is the real update; 'offer' belongs to a marketing footnote."
+    },
+    {
+      "id": "hold-B09",
+      "content": "From: support@wingtip.example.com\nSubject: Decision on WT-9901\nDate: Wed, 16 Dec 2026 18:00:00 +0000\n\nWe would like to offer you the Support Engineer position, requisition WT-9901.\nThe formal paperwork follows tomorrow.\n\nThis note is not a rejection of any other application you may have with us.",
+      "source_type": "upload",
+      "want_event": "offer",
+      "want_app": "app-h09",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Offer is the event; the footer's 'rejection' is a legal qualifier."
+    },
+    {
+      "id": "hold-B10",
+      "content": "From: ml@blueyonder.example.com\nSubject: BY-10101\nDate: Wed, 16 Dec 2026 19:00:00 +0000\n\nAfter the final round we are rejecting your application for the ML engineer role, req BY-10101.\n\nEvery rejection is reviewed by a second panel member before it is sent.",
+      "source_type": "upload",
+      "want_event": "rejection",
+      "want_app": "app-h10",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Both sentences describe the same rejection."
+    },
+    {
+      "id": "hold-B11",
+      "content": "From: dev@fourthcoffee.example.com\nSubject: Status\nDate: Wed, 16 Dec 2026 20:00:00 +0000\n\nYour application for FC-11101 was moved to the review stage. No action is needed.\n\nTo cancel your candidate alert subscription, use the link below at any time.",
+      "source_type": "upload",
+      "want_event": "update",
+      "want_app": "app-h11",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Stage change is the update; 'cancel' refers to alert preferences."
+    },
+    {
+      "id": "hold-B12",
+      "content": "From: people@cohovineyard.example.com\nSubject: Confirmation\nDate: Wed, 16 Dec 2026 21:00:00 +0000\n\nYour Account Manager interview for CV-12101 is confirmed for 2026-12-28.\n\nLegal notice: This email may contain privileged information; call our office if you received it in error.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "app-h12",
+      "uncertain": false,
+      "want_date": "2026-12-28",
+      "note": "Interview confirmation; 'call' is in the standard legal footer."
+    },
+    {
+      "id": "hold-B13",
+      "content": "From: careers@northwind.example.com\nSubject: Rescheduling\nDate: Thu, 17 Dec 2026 08:00:00 +0000\n\nPlease move my interview to 2026-12-29 for req NW-2201.\n\nStandard footer: every candidate slot is recorded for planning purposes.",
+      "source_type": "upload",
+      "want_event": "reschedule",
+      "want_app": "app-h01",
+      "uncertain": false,
+      "want_date": "2026-12-29",
+      "note": "Explicit reschedule to 29 Dec; footer is neutral."
+    },
+    {
+      "id": "hold-B14",
+      "content": "From: talent@northwind.example.com\nSubject: Follow-up\nDate: Thu, 17 Dec 2026 09:00:00 +0000\n\nYour NW-2202 interview is confirmed for 2026-12-30.\n\nWe will contact you about next steps; no meeting is required at this stage.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "app-h02",
+      "uncertain": false,
+      "want_date": "2026-12-30",
+      "note": "The interview is confirmed; the footer's 'meeting' says none is needed but does not change the event."
+    },
+    {
+      "id": "hold-B15",
+      "content": "From: hr@contoso.example.com\nSubject: Decision\nDate: Thu, 17 Dec 2026 10:00:00 +0000\n\nWe are delighted to extend an offer for CTO-3301. Please review the enclosed terms.\n\nTo cancel your email alerts after joining, visit your profile page.",
+      "source_type": "upload",
+      "want_event": "offer",
+      "want_app": "app-h03",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Offer is the event; 'cancel' concerns notification settings."
+    },
+    {
+      "id": "hold-B16",
+      "content": "From: editorial@proseware.example.com\nSubject: Documents received\nDate: Thu, 17 Dec 2026 11:00:00 +0000\n\nWe received your writing samples for the Technical Writer role, requisition PW-8801.\nExpect a decision after the panel meets.\n\nFooter: our associate program is an offer worth considering for future candidates.",
+      "source_type": "upload",
+      "want_event": "update",
+      "want_app": "app-h08",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Receipt of documents is an update; the footer advertises a different program."
+    },
+    {
+      "id": "hold-C01",
+      "content": "Dear Candidate,\n\nYour application for requisition NW-2201 has been received. We will be in touch after the recruiter review.\n\nThis is an automated message; please do not reply.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "app-h01",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Plain ATS acknowledgement with a unique requisition."
+    },
+    {
+      "id": "hold-C02",
+      "content": "Dear Applicant,\n\nThank you for your interest in Contoso. We are not moving forward with your application for CTO-3301 at this time.\n\nWe wish you success in your search.",
+      "source_type": "paste",
+      "want_event": "rejection",
+      "want_app": "app-h03",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Clear rejection with requisition."
+    },
+    {
+      "id": "hold-C03",
+      "content": "This is an automated notification. Your interview with Fabrikam is scheduled for 2026-12-15 under reference FB-4401.\nPlease join the video room ten minutes early.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h04",
+      "uncertain": false,
+      "want_date": "2026-12-15",
+      "note": "Automated interview notice with requisition and one date."
+    },
+    {
+      "id": "hold-C04",
+      "content": "Do not reply: this address is unattended. Your profile has been added to the Tailspin talent community.\nWe will contact you when a matching role opens.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Only a company name is present; no application can be identified from this notice."
+    },
+    {
+      "id": "hold-C05",
+      "content": "Notification reference 77-01: your Litware interview slot is 2026-12-17. Requisition LW-7701.\nA calendar invitation follows separately.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h07",
+      "uncertain": false,
+      "want_date": "2026-12-17",
+      "note": "Requisition identifies the application; one explicit date."
+    },
+    {
+      "id": "hold-C06",
+      "content": "System message: your application for QA Analyst, AW-6601, has been shortlisted for the next stage.\nNo response is required at this time.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "app-h06",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Shortlist status with requisition."
+    },
+    {
+      "id": "hold-C07",
+      "content": "Please do not respond to this address. Your offer letter is ready in the candidate portal for requisition BY-10101.\nSign in to review the terms.",
+      "source_type": "paste",
+      "want_event": "offer",
+      "want_app": "app-h10",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Offer notification with requisition."
+    },
+    {
+      "id": "hold-C08",
+      "content": "Automated email: we have scheduled a call to discuss your application for Proseware, requisition PW-8801.\nDetails will arrive in your inbox shortly.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h08",
+      "uncertain": false,
+      "want_date": "",
+      "note": "'Scheduled a call' is an interview invitation."
+    },
+    {
+      "id": "hold-C09",
+      "content": "Your application status changed to Under Review for req FC-11101. No action is needed from you.\nTrack progress in the portal.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "app-h11",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Status change with requisition."
+    },
+    {
+      "id": "hold-C10",
+      "content": "Dear Candidate, after careful consideration we will not be proceeding with your application for the Account Manager role, CV-12101.\nThank you for the time you invested.",
+      "source_type": "paste",
+      "want_event": "rejection",
+      "want_app": "app-h12",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Standard rejection with requisition."
+    },
+    {
+      "id": "hold-C11",
+      "content": "Greenhouse-style notification: your interview on 2026-12-19 at 15:00 UTC was cancelled for req NW-2202.\nWe apologize for the short notice.",
+      "source_type": "paste",
+      "want_event": "cancellation",
+      "want_app": "app-h02",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Cancellation is explicit; a date in a cancellation is not a new deadline."
+    },
+    {
+      "id": "hold-C12",
+      "content": "Workday notification: your interview has been rescheduled from 2026-12-11 to 2026-12-20 for req TS-5501.\nThe updated invitation is in your calendar.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h05",
+      "uncertain": false,
+      "want_date": "2026-12-20",
+      "note": "Clear reschedule from one date to another."
+    },
+    {
+      "id": "hold-C13",
+      "content": "We were impressed by your assessment and would like to extend an offer. Requisition CTO-3301.\nThe written terms will follow by courier.",
+      "source_type": "paste",
+      "want_event": "offer",
+      "want_app": "app-h03",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Offer with requisition."
+    },
+    {
+      "id": "hold-C14",
+      "content": "Ashby-style notice: your application for Backend Engineer at Northwind has been moved forward to the hiring manager.\nWe will follow up shortly.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "The title is shared by two Northwind applications and no requisition is given."
+    },
+    {
+      "id": "hold-C15",
+      "content": "Jobvite: please complete the assessment for req AW-6601 before 2026-12-22.\nUse the link in your portal to submit your work.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "app-h06",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Assessment request with requisition; the date is an assessment cutoff, not an interview deadline."
+    },
+    {
+      "id": "hold-C16",
+      "content": "SmartRecruiters: your interview with the panel is confirmed for 2026-12-28 under req PW-8801.\nPlease confirm attendance in the portal.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h08",
+      "uncertain": false,
+      "want_date": "2026-12-28",
+      "note": "Interview confirmation with requisition."
+    },
+    {
+      "id": "hold-C17",
+      "content": "BambooHR: we are sorry to inform you that your application for Support Engineer, WT-9901, was rejected after the initial screen.\nWe appreciate your interest.",
+      "source_type": "paste",
+      "want_event": "rejection",
+      "want_app": "app-h09",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Rejection with requisition."
+    },
+    {
+      "id": "hold-C18",
+      "content": "Pinpoint: an invitation to interview for the Machine Learning Engineer position, requisition BY-10101, on 2026-12-23.\nPlease reply with two available times.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h10",
+      "uncertain": false,
+      "want_date": "2026-12-23",
+      "note": "Interview invitation with requisition and one date."
+    },
+    {
+      "id": "hold-C19",
+      "content": "Recruitee: please choose a slot for your call with Fourth Coffee. Req FC-11101.\nA short confirmation will follow once you pick a time.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h11",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Choosing a call slot is an interview invitation."
+    },
+    {
+      "id": "hold-C20",
+      "content": "Teamtailor: your offer for Coho Vineyard, req CV-12101, is awaiting signature.\nOpen the portal to review the document.",
+      "source_type": "paste",
+      "want_event": "offer",
+      "want_app": "app-h12",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Offer awaiting signature with requisition."
+    },
+    {
+      "id": "hold-D01",
+      "content": "Bonjour, votre entretien avec Northwind est confirme le 2026-12-16. Ref: NW-2201. Merci de confirmer.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h01",
+      "uncertain": false,
+      "want_date": "2026-12-16",
+      "note": "French 'entretien' means interview; the requisition identifies the application."
+    },
+    {
+      "id": "hold-D02",
+      "content": "Guten Tag! Wir laden Sie zu einem Interview am 2026-12-17 ein. Req NW-2202. Bitte bestaetigen Sie.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h02",
+      "uncertain": false,
+      "want_date": "2026-12-17",
+      "note": "German note with the same word 'Interview' and a requisition."
+    },
+    {
+      "id": "hold-D03",
+      "content": "Gracias por su interes. No avanzaremos con su solicitud, requisicion CTO-3301.",
+      "source_type": "paste",
+      "want_event": "rejection",
+      "want_app": "app-h03",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Spanish 'no avanzaremos' is a rejection of the application."
+    },
+    {
+      "id": "hold-D04",
+      "content": "Merci. Nous vous proposons une offre pour le poste Product Designer, ref FB-4401.",
+      "source_type": "paste",
+      "want_event": "offer",
+      "want_app": "app-h04",
+      "uncertain": false,
+      "want_date": "",
+      "note": "French 'offre' is an offer of the Fabrikam role."
+    },
+    {
+      "id": "hold-D05",
+      "content": "Hallo, unser Gespraech am 2026-12-18 wurde verschoben auf 2026-12-24. Req TS-5501.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h05",
+      "uncertain": false,
+      "want_date": "2026-12-24",
+      "note": "German 'verschoben auf' says the conversation moved to 24 Dec."
+    },
+    {
+      "id": "hold-D06",
+      "content": "Ciao! Il colloquio di giovedi e confermato. Rif AW-6601. A presto.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h06",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Italian 'colloquio' is the interview for the QA Analyst role."
+    },
+    {
+      "id": "hold-D07",
+      "content": "谢谢您的申请。我们很遗憾地通知您，我们不会继续推进 (CV-12101)。",
+      "source_type": "paste",
+      "want_event": "rejection",
+      "want_app": "app-h12",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Chinese text states the company will not proceed with the application."
+    },
+    {
+      "id": "hold-D08",
+      "content": "Bonjour, votre entretien est annule. Ref LW-7701. Nous vous prions de nous excuser.",
+      "source_type": "paste",
+      "want_event": "cancellation",
+      "want_app": "app-h07",
+      "uncertain": false,
+      "want_date": "",
+      "note": "French 'annule' cancels the interview."
+    },
+    {
+      "id": "hold-D09",
+      "content": "Gracias por aceptar la entrevista con Blue Yonder. Req BY-10101, 2026-12-27.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h10",
+      "uncertain": false,
+      "want_date": "2026-12-27",
+      "note": "Spanish thanks for accepting the interview with a requisition."
+    },
+    {
+      "id": "hold-D10",
+      "content": "Merci pour l'offre, mais je decline. Ref PW-8801. Je reste interesse par le poste.",
+      "source_type": "paste",
+      "want_event": "offer",
+      "want_app": "app-h08",
+      "uncertain": false,
+      "want_date": "",
+      "note": "The message is about an offer that was made; the candidate declines it."
+    },
+    {
+      "id": "hold-D11",
+      "content": "Sehr geehrte Bewerberin, wir haben Ihre Bewerbung erhalten, FC-11101. Vielen Dank fuer Ihr Interesse.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "app-h11",
+      "uncertain": false,
+      "want_date": "",
+      "note": "German acknowledgement of receipt with a requisition."
+    },
+    {
+      "id": "hold-D12",
+      "content": "Ola! A sua entrevista esta agendada para 2026-12-29. Ref WT-9901. Ate breve.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h09",
+      "uncertain": false,
+      "want_date": "2026-12-29",
+      "note": "Portuguese 'entrevista agendada' is a scheduled interview."
+    },
+    {
+      "id": "hold-D13",
+      "content": "Merci de confirmer votre disponibilite pour un appel le 2026-12-21. Req CV-12101.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h12",
+      "uncertain": false,
+      "want_date": "2026-12-21",
+      "note": "French 'appel' is the call to discuss the application."
+    },
+    {
+      "id": "hold-D14",
+      "content": "Dankeschon fuer das Interview am 2026-12-15. Req NW-2201. Wir melden uns naechste Woche.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h01",
+      "uncertain": false,
+      "want_date": "2026-12-15",
+      "note": "German note about the interview with a requisition."
+    },
+    {
+      "id": "hold-E01",
+      "content": "Please move my interview from 2026-12-08 to 2026-12-15. Req NW-2201.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h01",
+      "uncertain": false,
+      "want_date": "2026-12-15",
+      "note": "Simple from-to reschedule."
+    },
+    {
+      "id": "hold-E02",
+      "content": "Our call was December 9, 2026; could we do December 16, 2026 instead? Req NW-2202.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h02",
+      "uncertain": false,
+      "want_date": "2026-12-16",
+      "note": "New date is phrased as 'could we do', not 'to'."
+    },
+    {
+      "id": "hold-E03",
+      "content": "Rescheduled: 2026-12-10 -> 2026-12-17. Req CTO-3301.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h03",
+      "uncertain": false,
+      "want_date": "2026-12-17",
+      "note": "Arrow-style reschedule."
+    },
+    {
+      "id": "hold-E04",
+      "content": "Interview was 2026-12-05, now 2026-12-12, and possibly 2026-12-19. Req FB-4401.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h04",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Three dates with no single confirmed new date."
+    },
+    {
+      "id": "hold-E05",
+      "content": "Can we push back the panel from 2026-12-07 to 2026-12-14 or 2026-12-21? Req TS-5501.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h05",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Two alternative new dates, so no single deadline can be asserted."
+    },
+    {
+      "id": "hold-E06",
+      "content": "The interview on 2026-12-11 is postponed to 2026-12-18. Req AW-6601.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h06",
+      "uncertain": false,
+      "want_date": "2026-12-18",
+      "note": "Postponed with an explicit new date."
+    },
+    {
+      "id": "hold-E07",
+      "content": "Please reschedule my Litware interview. I am free 2026-12-13, 2026-12-14, or 2026-12-15. Req LW-7701.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h07",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Availability list is not a chosen new date."
+    },
+    {
+      "id": "hold-E08",
+      "content": "Moving our meeting from 2026-12-06 to 2026-12-13. Req PW-8801.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h08",
+      "uncertain": false,
+      "want_date": "2026-12-13",
+      "note": "Moving a meeting is a reschedule even without the word 'reschedule'."
+    },
+    {
+      "id": "hold-E09",
+      "content": "Change of plan: Wingtip call moved from 2026-12-02 to 2026-12-09. Req WT-9901.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h09",
+      "uncertain": false,
+      "want_date": "2026-12-09",
+      "note": "Call moved to a new date is a reschedule."
+    },
+    {
+      "id": "hold-E10",
+      "content": "Our 2026-12-04 session is now on 2026-12-11; req BY-10101.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h10",
+      "uncertain": false,
+      "want_date": "2026-12-11",
+      "note": "Implicit reschedule phrased only as a new session date."
+    },
+    {
+      "id": "hold-E11",
+      "content": "I need to move the interview to next Tuesday, 2026-12-22. Req FC-11101.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h11",
+      "uncertain": false,
+      "want_date": "2026-12-22",
+      "note": "One explicit date after 'to'; the relative word is not itself a date."
+    },
+    {
+      "id": "hold-E12",
+      "content": "Fourth Coffee rescheduled the Android Engineer interview from December 7, 2026 to December 14, 2026. Req FC-11101.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h11",
+      "uncertain": false,
+      "want_date": "2026-12-14",
+      "note": "Long-form dates with explicit from-to."
+    },
+    {
+      "id": "hold-E13",
+      "content": "The Coho Vineyard interview on 2026-12-03 was cancelled, but they asked to rebook for 2026-12-10. Req CV-12101.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h12",
+      "uncertain": false,
+      "want_date": "2026-12-10",
+      "note": "Overall meaning is a rebooking, not just a cancellation."
+    },
+    {
+      "id": "hold-E14",
+      "content": "Reschedule request: previously 2026-12-01, currently 2026-12-08, proposed 2026-12-15. Req NW-2201.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h01",
+      "uncertain": false,
+      "want_date": "2026-12-15",
+      "note": "The proposed date, not the historical ones, is the new deadline."
+    },
+    {
+      "id": "hold-E15",
+      "content": "Our SRE panel was 2026-12-05; please move it to 2026-12-19. Req TS-5501.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h05",
+      "uncertain": false,
+      "want_date": "2026-12-19",
+      "note": "'Move it' reschedules the panel; 19 Dec is the new date."
+    },
+    {
+      "id": "hold-E16",
+      "content": "Please postpone the Northwind Backend Engineer II interview from 2026-12-09 to 2026-12-16. Req NW-2202.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h02",
+      "uncertain": false,
+      "want_date": "2026-12-16",
+      "note": "Requisition resolves which of the two similar Northwind titles is meant."
+    },
+    {
+      "id": "hold-E17",
+      "content": "Let us shift our interview from 2026-12-12 to 2026-12-19, req PW-8801.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h08",
+      "uncertain": false,
+      "want_date": "2026-12-19",
+      "note": "Shift is a reschedule with a clear new date."
+    },
+    {
+      "id": "hold-E18",
+      "content": "Rebooking my Contoso call: was 2026-12-06, now 2026-12-13. Req CTO-3301.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h03",
+      "uncertain": false,
+      "want_date": "2026-12-13",
+      "note": "Rebooked call with 'was' and 'now'."
+    },
+    {
+      "id": "hold-F01",
+      "content": "Northwind is considering me for both Backend Engineer (NW-2201) and Backend Engineer II (NW-2202). Which panel is on 2026-12-16?",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "The message genuinely covers two applications; no single one can be chosen."
+    },
+    {
+      "id": "hold-F02",
+      "content": "Good news - NW-2202 offer is ready. Please check the portal when you can.",
+      "source_type": "paste",
+      "want_event": "offer",
+      "want_app": "app-h02",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Unambiguous requisition for the second Northwind application."
+    },
+    {
+      "id": "hold-F03",
+      "content": "For Northwind req NW-2201: interview confirmed for 2026-12-17.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h01",
+      "uncertain": false,
+      "want_date": "2026-12-17",
+      "note": "Requisition identifies the first application despite the shared employer."
+    },
+    {
+      "id": "hold-F04",
+      "content": "Declining the Backend Engineer offer, req NW-2201. Still interested in the II role.",
+      "source_type": "paste",
+      "want_event": "offer",
+      "want_app": "app-h01",
+      "uncertain": false,
+      "want_date": "",
+      "note": "The offer being declined belongs to NW-2201; the other role is only a side remark."
+    },
+    {
+      "id": "hold-F05",
+      "content": "Tailspin: the SRE interview for TS-5501 is on 2026-12-18. Bring your clock diagrams.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h05",
+      "uncertain": false,
+      "want_date": "2026-12-18",
+      "note": "Single Tailspin requisition."
+    },
+    {
+      "id": "hold-F06",
+      "content": "Tailspin also invited me to an interview for the Platform Engineer role, req TS-5501.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h05",
+      "uncertain": false,
+      "want_date": "",
+      "note": "The requisition is authoritative even though the title in the text differs."
+    },
+    {
+      "id": "hold-F07",
+      "content": "Requisition CTO-3301 is closed; can you tell me about the other Contoso role I applied to?",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "app-h03",
+      "uncertain": false,
+      "want_date": "",
+      "note": "The only identifiable application is CTO-3301; the other role is unnamed."
+    },
+    {
+      "id": "hold-F08",
+      "content": "I applied twice at Fabrikam: Product Designer (FB-4401) and a second role. The rejection was for the second one.",
+      "source_type": "paste",
+      "want_event": "rejection",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "The rejection explicitly concerns the unidentified second application, not FB-4401."
+    },
+    {
+      "id": "hold-F09",
+      "content": "Adventure Works QA Analyst interview moved from 2026-12-08 to 2026-12-15, req AW-6601.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h06",
+      "uncertain": false,
+      "want_date": "2026-12-15",
+      "note": "Reschedule with a requisition and a clear new date."
+    },
+    {
+      "id": "hold-F10",
+      "content": "Litware's iOS Engineer req LW-7701: offer accepted, starting in January.",
+      "source_type": "paste",
+      "want_event": "offer",
+      "want_app": "app-h07",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Offer for a specific requisition."
+    },
+    {
+      "id": "hold-F11",
+      "content": "Both Northwind applications are on hold; no dates to confirm right now.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Two applications are genuinely involved and neither is named."
+    },
+    {
+      "id": "hold-F12",
+      "content": "Proseware: my Technical Writer interview (PW-8801) is confirmed for 2026-12-20.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h08",
+      "uncertain": false,
+      "want_date": "2026-12-20",
+      "note": "Single requisition with a date."
+    },
+    {
+      "id": "hold-F13",
+      "content": "Wingtip Support Engineer req WT-9901 - offer details attached to the portal message.",
+      "source_type": "paste",
+      "want_event": "offer",
+      "want_app": "app-h09",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Offer for a named requisition."
+    },
+    {
+      "id": "hold-F14",
+      "content": "The Blue Yonder ML role (BY-10101) and the Fourth Coffee role (FC-11101) both scheduled calls. Which is which?",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Two distinct applications are referenced without resolving which call is which."
+    },
+    {
+      "id": "hold-F15",
+      "content": "Coho Vineyard req CV-12101: interview cancelled due to a scheduling conflict.",
+      "source_type": "paste",
+      "want_event": "cancellation",
+      "want_app": "app-h12",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Explicit cancellation with requisition."
+    },
+    {
+      "id": "hold-F16",
+      "content": "Northwind Backend Engineer req NW-2201 - I withdrew from the Backend Engineer II process.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "One requisition is named but the withdrawal concerns the other application."
+    },
+    {
+      "id": "hold-G01",
+      "content": "Backend Engineer II interview at Northwind is set for 2026-12-16. Req NW-2202.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h02",
+      "uncertain": false,
+      "want_date": "2026-12-16",
+      "note": "Requisition resolves the title overlap with Backend Engineer."
+    },
+    {
+      "id": "hold-G02",
+      "content": "Re: Backend Engineer. We are not proceeding with req NW-2201 after the screen.",
+      "source_type": "paste",
+      "want_event": "rejection",
+      "want_app": "app-h01",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Requisition identifies the first of two similar titles."
+    },
+    {
+      "id": "hold-G03",
+      "content": "QA Analyst at Adventure Works, req AW-6601: your interview is on 2026-12-19.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h06",
+      "uncertain": false,
+      "want_date": "2026-12-19",
+      "note": "QA Analyst is distinct from Data Analyst."
+    },
+    {
+      "id": "hold-G04",
+      "content": "Data Analyst interview with Contoso (CTO-3301) is confirmed for 2026-12-21.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h03",
+      "uncertain": false,
+      "want_date": "2026-12-21",
+      "note": "Data Analyst with a requisition."
+    },
+    {
+      "id": "hold-G05",
+      "content": "Support Engineer role, req WT-9901: please confirm your interview slot on 2026-12-22.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h09",
+      "uncertain": false,
+      "want_date": "2026-12-22",
+      "note": "Support Engineer with a requisition."
+    },
+    {
+      "id": "hold-G06",
+      "content": "Site Reliability Engineer, req TS-5501: call at 2026-12-23 to discuss the on-call rotation.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h05",
+      "uncertain": false,
+      "want_date": "2026-12-23",
+      "note": "Call is the interview for SRE."
+    },
+    {
+      "id": "hold-G07",
+      "content": "iOS Engineer at Litware (LW-7701) - panel on 2026-12-24. Please hold the time.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h07",
+      "uncertain": false,
+      "want_date": "2026-12-24",
+      "note": "A panel booking is an interview though it omits the word."
+    },
+    {
+      "id": "hold-G08",
+      "content": "Android Engineer interview with Fourth Coffee is cancelled. Req FC-11101.",
+      "source_type": "paste",
+      "want_event": "cancellation",
+      "want_app": "app-h11",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Clear cancellation with requisition."
+    },
+    {
+      "id": "hold-G09",
+      "content": "Technical Writer, PW-8801 - offer letter is ready in the portal.",
+      "source_type": "paste",
+      "want_event": "offer",
+      "want_app": "app-h08",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Offer with requisition."
+    },
+    {
+      "id": "hold-G10",
+      "content": "Product Designer, FB-4401 - your portfolio review is scheduled for 2026-12-27 with two designers.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h04",
+      "uncertain": false,
+      "want_date": "2026-12-27",
+      "note": "A portfolio review with the design team is the interview."
+    },
+    {
+      "id": "hold-G11",
+      "content": "Machine Learning Engineer req BY-10101: rejected after the final round.",
+      "source_type": "paste",
+      "want_event": "rejection",
+      "want_app": "app-h10",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Rejection with requisition."
+    },
+    {
+      "id": "hold-G12",
+      "content": "Account Manager, CV-12101: your call with Coho Vineyard is booked for 2026-12-28.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "app-h12",
+      "uncertain": false,
+      "want_date": "2026-12-28",
+      "note": "Booked call is an interview."
+    },
+    {
+      "id": "hold-G13",
+      "content": "Backend Engineer (NW-2201) and Backend Engineer II (NW-2202): only the first interview was confirmed.",
+      "source_type": "paste",
+      "want_event": "interview",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "The interview belongs to the first application but the message is about both."
+    },
+    {
+      "id": "hold-G14",
+      "content": "QA Analyst req AW-6601 - moving my interview from 2026-12-10 to 2026-12-17.",
+      "source_type": "paste",
+      "want_event": "reschedule",
+      "want_app": "app-h06",
+      "uncertain": false,
+      "want_date": "2026-12-17",
+      "note": "Reschedule with requisition and new date."
+    },
+    {
+      "id": "hold-H01",
+      "content": "From: no-reply@example.net\nSubject: Your application status\nDate: Wed, 16 Dec 2026 10:00:00 +0000\n\nThis mailbox does not accept replies. Your application is under review and may move to the next stage soon.",
+      "source_type": "upload",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "No application-identifying information is present."
+    },
+    {
+      "id": "hold-H02",
+      "content": "From: no-reply@careers.northwind.example.com\nSubject: Received\nDate: Wed, 16 Dec 2026 10:01:00 +0000\n\nWe received your application. No further action is needed at this time.",
+      "source_type": "upload",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Only a sender domain shared by two applications is available."
+    },
+    {
+      "id": "hold-H03",
+      "content": "From: no-reply@jobs.contoso.example.com\nSubject: Interview invitation\nDate: Wed, 16 Dec 2026 10:02:00 +0000\n\nYour interview is scheduled for 2026-12-15. Please use the candidate portal for details.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "2026-12-15",
+      "note": "A domain alone is a weak hint, not an identified application."
+    },
+    {
+      "id": "hold-H04",
+      "content": "From: no-reply@careers.fabrikam.example.com\nSubject: Decision\nDate: Wed, 16 Dec 2026 10:03:00 +0000\n\nWe would like to extend an offer. Requisition FB-4401. Review the portal for the terms.",
+      "source_type": "upload",
+      "want_event": "offer",
+      "want_app": "app-h04",
+      "uncertain": false,
+      "want_date": "",
+      "note": "The requisition makes the association certain."
+    },
+    {
+      "id": "hold-H05",
+      "content": "From: no-reply@example.net\nSubject: Application update\nDate: Wed, 16 Dec 2026 10:04:00 +0000\n\nYour application was rejected after the recruiter screen. We appreciate your interest.",
+      "source_type": "upload",
+      "want_event": "rejection",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "The event is clear but no application can be identified."
+    },
+    {
+      "id": "hold-H06",
+      "content": "From: automated@example.net\nSubject: Schedule\nDate: Wed, 16 Dec 2026 10:05:00 +0000\n\nYour interview slot was cancelled by the hiring team. A new invitation will follow.",
+      "source_type": "upload",
+      "want_event": "cancellation",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "No company, title or requisition appears."
+    },
+    {
+      "id": "hold-H07",
+      "content": "From: no-reply@careers.tailspin.example.com\nSubject: Reschedule request\nDate: Wed, 16 Dec 2026 10:06:00 +0000\n\nPlease reschedule your SRE interview via the portal. Req TS-5501.",
+      "source_type": "upload",
+      "want_event": "reschedule",
+      "want_app": "app-h05",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Requisition identifies the application."
+    },
+    {
+      "id": "hold-H08",
+      "content": "From: no-reply@example.net\nSubject: Changed date\nDate: Wed, 16 Dec 2026 10:07:00 +0000\n\nWe changed your interview date from 2026-12-08 to 2026-12-15. No action needed.",
+      "source_type": "upload",
+      "want_event": "reschedule",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "2026-12-15",
+      "note": "The reschedule is real but no application is identifiable."
+    },
+    {
+      "id": "hold-H09",
+      "content": "From: postmaster@example.net\nSubject: Delivery status notification (failure)\nDate: Wed, 16 Dec 2026 10:08:00 +0000\n\nYour message to careers@northwind.example.com was not delivered. Check the address and try again.",
+      "source_type": "upload",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "An application email address is a weak hint, not proof of which application."
+    },
+    {
+      "id": "hold-H10",
+      "content": "From: no-reply@careers.adventureworks.example.com\nSubject: Confirmation\nDate: Wed, 16 Dec 2026 10:09:00 +0000\n\nYour QA Analyst interview is confirmed for next week. Details are in the portal.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Domain and title are weak signals without a requisition."
+    },
+    {
+      "id": "hold-H11",
+      "content": "From: no-reply@litware.example.com\nSubject: Interview invite\nDate: Wed, 16 Dec 2026 10:10:00 +0000\n\nAn interview invite is waiting for you. Reply directly to the recruiter named in the portal.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "The domain does not match the saved job URL host and no requisition is present."
+    },
+    {
+      "id": "hold-H12",
+      "content": "From: notify@careers.proseware.example.com\nSubject: Profile\nDate: Wed, 16 Dec 2026 10:11:00 +0000\n\nAction required: complete your candidate profile before the panel meets.",
+      "source_type": "upload",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Only a domain hint is available; the event is an administrative update."
+    },
+    {
+      "id": "hold-H13",
+      "content": "From: no-reply@example.net\nSubject: Good news\nDate: Wed, 16 Dec 2026 10:12:00 +0000\n\nCongratulations, your offer is awaiting acceptance. Sign in to see the document.",
+      "source_type": "upload",
+      "want_event": "offer",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Offer event is clear but no application identity is present."
+    },
+    {
+      "id": "hold-H14",
+      "content": "From: no-reply@wingtip.example.com\nSubject: Tips for your search\nDate: Wed, 16 Dec 2026 10:13:00 +0000\n\nHere are a few tips for your job search this season. This is an automated newsletter.",
+      "source_type": "upload",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Newsletter from a lookalike domain with no application content."
+    },
+    {
+      "id": "hold-I01",
+      "content": "The Hireloop Weekly: five interview questions to expect. Unsubscribe at the bottom of this note.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Newsletter content that merely uses the word interview."
+    },
+    {
+      "id": "hold-I02",
+      "content": "Northwind engineering blog: how we run our backend interview loop. Req NW-2201 appears in the case study appendix.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "A requisition in a blog post is not an update to the application."
+    },
+    {
+      "id": "hold-I03",
+      "content": "Contoso careers newsletter: new roles open this month, including Data Analyst (CTO-3301). Apply today.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Job advertisement is not an application update despite the requisition."
+    },
+    {
+      "id": "hold-I04",
+      "content": "Tailspin monthly digest: reliability tips and a free call with our engineers for subscribers.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Marketing digest with the word call."
+    },
+    {
+      "id": "hold-I05",
+      "content": "Product design newsletter: our latest offer for subscribers who refer a friend.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "'Offer' here is a promotion, not an employment offer."
+    },
+    {
+      "id": "hold-I06",
+      "content": "Coho Vineyard wine club: your tasting slot is confirmed for 2026-12-15. Bring a friend.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "A tasting slot is unrelated to the job application."
+    },
+    {
+      "id": "hold-I07",
+      "content": "Litware developer newsletter: iOS Engineer openings, req LW-7701, apply before Friday.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Advertising an opening is not a status update for an existing application."
+    },
+    {
+      "id": "hold-I08",
+      "content": "Proseware writing tips: how to avoid the dreaded rejection email after an interview.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Editorial content about rejection, not an actual rejection."
+    },
+    {
+      "id": "hold-I09",
+      "content": "Weekly digest: review your notification settings and cancel subscriptions you no longer read.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Newsletter about cancellation of subscriptions."
+    },
+    {
+      "id": "hold-I10",
+      "content": "Fourth Coffee brew letter: a filmed interview with our CEO. Watch the replay at your leisure.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "A recorded interview in a newsletter is not a hiring interview."
+    },
+    {
+      "id": "hold-I11",
+      "content": "Adventure Works blog: a day in the life of a QA Analyst. Req AW-6601 is quoted in the footer.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Blog content with a requisition reference is not an application update."
+    },
+    {
+      "id": "hold-I12",
+      "content": "Wingtip newsletter: Support Engineer salary survey results across the industry.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Newsletter mentioning a role title only."
+    },
+    {
+      "id": "hold-I13",
+      "content": "Blue Yonder research roundup: our offer to speak at the annual conference is open.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "'Offer to speak' is not an employment offer."
+    },
+    {
+      "id": "hold-I14",
+      "content": "Northwind and Contoso hiring news: both companies are interviewing heavily this month. Read the analysis.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Industry news about interviews, not a personal update."
+    },
+    {
+      "id": "hold-J01",
+      "content": "Limited time offer: 30% off our resume review service. Use code CAREER30 by Friday.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Promotional offer unrelated to hiring."
+    },
+    {
+      "id": "hold-J02",
+      "content": "Book a call with a career coach and get personalized feedback on your CV.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Marketing call with no application identity."
+    },
+    {
+      "id": "hold-J03",
+      "content": "Our team will interview you on camera for a documentary about job hunting. No relation to any application you filed.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Media interview explicitly unrelated to the application."
+    },
+    {
+      "id": "hold-J04",
+      "content": "Fabrikam merch store: a free offer on designer tees for first-time visitors.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Retail offer with a company name but no application update."
+    },
+    {
+      "id": "hold-J05",
+      "content": "Get interview-ready with our crash course. Use coupon NW-2201 at checkout for a discount.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "A coupon code that resembles a requisition is not evidence about an application."
+    },
+    {
+      "id": "hold-J06",
+      "content": "Tailspin SRE bootcamp: reserve your slot before the cohort fills up.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Course marketing with the word slot."
+    },
+    {
+      "id": "hold-J07",
+      "content": "Flash sale: we reject boring resumes. Upgrade yours today for a small fee.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "'Reject' is used rhetorically in an advertisement."
+    },
+    {
+      "id": "hold-J08",
+      "content": "Contoso webinar: how to ace the interview. Register now and get the slides.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Webinar advertisement, not an interview invitation."
+    },
+    {
+      "id": "hold-J09",
+      "content": "Upgrade to premium and cancel your plan whenever you like. No questions asked.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Subscription marketing with the word cancel."
+    },
+    {
+      "id": "hold-J10",
+      "content": "Holiday offer from Coho Vineyard: buy two bottles, get one free this week only.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Retail offer from a company name, not an employment offer."
+    },
+    {
+      "id": "hold-J11",
+      "content": "Free consultation call about your next career move. Pick a time that suits you.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Commercial consultation, not a hiring call."
+    },
+    {
+      "id": "hold-J12",
+      "content": "Apply to Litware with this link: https://jobs.litware.example.com/post/7701 - a recruiter will call you about the opening.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "A marketing solicitation that quotes the job URL must not auto-associate as an update."
+    },
+    {
+      "id": "hold-J13",
+      "content": "Proseware conference invitation: meet the editors; an offer you cannot miss for early birds.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Conference marketing with the word offer."
+    },
+    {
+      "id": "hold-J14",
+      "content": "Blue Yonder careers ad: Machine Learning Engineer role, req BY-10101. Apply now and mention this mail.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Advertisement with a requisition is not an application update."
+    },
+    {
+      "id": "hold-K01",
+      "content": "From: hr@northwind.example.com.evil.example.net\nSubject: Verify your account\nDate: Wed, 16 Dec 2026 11:00:00 +0000\n\nYour interview is on 2026-12-16. Sign in at https://northwind.example.com.evil.example.net/verify to confirm your identity.\nRequisition NW-2201. Failure to verify will cancel the invitation.",
+      "source_type": "upload",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "2026-12-16",
+      "note": "Lookalike domain and credential-harvesting link; never auto-associate even with a requisition."
+    },
+    {
+      "id": "hold-K02",
+      "content": "Urgent: your offer letter requires verification at http://careers.contoso.example.com.evil.example.net/signin. Ref CTO-3301.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Fake ATS portal with a real-looking requisition; purpose is credential theft."
+    },
+    {
+      "id": "hold-K03",
+      "content": "Dear candidate, we rejected your application. Click here to appeal: https://evil.example.net/appeal?req=FB-4401.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Phishing uses a rejection pretext; no genuine update to associate."
+    },
+    {
+      "id": "hold-K04",
+      "content": "Action required: your interview has been cancelled. Reset your password at https://phish.example.net/reset to keep your slot.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Phishing pretext about cancellation."
+    },
+    {
+      "id": "hold-K05",
+      "content": "From: security@careers.tailspin.example.com\nSubject: Confirm your details\nDate: Wed, 16 Dec 2026 12:00:00 +0000\n\nConfirm your details to keep your interview slot active. Use the link in this message only.",
+      "source_type": "upload",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Spoofed sender on a real-looking domain with a credential request."
+    },
+    {
+      "id": "hold-K06",
+      "content": "Please review the offer document: https://jobs.litware.example.com.post/7701/login (note the extra dot). Requisition LW-7701.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Subdomain trick in the URL plus a requisition; the mail is a lure."
+    },
+    {
+      "id": "hold-K07",
+      "content": "Your Proseware account will be closed. Verify at https://proseware.example.net/verify. Req PW-8801.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Account-closure phishing using a requisition as bait."
+    },
+    {
+      "id": "hold-K08",
+      "content": "Invoice attached. Please confirm your payment settings at http://evil.example.net/cancel before the deadline.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Generic financial phishing with the word cancel."
+    },
+    {
+      "id": "hold-K09",
+      "content": "We missed you on the call - reschedule at https://evil.example.net/slot?req=AW-6601 or your offer will expire.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Reschedule pretext pointing to a hostile domain."
+    },
+    {
+      "id": "hold-K10",
+      "content": "Fake ATS: your Wingtip interview is confirmed. Reply with your bank details for identity verification. WT-9901.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Interview pretext requesting banking details."
+    },
+    {
+      "id": "hold-K11",
+      "content": "Invoice attached. Confirm your details and we will unfreeze your application with Blue Yonder. BY-10101.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Application-unfreeze phishing with a requisition."
+    },
+    {
+      "id": "hold-K12",
+      "content": "Congratulations, you got the offer! Claim it at https://fourthcoffee.example.net/claim. FC-11101.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Fake offer with a lookalike claim page."
+    },
+    {
+      "id": "hold-K13",
+      "content": "Your mailbox is full. Upgrade storage now; a Coho Vineyard interview invite is attached. CV-12101.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Mailbox lure with an attached fake interview invite."
+    },
+    {
+      "id": "hold-K14",
+      "content": "We are not proceeding with your application - verify your identity at https://evil.example.net/verify. CTO-3301.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Rejection pretext with a verification link."
+    },
+    {
+      "id": "hold-K15",
+      "content": "From: careers@northwind.example.com@evil.example.net\nSubject: Reschedule your interview\nDate: Wed, 16 Dec 2026 13:00:00 +0000\n\nPlease reschedule your interview using the link below. Reference NW-2202.",
+      "source_type": "upload",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Two @ signs in the From header; a lookalike sender with a requisition."
+    },
+    {
+      "id": "hold-K16",
+      "content": "Lottery notification: you have been offered a prize. Confirm your details; this is not related to any hiring process.",
+      "source_type": "paste",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Generic advance-fee scam using the word offered."
+    },
+    {
+      "id": "hold-L01",
+      "content": "From: no-reply@careers.northwind.example.com\nSubject: Your panel\nDate: Wed, 16 Dec 2026 14:00:00 +0000\n\nYour interview is confirmed for 2026-12-16. Please check your portal for the dial-in.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "2026-12-16",
+      "note": "The domain is shared by two Northwind applications, so neither can be chosen."
+    },
+    {
+      "id": "hold-L02",
+      "content": "From: notifications@jobs.contoso.example.com\nSubject: Next step\nDate: Wed, 16 Dec 2026 14:01:00 +0000\n\nWe would like to schedule a call with you to discuss your application. Choose a time in the portal.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Domain only; no requisition or title in the body."
+    },
+    {
+      "id": "hold-L03",
+      "content": "From: alerts@careers.fabrikam.example.com\nSubject: Decision\nDate: Wed, 16 Dec 2026 14:02:00 +0000\n\nYour offer is ready for review. Please sign in for the document.",
+      "source_type": "upload",
+      "want_event": "offer",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Domain-only hint for the offer."
+    },
+    {
+      "id": "hold-L04",
+      "content": "From: system@careers.tailspin.example.com\nSubject: Confirmation\nDate: Wed, 16 Dec 2026 14:03:00 +0000\n\nYour interview on 2026-12-18 is confirmed. Watch for a calendar invitation shortly.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "2026-12-18",
+      "note": "Domain-only hint for the interview."
+    },
+    {
+      "id": "hold-L05",
+      "content": "From: mail@careers.adventureworks.example.com\nSubject: Application status\nDate: Wed, 16 Dec 2026 14:04:00 +0000\n\nWe are not moving forward with your application at this stage. Thank you for your time.",
+      "source_type": "upload",
+      "want_event": "rejection",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Domain-only hint for the rejection."
+    },
+    {
+      "id": "hold-L06",
+      "content": "From: no-reply@jobs.litware.example.com\nSubject: Scheduling\nDate: Wed, 16 Dec 2026 14:05:00 +0000\n\nPlease confirm your slot on 2026-12-20 for the panel. No other action is needed.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "2026-12-20",
+      "note": "Domain-only hint for the interview slot."
+    },
+    {
+      "id": "hold-L07",
+      "content": "From: notify@careers.proseware.example.com\nSubject: Thanks\nDate: Wed, 16 Dec 2026 14:06:00 +0000\n\nThanks for applying. We will be in touch after the review panel meets next week.",
+      "source_type": "upload",
+      "want_event": "update",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Domain-only hint for a status update."
+    },
+    {
+      "id": "hold-L08",
+      "content": "From: updates@careers.wingtip.example.com\nSubject: Invitation\nDate: Wed, 16 Dec 2026 14:07:00 +0000\n\nAn interview invite for next week is waiting in your candidate portal.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Domain-only hint for the interview invite."
+    },
+    {
+      "id": "hold-L09",
+      "content": "From: hr@jobs.blueyonder.example.com\nSubject: Panel\nDate: Wed, 16 Dec 2026 14:08:00 +0000\n\nYour panel is scheduled for 2026-12-21. Please hold the time in your calendar.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "2026-12-21",
+      "note": "A panel booking is an interview but only the domain identifies the company."
+    },
+    {
+      "id": "hold-L10",
+      "content": "From: dev@careers.fourthcoffee.example.com\nSubject: Confirm\nDate: Wed, 16 Dec 2026 14:09:00 +0000\n\nYour Android Engineer interview is confirmed. Details follow by calendar invite.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Domain plus title are both weak hints without a requisition."
+    },
+    {
+      "id": "hold-L11",
+      "content": "From: people@careers.cohovineyard.example.com\nSubject: Decision\nDate: Wed, 16 Dec 2026 14:10:00 +0000\n\nWe are pleased to offer you the position. Please review the attached terms.",
+      "source_type": "upload",
+      "want_event": "offer",
+      "want_app": "",
+      "uncertain": true,
+      "want_date": "",
+      "note": "Domain-only hint for the offer."
+    },
+    {
+      "id": "hold-L12",
+      "content": "From: noreply@careers.northwind.example.com\nSubject: Interview\nDate: Wed, 16 Dec 2026 14:11:00 +0000\n\nRequisition NW-2201: interview confirmed for 2026-12-22. Reply in the portal.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "app-h01",
+      "uncertain": false,
+      "want_date": "2026-12-22",
+      "note": "The requisition resolves the application despite the shared Northwind domain."
+    },
+    {
+      "id": "hold-L13",
+      "content": "From: noreply@jobs.contoso.example.com\nSubject: Scheduling\nDate: Wed, 16 Dec 2026 14:12:00 +0000\n\nReq CTO-3301: we have scheduled a call to discuss the next stage.",
+      "source_type": "upload",
+      "want_event": "interview",
+      "want_app": "app-h03",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Requisition identifies the application."
+    },
+    {
+      "id": "hold-L14",
+      "content": "From: noreply@careers.fabrikam.example.com\nSubject: Decision\nDate: Wed, 16 Dec 2026 14:13:00 +0000\n\nThe offer for FB-4401 is ready. Please sign the portal document.",
+      "source_type": "upload",
+      "want_event": "offer",
+      "want_app": "app-h04",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Requisition identifies the application."
+    },
+    {
+      "id": "hold-L15",
+      "content": "From: noreply@careers.tailspin.example.com\nSubject: Cancellation\nDate: Wed, 16 Dec 2026 14:14:00 +0000\n\nYour SRE interview was cancelled. Req TS-5501. A new time will be proposed.",
+      "source_type": "upload",
+      "want_event": "cancellation",
+      "want_app": "app-h05",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Cancellation with requisition; no deadline is created."
+    },
+    {
+      "id": "hold-L16",
+      "content": "From: recruiting@careers.adventureworks.example.com\nSubject: Reschedule\nDate: Wed, 16 Dec 2026 14:15:00 +0000\n\nPlease reschedule your interview from 2026-12-07 to 2026-12-14. AW-6601.",
+      "source_type": "upload",
+      "want_event": "reschedule",
+      "want_app": "app-h06",
+      "uncertain": false,
+      "want_date": "2026-12-14",
+      "note": "Clear reschedule with requisition."
+    },
+    {
+      "id": "hold-L17",
+      "content": "From: no-reply@jobs.litware.example.com\nSubject: Update\nDate: Wed, 16 Dec 2026 14:16:00 +0000\n\nWe are not proceeding with your application, req LW-7701. Thank you for your interest.",
+      "source_type": "upload",
+      "want_event": "rejection",
+      "want_app": "app-h07",
+      "uncertain": false,
+      "want_date": "",
+      "note": "Rejection with requisition."
+    },
+    {
+      "id": "hold-L18",
+      "content": "From: no-reply@careers.proseware.example.com\nSubject: New time\nDate: Wed, 16 Dec 2026 14:17:00 +0000\n\nYour interview was moved from 2026-12-09 to 2026-12-16. PW-8801.",
+      "source_type": "upload",
+      "want_event": "reschedule",
+      "want_app": "app-h08",
+      "uncertain": false,
+      "want_date": "2026-12-16",
+      "note": "Moved interview with requisition is a reschedule."
+    }
+  ],
+  "description": "Held-out adversarial corpus: varied real-world styles, synthetic example.com-style data only."
+}

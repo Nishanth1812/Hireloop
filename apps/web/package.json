@@ -1,0 +1,28 @@
+{
+  "name": "web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint",
+    "test": "node --experimental-strip-types --test src/lib/api.test.mjs src/lib/tasks.test.mjs src/lib/theme.test.mjs src/lib/contrast.test.mjs && bun test --isolate src/app/ApplicationTracker.test.jsx src/app/ApplicationDetail.test.jsx src/app/_components/AccountDataControls.test.jsx src/app/_components/ApplicationDashboard.test.jsx src/app/_components/CSVImportReview.test.jsx src/app/_components/DiscoveryPanel.test.jsx src/app/_components/EmailIdentityPanel.test.jsx src/app/_components/ForwardingAliasPanel.test.jsx src/app/_components/IntakePanel.test.jsx src/app/_components/MasterResumePanel.test.jsx src/app/_components/EvidenceLibraryPanel.test.jsx src/app/_components/TailoringPanel.test.jsx src/app/_components/ReviewInboxPanel.test.jsx src/app/_components/ThemeControl.test.jsx src/app/_components/accessibility.test.jsx"
+  },
+  "dependencies": {
+    "@clerk/nextjs": "7.10.0",
+    "next": "16.4.6",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9",
+    "eslint-config-next": "16.4.6",
+    "happy-dom": "^21.0.4",
+    "typescript": "^5"
+  }
+}
