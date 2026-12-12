@@ -299,6 +299,15 @@ func TestPostgresKeysetPaginationWalksEveryRowOnce(t *testing.T) {
 		t.Fatalf("cursor at the last row = %+v, want empty total 5", end)
 	}
 
+	// Skipping counts returns the same page without the aggregate.
+	uncounted, err := store.List(ctx, owner, Query{PageSize: 2, SkipCounts: true})
+	if err != nil {
+		t.Fatalf("list without counts: %v", err)
+	}
+	if uncounted.Total != 0 || uncounted.Counts.Saved != 0 || len(uncounted.Items) != 2 || uncounted.Items[0].Role != "Role 4" || uncounted.NextCursor == "" {
+		t.Fatalf("list without counts = %+v", uncounted)
+	}
+
 	// A cursor in the future is a valid position before every row, so it
 	// returns the first page of the whole list. A cursor before the oldest row
 	// is past the end and returns nothing. Neither may error: a cursor is a

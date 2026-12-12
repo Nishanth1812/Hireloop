@@ -46,6 +46,11 @@ const (
 	QueryChannel  = "channel"
 	QueryCursor   = "cursor"
 	QueryPageSize = "page_size"
+	// QueryCounts=none skips the total and stage counts. A client walking every
+	// page already has them from the first page (or does not need them), so
+	// later pages need not re-run the aggregate.
+	QueryCounts     = "counts"
+	queryCountsNone = "none"
 
 	// maxCursorLength bounds the opaque cursor so a caller cannot send an
 	// unbounded token. A real cursor is a few hundred bytes at most.
@@ -298,6 +303,8 @@ type Query struct {
 	Status   string
 	Channel  string
 	PageSize int
+	// SkipCounts leaves ListResult.Total and Counts unset (see QueryCounts).
+	SkipCounts bool
 	// After is the keyset position the page starts after. nil means the first
 	// page. ParseQuery produces it; callers never build one from raw input.
 	After *Cursor
@@ -392,7 +399,7 @@ type Counts struct {
 func ParseQuery(values url.Values) (Query, error) {
 	for key := range values {
 		switch key {
-		case QuerySearch, QueryStatus, QueryChannel, QueryCursor, QueryPageSize:
+		case QuerySearch, QueryStatus, QueryChannel, QueryCursor, QueryPageSize, QueryCounts:
 		default:
 			return Query{}, fmt.Errorf("unsupported query parameter %q", key)
 		}
@@ -408,6 +415,12 @@ func ParseQuery(values url.Values) (Query, error) {
 			return Query{}, fmt.Errorf("%s must be between 1 and %d", QueryPageSize, MaxPageSize)
 		}
 		query.PageSize = pageSize
+	}
+	if values.Has(QueryCounts) {
+		if values.Get(QueryCounts) != queryCountsNone {
+			return Query{}, fmt.Errorf("%s must be %q", QueryCounts, queryCountsNone)
+		}
+		query.SkipCounts = true
 	}
 	if !query.valid() {
 		return Query{}, fmt.Errorf("invalid application query")
@@ -708,6 +721,27 @@ func GetInTx(ctx context.Context, tx *sql.Tx, userID, id string) (Application, e
 	return application, err
 }
 
+// listCounts fills the total and the stage counts. Counts ignore the status
+// filter so the stage summary describes the whole (otherwise filtered) set;
+// the total honors the status filter, like the page.
+func listCounts(ctx context.Context, tx *sql.Tx, userID string, query Query, result *ListResult) error {
+	baseWhere, baseArgs := filterClause(query, false, userID)
+	totalExpr := "count(*)"
+	countArgs := baseArgs
+	if query.Status != "" {
+		countArgs = append(append([]any{}, baseArgs...), query.Status)
+		totalExpr = fmt.Sprintf("count(*) FILTER (WHERE status = $%d)", len(countArgs))
+	}
+	countRow := tx.QueryRowContext(ctx, `SELECT `+totalExpr+
+		`, count(*) FILTER (WHERE status = 'saved'), count(*) FILTER (WHERE status = 'applied'),
+		count(*) FILTER (WHERE status = 'interviewing'), count(*) FILTER (WHERE status = 'offer'),
+		count(*) FILTER (WHERE status = 'accepted'), count(*) FILTER (WHERE status = 'rejected'),
+		count(*) FILTER (WHERE status = 'withdrawn')`+
+		` FROM applications WHERE `+baseWhere, countArgs...)
+	return countRow.Scan(&result.Total, &result.Counts.Saved, &result.Counts.Applied, &result.Counts.Interviewing,
+		&result.Counts.Offer, &result.Counts.Accepted, &result.Counts.Rejected, &result.Counts.Withdrawn)
+}
+
 func (s PostgresStore) List(ctx context.Context, userID string, query Query) (ListResult, error) {
 	result := ListResult{PageSize: query.PageSize, Items: []Application{}}
 
@@ -721,31 +755,16 @@ func (s PostgresStore) List(ctx context.Context, userID string, query Query) (Li
 	}
 	defer tx.Rollback()
 
-	// Counts ignore the status filter so the stage summary describes the whole
-	// (otherwise filtered) set; the total and page honor the status filter.
-	baseWhere, baseArgs := filterClause(query, false, userID)
 	pageWhere, pageArgs := filterClause(query, true, userID)
 
-	totalExpr := "count(*)"
-	countArgs := baseArgs
-	if query.Status != "" {
-		countArgs = append(append([]any{}, baseArgs...), query.Status)
-		totalExpr = fmt.Sprintf("count(*) FILTER (WHERE status = $%d)", len(countArgs))
-	}
-	countRow := tx.QueryRowContext(ctx, `SELECT `+totalExpr+
-		`, count(*) FILTER (WHERE status = 'saved'), count(*) FILTER (WHERE status = 'applied'),
-		count(*) FILTER (WHERE status = 'interviewing'), count(*) FILTER (WHERE status = 'offer'),
-		count(*) FILTER (WHERE status = 'accepted'), count(*) FILTER (WHERE status = 'rejected'),
-		count(*) FILTER (WHERE status = 'withdrawn')`+
-		` FROM applications WHERE `+baseWhere, countArgs...)
-	if err := countRow.Scan(&result.Total, &result.Counts.Saved, &result.Counts.Applied, &result.Counts.Interviewing,
-		&result.Counts.Offer, &result.Counts.Accepted, &result.Counts.Rejected, &result.Counts.Withdrawn); err != nil {
-		return ListResult{}, err
-	}
-
-	// No rows in this snapshot means there is no page to seek into.
-	if result.Total == 0 {
-		return result, nil
+	if !query.SkipCounts {
+		if err := listCounts(ctx, tx, userID, query, &result); err != nil {
+			return ListResult{}, err
+		}
+		// No rows in this snapshot means there is no page to seek into.
+		if result.Total == 0 {
+			return result, nil
+		}
 	}
 
 	// Keyset (seek) pagination. The page starts strictly after the cursor's

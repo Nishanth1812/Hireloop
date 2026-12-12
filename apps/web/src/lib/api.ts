@@ -289,13 +289,16 @@ export function listAllApplications(token: string): Promise<Application[]> {
   return cachedAccountRead("applications", token, () => walkAllApplications(token));
 }
 
+// The walk asks the API to skip the total and stage counts (counts=none):
+// it needs only the rows, so no page re-runs the count aggregate.
 async function walkAllApplications(token: string): Promise<Application[]> {
-  const filters: ApplicationFilters = { q: "", status: "", channel: "" };
   const collected: Application[] = [];
   const seen = new Set<string>();
   let cursor: string | null = null;
   for (let page = 0; page < ALL_APPLICATIONS_MAX_PAGES; page += 1) {
-    const result: ApplicationPage = await listApplications(token, filters, cursor, ALL_APPLICATIONS_PAGE_SIZE);
+    const params = new URLSearchParams({ page_size: String(ALL_APPLICATIONS_PAGE_SIZE), counts: "none" });
+    if (cursor) params.set("cursor", cursor);
+    const result: Pick<ApplicationPage, "items" | "next_cursor"> = await request(`/api/applications?${params}`, token);
     collected.push(...result.items);
     if (!result.next_cursor) return collected;
     if (seen.has(result.next_cursor)) throw new Error("Your applications could not be read completely: the API repeated a page cursor.");

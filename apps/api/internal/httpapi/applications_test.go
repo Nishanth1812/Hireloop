@@ -831,6 +831,15 @@ func TestApplicationListIsPagedFilteredAndBounded(t *testing.T) {
 		seen[app.ID] = true
 	}
 
+	// counts=none returns the same page and leaves the totals out entirely.
+	uncounted := request("/api/applications?page_size=2&counts=none")
+	if uncounted.Code != http.StatusOK || strings.Contains(uncounted.Body.String(), `"total"`) || strings.Contains(uncounted.Body.String(), `"counts"`) {
+		t.Fatalf("counts=none = %d %s", uncounted.Code, uncounted.Body.String())
+	}
+	if p := decode(uncounted); len(p.Items) != 2 || p.NextCursor == nil || *p.NextCursor != *first.NextCursor {
+		t.Fatalf("counts=none page = %+v", p)
+	}
+
 	// A cursor at the last row returns an empty page but still reports the true
 	// total, and offers no next cursor.
 	atEnd := store.cursorAt("owner-a", "00000000-0000-0000-0000-000000000001")

@@ -60,12 +60,13 @@ type user struct {
 // applicationPage is the bounded list envelope. Items is one keyset page;
 // Total and Counts describe every matching row so the UI never has to infer
 // totals from a page, and never claims more or fewer results than the query
-// returned. NextCursor is null on the last page.
+// returned. NextCursor is null on the last page. Total and Counts are left out
+// only when the caller asked for counts=none.
 type applicationPage struct {
 	Items      []applications.Application `json:"items"`
 	PageSize   int                        `json:"page_size"`
-	Total      int                        `json:"total"`
-	Counts     applicationCounts          `json:"counts"`
+	Total      *int                       `json:"total,omitempty"`
+	Counts     *applicationCounts         `json:"counts,omitempty"`
 	NextCursor *string                    `json:"next_cursor"`
 }
 
@@ -669,12 +670,11 @@ func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identi
 			cursor := result.NextCursor
 			nextCursor = &cursor
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(applicationPage{
-			Items:    result.Items,
-			PageSize: result.PageSize,
-			Total:    result.Total,
-			Counts: applicationCounts{
+		page := applicationPage{Items: result.Items, PageSize: result.PageSize, NextCursor: nextCursor}
+		if !query.SkipCounts {
+			total := result.Total
+			page.Total = &total
+			page.Counts = &applicationCounts{
 				Saved:        result.Counts.Saved,
 				Applied:      result.Counts.Applied,
 				Interviewing: result.Counts.Interviewing,
@@ -682,9 +682,10 @@ func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identi
 				Accepted:     result.Counts.Accepted,
 				Rejected:     result.Counts.Rejected,
 				Withdrawn:    result.Counts.Withdrawn,
-			},
-			NextCursor: nextCursor,
-		})
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(page)
 	})
 	mux.HandleFunc("GET /api/applications/{id}", func(w http.ResponseWriter, r *http.Request) {
 		u, ok := authenticate(w, r)

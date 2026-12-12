@@ -1111,7 +1111,11 @@ test("listAllApplications follows cursors at the maximum page size and joins eve
     const all = await api.listAllApplications("access-token");
     assert.deepEqual(all.map((a) => a.id), ["a1", "a2", "a3"]);
     assert.equal(urls.length, 3);
-    for (const url of urls) assert.equal(new URL(url, "http://localhost").searchParams.get("page_size"), "50");
+    for (const url of urls) {
+      const params = new URL(url, "http://localhost").searchParams;
+      assert.equal(params.get("page_size"), "50");
+      assert.equal(params.get("counts"), "none");
+    }
   } finally {
     globalThis.fetch = originalFetch;
   }

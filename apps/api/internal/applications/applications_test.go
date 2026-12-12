@@ -247,8 +247,12 @@ func TestParseQueryBoundsAndDefaults(t *testing.T) {
 		t.Fatalf("defaults = %+v, %v", query, err)
 	}
 	query, err = ParseQuery(url.Values{"q": {"  acme "}, "page_size": {"10"}})
-	if err != nil || query.Search != "acme" || query.PageSize != 10 {
+	if err != nil || query.Search != "acme" || query.PageSize != 10 || query.SkipCounts {
 		t.Fatalf("parsed query = %+v, %v", query, err)
+	}
+	query, err = ParseQuery(url.Values{"counts": {"none"}})
+	if err != nil || !query.SkipCounts {
+		t.Fatalf("counts=none = %+v, %v", query, err)
 	}
 	for name, values := range map[string]url.Values{
 		"zero page size":    {"page_size": {"0"}},
@@ -262,6 +266,7 @@ func TestParseQueryBoundsAndDefaults(t *testing.T) {
 		"empty cursor":      {"cursor": {""}},
 		"overlong cursor":   {"cursor": {strings.Repeat("a", maxCursorLength+1)}},
 		"overlong search":   {"q": {strings.Repeat("x", maxSearchLength+1)}},
+		"unknown counts":    {"counts": {"all"}},
 	} {
 		if _, err := ParseQuery(values); err == nil {
 			t.Errorf("%s: expected an error", name)
