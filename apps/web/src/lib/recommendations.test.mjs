@@ -142,3 +142,11 @@ test("a suggestion steps aside once its task is open on the same application", (
   assert.equal(rec.recommendNextSteps([stale], now, [task({ application_id: "a2" })]).length, 1);
   assert.equal(rec.recommendNextSteps([stale], now, [task({ title: "Send thank-you" })]).length, 1);
 });
+
+test("day counts follow the owner's local calendar, like due dates", () => {
+  // Late evening locally: the local date decides "today", whatever UTC says.
+  const evening = new Date(2026, 11, 12, 23, 30);
+  assert.equal(rec.daysSince("2026-12-12", evening), 0);
+  assert.equal(rec.daysSince("2026-12-11", evening), 1);
+  assert.equal(rec.dueDateAfter(evening, 0), "2026-12-12");
+});

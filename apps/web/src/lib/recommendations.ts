@@ -22,13 +22,14 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const FOLLOW_UP_AFTER_DAYS = 14;
 
 // daysSince counts whole calendar days between a date-only "YYYY-MM-DD" value
-// and today, both read as UTC midnight so the result does not depend on the
-// browser's zone or DST. Invalid or future dates return null.
+// and the owner's local today, the same calendar dueDateAfter uses. Both dates
+// are placed at UTC midnight only for the arithmetic, so DST changes cannot
+// shift the count. Invalid or future dates return null.
 export function daysSince(dateOnly: string, now: Date): number | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateOnly);
   if (!match) return null;
   const then = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
   if (Number.isNaN(then) || then > today) return null;
   return Math.round((today - then) / DAY_MS);
 }

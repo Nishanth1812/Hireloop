@@ -4,14 +4,15 @@ import type { Application } from "./api";
 // only what was recorded: a rejected application does not reveal whether an
 // interview happened first, so no response or conversion rate is claimed.
 
-// daysAgo counts whole UTC calendar days from a "YYYY-MM-DD" date to today, or
-// null for an invalid or future date. (Libraries here avoid importing each
+// daysAgo counts whole calendar days from a "YYYY-MM-DD" date to the owner's
+// local today, or null for an invalid or future date. Both dates are placed at
+// UTC midnight only for the arithmetic, so DST changes cannot shift the count. (Libraries here avoid importing each
 // other at runtime, so the small helper is kept local.)
 function daysAgo(dateOnly: string, now: Date): number | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateOnly);
   if (!match) return null;
   const then = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
   if (Number.isNaN(then) || then > today) return null;
   return Math.round((today - then) / 86_400_000);
 }
