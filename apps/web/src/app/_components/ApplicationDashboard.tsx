@@ -14,6 +14,7 @@ import { ApplicationList } from "./ApplicationList";
 import { NotificationControl } from "./NotificationControl";
 import { TaskForm } from "./TaskForm";
 import { TodayPanel } from "./TodayPanel";
+import { RecommendationsPanel } from "./RecommendationsPanel";
 import { ThemeControl } from "./ThemeControl";
 import { ForwardingAliasPanel } from "./ForwardingAliasPanel";
 import { EmailIdentityPanel } from "./EmailIdentityPanel";
@@ -274,6 +275,8 @@ export function ApplicationDashboard({
 
       {error && <p className="message error-message" role="alert">{error}</p>}
       {notice && <p className="message success-message" role="status">{notice}</p>}
+
+      <RecommendationsPanel applications={result.items} />
 
       <TodayPanel
         tasks={taskPage.items}
