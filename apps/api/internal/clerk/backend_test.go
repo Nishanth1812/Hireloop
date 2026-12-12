@@ -26,9 +26,9 @@ func newTestBackendClient(t *testing.T, handler http.HandlerFunc) *BackendClient
 
 func backendUserJSON(emails ...backendEmailAddress) []byte {
 	body, err := json.Marshal(map[string]any{
-		"id":                          "user_testuser",
-		"primary_email_address_id":    "em_primary",
-		"email_addresses":             emails,
+		"id":                       "user_testuser",
+		"primary_email_address_id": "em_primary",
+		"email_addresses":          emails,
 	})
 	if err != nil {
 		panic(err)

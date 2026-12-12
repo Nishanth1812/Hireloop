@@ -469,7 +469,7 @@ type previewMatchResponse struct {
 func TestCSVPreviewInvalidRowHasEmptyMatchArray(t *testing.T) {
 	handler, token, _ := csvFakeHandler(t, "user_a", "owner-a", &fakeCSVStore{
 		isolationStore: &isolationStore{owner: "owner-a"},
-		matches: [][]applications.CSVPossibleMatch{nil},
+		matches:        [][]applications.CSVPossibleMatch{nil},
 	})
 	body := csvJSON(t, map[string]any{
 		"delimiter": ",", "content": "company,role,status\n,Engineer,applied",

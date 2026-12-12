@@ -191,15 +191,7 @@ func testHoldoutMeasurements(t *testing.T, parity int) {
 	corpus := loadHoldoutCorpus(t)
 	candidates := make([]Candidate, 0, len(corpus.Candidates))
 	for _, c := range corpus.Candidates {
-		candidates = append(candidates, Candidate{
-			ID:               c.ID,
-			Company:          c.Company,
-			Role:             c.Role,
-			URL:              c.URL,
-			JobID:            c.JobID,
-			ApplicationEmail: c.ApplicationEmail,
-			AppliedOn:        c.AppliedOn,
-		})
+		candidates = append(candidates, Candidate(c))
 	}
 
 	// Fixed capture time, far from every applied-on date, keeps temporal
@@ -219,11 +211,10 @@ func testHoldoutMeasurements(t *testing.T, parity int) {
 	correctEvents, correctDates, measuredDates := 0, 0, 0
 	wrongAppHigh, uncertainAutoHigh, highWithMultiple := 0, 0, 0
 	wrongHighByGroup := map[string]int{}
-	messages := corpus.Messages
+	devMessages, sealedMessages := splitHoldoutMessages(corpus.Messages)
+	messages := sealedMessages
 	if parity == 0 {
-		messages, _ = splitHoldoutMessages(corpus.Messages)
-	} else {
-		_, messages = splitHoldoutMessages(corpus.Messages)
+		messages = devMessages
 	}
 	label := "SEALED"
 	if parity == 0 {

@@ -63,15 +63,7 @@ func TestGoldCorpusMeasurements(t *testing.T) {
 	corpus := loadGoldCorpus(t)
 	candidates := make([]Candidate, 0, len(corpus.Candidates))
 	for _, c := range corpus.Candidates {
-		candidates = append(candidates, Candidate{
-			ID:               c.ID,
-			Company:          c.Company,
-			Role:             c.Role,
-			URL:              c.URL,
-			JobID:            c.JobID,
-			ApplicationEmail: c.ApplicationEmail,
-			AppliedOn:        c.AppliedOn,
-		})
+		candidates = append(candidates, Candidate(c))
 	}
 
 	// Far from the January applied dates so no message earns a weak temporal

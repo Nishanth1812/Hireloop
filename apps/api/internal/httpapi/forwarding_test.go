@@ -47,7 +47,6 @@ func TestForwardSignatureAndReplay(t *testing.T) {
 }
 
 type forwardAliases struct {
-	aliasStore
 	hash string
 }
 

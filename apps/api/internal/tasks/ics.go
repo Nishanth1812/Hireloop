@@ -50,13 +50,12 @@ func ExportIcs(task Task) (string, error) {
 	if !validStatus(task.Status) || !ValidID(task.ID) {
 		return "", ErrInvalid
 	}
-	dtstamp := task.CreatedAt
-	if parsed, err := time.Parse(time.RFC3339, task.CreatedAt); err == nil {
-		// ICS DATE-TIME in UTC uses no separators; RFC 3339 uses them.
-		dtstamp = parsed.UTC().Format("20060102T150405Z")
-	} else {
+	created, err := time.Parse(time.RFC3339, task.CreatedAt)
+	if err != nil {
 		return "", ErrInvalid
 	}
+	// ICS DATE-TIME in UTC uses no separators; RFC 3339 uses them.
+	dtstamp := created.UTC().Format("20060102T150405Z")
 
 	var b strings.Builder
 	b.WriteString("BEGIN:VCALENDAR\r\n")

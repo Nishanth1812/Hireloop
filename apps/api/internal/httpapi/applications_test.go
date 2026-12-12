@@ -81,10 +81,10 @@ func (s *testStore) Create(_ context.Context, userID string, input applications.
 		return applications.Application{}, s.err
 	}
 	a := applications.Application{
-		ID:        s.nextID(),
-		Company:   input.Company,
-		Role:      input.Role,
-		Status:    input.Status,
+		ID:               s.nextID(),
+		Company:          input.Company,
+		Role:             input.Role,
+		Status:           input.Status,
 		Source:           input.Source,
 		Address:          input.Address,
 		URL:              input.URL,

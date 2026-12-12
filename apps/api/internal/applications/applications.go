@@ -638,7 +638,7 @@ type PostgresStore struct {
 }
 
 // applicationColumns is the read projection used by every returning query. New
-// columns read with COALESCE(..., '') so a row written before migrations 005 or
+// columns read with COALESCE(..., ”) so a row written before migrations 005 or
 // 020 still decodes as "not recorded" instead of failing a scan.
 const applicationColumns = `id, company, role, status,
 	COALESCE(source, ''), COALESCE(address, ''), COALESCE(url, ''),

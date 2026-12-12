@@ -3,7 +3,6 @@ package intake
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -96,7 +95,7 @@ type Proposal struct {
 	// store revalidates owner and application before writing the event chain.
 	SupersedesEventID string `json:"supersedes_event_id,omitempty"`
 	CreatedAt         string `json:"created_at"`
-	DecidedAt       string   `json:"decided_at,omitempty"`
+	DecidedAt         string `json:"decided_at,omitempty"`
 }
 
 // ReviewInput is an edit of a proposed review. Pointer fields make "missing"
@@ -193,11 +192,6 @@ func ParseProposalQuery(values url.Values) (ProposalFilter, error) {
 		filter.After = &cursor
 	}
 	return filter, nil
-}
-
-func (f ProposalFilter) filterHash() string {
-	sum := sha256.Sum256([]byte("status=" + f.Status))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 func (f ProposalFilter) encodeCursor(createdAt time.Time, id string) string {
@@ -486,7 +480,7 @@ func findPriorUpdate(ctx context.Context, tx *sql.Tx, owner, applicationID strin
 			  AND p.event_id IS NOT NULL
 			ORDER BY p.decided_at DESC NULLS LAST, p.id DESC LIMIT 1), '')
 		FROM public.tasks t WHERE t.user_id = $1 AND t.application_id = $2
-		  AND t.status = '` + tasks.StatusOpen + `' AND t.due_precision <> '` + tasks.PrecisionNone + `'
+		  AND t.status = '`+tasks.StatusOpen+`' AND t.due_precision <> '`+tasks.PrecisionNone+`'
 		ORDER BY t.created_at DESC, t.id DESC LIMIT 1`, owner, applicationID).
 		Scan(&result.TaskID, &precision, &date, &local, &eventID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1000,7 +994,7 @@ func deadlinePatch(deadline Deadline) tasks.PatchInput {
 func linkedTaskForEvent(ctx context.Context, tx *sql.Tx, owner, applicationID, eventID string) (string, error) {
 	var taskID string
 	err := tx.QueryRowContext(ctx, `SELECT p.task_id::text FROM public.intake_proposals p
-		WHERE p.user_id = $1 AND p.event_id = $2 AND p.status = '` + ProposalApproved + `'
+		WHERE p.user_id = $1 AND p.event_id = $2 AND p.status = '`+ProposalApproved+`'
 		  AND p.task_id IS NOT NULL
 		ORDER BY p.decided_at DESC NULLS LAST, p.id DESC LIMIT 1`, owner, eventID).Scan(&taskID)
 	if errors.Is(err, sql.ErrNoRows) {

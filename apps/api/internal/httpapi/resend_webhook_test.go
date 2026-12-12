@@ -20,8 +20,8 @@ import (
 // fakeWebhookStore implements the notificationSettingsStore surface the
 // webhook route uses.
 type fakeWebhookStore struct {
-	mu     sync.Mutex
-	seen   []string
+	mu      sync.Mutex
+	seen    []string
 	applied map[string]bool
 }
 
