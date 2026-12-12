@@ -8,6 +8,8 @@ import type { Application } from "@/lib/api";
 import { groupByCompany } from "@/lib/recommendations";
 import type { CompanyGroup } from "@/lib/recommendations";
 import { formatDateOnly } from "@/lib/tasks";
+import { InsightsPanel } from "./InsightsPanel";
+import { RecommendationsPanel } from "./RecommendationsPanel";
 import { SignInPanel } from "./SignInPanel";
 import { ThemeControl } from "./ThemeControl";
 
@@ -70,6 +72,8 @@ function CompaniesList({ session }: { session: Session }) {
 
       {applications !== null && (
         <>
+          <RecommendationsPanel applications={applications} scope="all" />
+          <InsightsPanel applications={applications} />
           <div className="field">
             <label htmlFor="company-search">Search companies</label>
             <input id="company-search" type="search" value={query} maxLength={100} onChange={(event) => setQuery(event.target.value)} />

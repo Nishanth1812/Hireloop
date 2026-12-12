@@ -87,3 +87,21 @@ test("shows an alert when the API cannot be read", async () => {
   await flush();
   expect(container.querySelector("[role=alert]")).not.toBeNull();
 });
+
+test("shows whole-account suggestions and a source breakdown above the company list", async () => {
+  globalThis.fetch = async () => Response.json({
+    items: [
+      app("a1", "Acme", "Engineer", "offer", { source: "LinkedIn" }),
+      app("a2", "Beta", "Analyst", "applied", { source: "linkedin" }),
+    ],
+    page_size: 50, total: 2, counts: {}, next_cursor: null,
+  });
+  await act(async () => root.render(<CompaniesView session={session} />));
+  await flush();
+  expect(container.textContent).toContain("Based on all of your applications.");
+  expect(container.textContent).toContain("Decide on the offer for Engineer at Acme");
+  const rows = container.querySelectorAll(".insights-table tbody tr");
+  expect(rows.length).toBe(1);
+  expect(rows[0].textContent).toContain("LinkedIn");
+  expect(rows[0].querySelectorAll("td")[0].textContent).toBe("2");
+});

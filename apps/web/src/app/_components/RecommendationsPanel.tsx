@@ -13,12 +13,14 @@ const PRIORITY_LABEL: Record<RecommendationPriority, string> = {
 
 type Props = {
   applications: Application[];
+  // "page" (default) notes that only the loaded page was considered.
+  scope?: "page" | "all";
 };
 
 // RecommendationsPanel lists suggested next steps for the applications on the
 // current page. It is advisory only: each item names the record it concerns
 // and changes nothing until the owner acts on it in the tracker.
-export function RecommendationsPanel({ applications }: Props) {
+export function RecommendationsPanel({ applications, scope = "page" }: Props) {
   const recommendations = useMemo(() => recommendNextSteps(applications), [applications]);
 
   return (
@@ -42,7 +44,7 @@ export function RecommendationsPanel({ applications }: Props) {
           ))}
         </ul>
       )}
-      <p className="muted recommendation-scope">Based only on the applications loaded on this page.</p>
+      <p className="muted recommendation-scope">{scope === "all" ? "Based on all of your applications." : "Based only on the applications loaded on this page."}</p>
     </section>
   );
 }
