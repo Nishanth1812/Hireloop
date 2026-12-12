@@ -19,6 +19,7 @@ import (
 	"github.com/lib/pq"
 
 	"hireloop/api/internal/applications"
+	"hireloop/api/internal/contacts"
 	"hireloop/api/internal/discovery"
 	"hireloop/api/internal/emailidentities"
 	"hireloop/api/internal/intake"
@@ -37,7 +38,7 @@ import (
 // without storage IDs or hashes and includes verification send timestamps;
 // version 14 adds discovery preferences and saved listing references;
 // version 15 stops exporting the intake evidence message_id and content_hash.
-const ExportSchemaVersion = 15
+const ExportSchemaVersion = 16
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -191,6 +192,7 @@ type Export struct {
 	IntakeProposals        []intake.Proposal              `json:"intake_proposals"`
 	MasterResume           []resume.Master                `json:"master_resume"`
 	ResumeEvidence         []resume.EvidenceItem          `json:"resume_evidence"`
+	ApplicationContacts    []contacts.Contact             `json:"application_contacts"`
 	AIConsents             []resume.ProviderConsent       `json:"ai_consents"`
 	AIBudgets              []resume.AIBudget              `json:"ai_budgets"`
 	DiscoveryPreferences   []discovery.PreferencesExport  `json:"discovery_preferences"`
@@ -306,6 +308,7 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		IntakeProposals:        []intake.Proposal{},
 		MasterResume:           []resume.Master{},
 		ResumeEvidence:         []resume.EvidenceItem{},
+		ApplicationContacts:    []contacts.Contact{},
 		AIConsents:             []resume.ProviderConsent{},
 		AIBudgets:              []resume.AIBudget{},
 		DiscoveryPreferences:   []discovery.PreferencesExport{},
@@ -398,6 +401,10 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		return Export{}, err
 	}
 	export.ResumeEvidence, err = resume.ExportEvidence(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.ApplicationContacts, err = contacts.Export(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}

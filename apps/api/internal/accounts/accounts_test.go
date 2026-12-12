@@ -122,6 +122,9 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string, many
 		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM resume_master WHERE user_id = ANY($1::text[])`, f.owners); err != nil {
 			t.Errorf("cleanup resume master: %v", err)
 		}
+		if _, err := db.ExecContext(cleanupCtx, `DELETE FROM application_contacts WHERE user_id = ANY($1::text[])`, f.owners); err != nil {
+			t.Errorf("cleanup contacts: %v", err)
+		}
 	})
 
 	// Mix both ownership key variants so deletion must erase rows keyed by
@@ -249,6 +252,11 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string, many
 			        'proof.txt', 12, 'text/plain')`, owner, "Item for "+label, "Seeded resume evidence for "+label); err != nil {
 			t.Fatalf("seed resume evidence: %v", err)
 		}
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO application_contacts (user_id, application_id, name, email)
+			VALUES ($1, $2, $3, 'recruiter@example.test')`, owner, f.appID, "Contact for "+label); err != nil {
+			t.Fatalf("seed application contact: %v", err)
+		}
 	}
 	var snapshotID string
 	if err := db.QueryRowContext(ctx, `INSERT INTO resume_job_snapshots (user_id, application_id, source_kind, text, content_hash, char_count) VALUES ($1,$2,'paste','Job',repeat('a',64),3) RETURNING id::text`, f.subject, f.appID).Scan(&snapshotID); err != nil {
@@ -301,6 +309,7 @@ type rowCounts struct {
 	masterResume, resumeEvidence, jobSnapshots                         int
 	aiConsents, aiBudgets, aiCalls, tailoringRequests, suggestions     int
 	suggestionDecisions, tailoredVersions                              int
+	contacts                                                           int
 }
 
 func countRows(t *testing.T, ctx context.Context, db *sql.DB, f fixture) rowCounts {
@@ -335,6 +344,7 @@ func countRows(t *testing.T, ctx context.Context, db *sql.DB, f fixture) rowCoun
 		{`SELECT count(*) FROM resume_tailored_versions WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.tailoredVersions},
 		{`SELECT count(*) FROM resume_master WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.masterResume},
 		{`SELECT count(*) FROM resume_evidence_items WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.resumeEvidence},
+		{`SELECT count(*) FROM application_contacts WHERE user_id = ANY($1::text[])`, []any{f.owners}, &c.contacts},
 	}
 	for _, q := range queries {
 		if err := db.QueryRowContext(ctx, q.query, q.args...).Scan(q.dest); err != nil {
@@ -446,8 +456,11 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 	if decision := request.Suggestions[0].Decision; decision == nil || decision.Decision != "accepted" {
 		t.Fatalf("suggestion decision missing from request export: %+v", request.Suggestions[0])
 	}
-	if export.SchemaVersion != 15 {
-		t.Fatalf("schema version = %d, want 15 (ExportSchemaVersion)", export.SchemaVersion)
+	if export.SchemaVersion != 16 {
+		t.Fatalf("schema version = %d, want 16 (ExportSchemaVersion)", export.SchemaVersion)
+	}
+	if len(export.ApplicationContacts) != len(target.owners) {
+		t.Fatalf("application contacts = %+v, want one per owner-key variant", export.ApplicationContacts)
 	}
 	if len(export.EmailIdentities) != 2 || !export.EmailIdentities[0].Verified || !export.EmailIdentities[1].Verified || len(export.EmailIdentitySends) != 2 {
 		t.Fatalf("email identities = %+v, want both owner-key variants", export.EmailIdentities)

@@ -392,6 +392,9 @@ func eraseOwner(ctx context.Context, tx *sql.Tx, subject, supabaseID string) err
 		// source listing is later removed from the global corpus.
 		{`DELETE FROM discovery_saved_listings WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM discovery_preferences WHERE user_id = ANY($1::text[])`, []any{owners}},
+		// Contacts are third-party personal data the owner typed in; they cascade
+		// with applications but are erased explicitly for every owner-key variant.
+		{`DELETE FROM application_contacts WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM applications WHERE user_id = ANY($1::text[])`, []any{owners}},
 		// CSV import operation records are idempotency keys, not a second copy
 		// of the applications. They are owner-scoped and must be erased with
