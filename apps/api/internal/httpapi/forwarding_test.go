@@ -34,15 +34,54 @@ func TestForwardSignatureAndReplay(t *testing.T) {
 	if v.verify(req, append(body, 'x')) {
 		t.Fatal("tampered body accepted")
 	}
-	if !v.claim(req.Header.Get("X-Hireloop-Timestamp"), body) {
+	if !v.claimHash(forwardedRequestHash(req.Header.Get("X-Hireloop-Timestamp"), body)) {
 		t.Fatal("first delivery rejected")
 	}
-	if v.claim(req.Header.Get("X-Hireloop-Timestamp"), body) {
+	if v.claimHash(forwardedRequestHash(req.Header.Get("X-Hireloop-Timestamp"), body)) {
 		t.Fatal("replay accepted")
 	}
 	now = now.Add(6 * time.Minute)
 	if v.verify(req, body) {
 		t.Fatal("stale signature accepted")
+	}
+}
+
+func TestForwardReplayCacheExpiresAndEvictsOldestWhenFull(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	v := newForwardVerifier(nil, func() time.Time { return now })
+	v.max = 3
+	hash := func(i int) []byte { return forwardedRequestHash(strconv.Itoa(i), nil) }
+	for i := range 3 {
+		if !v.claimHash(hash(i)) {
+			t.Fatalf("claim %d rejected", i)
+		}
+		now = now.Add(time.Second)
+	}
+	// Full: a new claim evicts the oldest instead of being refused.
+	if !v.claimHash(hash(3)) {
+		t.Fatal("a full cache refused a new delivery")
+	}
+	if len(v.seen) != 3 {
+		t.Fatalf("cache holds %d entries, want 3", len(v.seen))
+	}
+	if v.claimHash(hash(2)) || v.claimHash(hash(3)) {
+		t.Fatal("a recent replay was accepted")
+	}
+	if !v.claimHash(hash(0)) {
+		t.Fatal("the evicted oldest claim stayed blocked")
+	}
+	// A released claim can be retried, and its stale queue entry does not
+	// remove the retry's slot when it expires.
+	v.releaseHash(hash(3))
+	if !v.claimHash(hash(3)) {
+		t.Fatal("a released claim could not be retried")
+	}
+	now = now.Add(forwardReplayTTL + time.Second)
+	if !v.claimHash(hash(9)) {
+		t.Fatal("claim after expiry rejected")
+	}
+	if len(v.seen) != 1 {
+		t.Fatalf("expired entries kept: %d", len(v.seen))
 	}
 }
 
