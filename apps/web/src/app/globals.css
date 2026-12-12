@@ -363,3 +363,13 @@ h3 { margin-bottom: 8px; font-size: 1rem; }
 .discovery-confirm p { flex-basis: 100%; margin: 0; font-size: 0.85rem; }
 .discovery-saved { margin: 0; font-size: 0.85rem; font-weight: 700; color: var(--success-ink); }
 .discovery-cta { margin-left: 4px; }
+
+.company-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; }
+.company-card { border: 1px solid var(--line); background: var(--surface); border-radius: 12px; padding: 16px 20px; }
+.company-card h2 { margin: 0 0 4px; font-size: 1.1rem; }
+.company-card ul { margin: 8px 0 0; padding-left: 20px; }
+.recommendation-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.recommendation { display: grid; grid-template-columns: 5rem 1fr; gap: 12px; align-items: start; }
+.recommendation-priority { font-weight: 600; font-size: 0.85rem; text-transform: uppercase; }
+.recommendation-title { margin: 0; font-weight: 600; }
+.recommendation p.muted { margin: 2px 0 0; }

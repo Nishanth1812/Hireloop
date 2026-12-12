@@ -1,0 +1,105 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { SignOutButton, useSession } from "@clerk/nextjs";
+import { listAllApplications, stageLabel } from "@/lib/api";
+import type { Application } from "@/lib/api";
+import { groupByCompany } from "@/lib/recommendations";
+import type { CompanyGroup } from "@/lib/recommendations";
+import { formatDateOnly } from "@/lib/tasks";
+import { SignInPanel } from "./SignInPanel";
+import { ThemeControl } from "./ThemeControl";
+
+type Session = NonNullable<ReturnType<typeof useSession>["session"]>;
+
+export function CompaniesView({ session }: { session: Session | null }) {
+  if (!session) return <SignInPanel />;
+  return <CompaniesList session={session} />;
+}
+
+function CompaniesList({ session }: { session: Session }) {
+  const [applications, setApplications] = useState<Application[] | null>(null);
+  const [error, setError] = useState("");
+  const [query, setQuery] = useState("");
+  const email = session.user?.emailAddresses?.[0]?.emailAddress ?? "";
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await session.getToken();
+        if (!token) throw new Error("Your session could not be verified. Sign in again.");
+        const all = await listAllApplications(token);
+        if (!cancelled) setApplications(all);
+      } catch (caught) {
+        if (!cancelled) setError(caught instanceof Error ? caught.message : "Your companies could not be loaded.");
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [session]);
+
+  const needle = query.trim().toLowerCase();
+  const groups: CompanyGroup[] = applications
+    ? groupByCompany(applications).filter((group) => !needle || group.company.toLowerCase().includes(needle))
+    : [];
+
+  return (
+    <main className="page-shell">
+      <a className="skip-link" href="#main-content">Skip to main content</a>
+      <header className="topbar">
+        <Link className="wordmark" href="/" aria-label="Hireloop home"><span className="brand-mark">H</span>hireloop</Link>
+        <div className="account-menu">
+          <span className="account-email" title={email}>{email}</span>
+          <ThemeControl />
+          <SignOutButton><button className="button quiet" type="button">Sign out</button></SignOutButton>
+        </div>
+      </header>
+
+      <section className="welcome-row" id="main-content" tabIndex={-1}>
+        <div>
+          <p className="eyebrow">Your job search</p>
+          <h1>Companies</h1>
+          <p className="muted">Every application to the same employer in one place, however it was added.</p>
+        </div>
+        <Link className="button quiet" href="/">Back to applications</Link>
+      </section>
+
+      {error && <p className="message error-message" role="alert">{error}</p>}
+      {!error && applications === null && <p className="loading" role="status">Loading your companies…</p>}
+
+      {applications !== null && (
+        <>
+          <div className="field">
+            <label htmlFor="company-search">Search companies</label>
+            <input id="company-search" type="search" value={query} maxLength={100} onChange={(event) => setQuery(event.target.value)} />
+          </div>
+          {groups.length === 0 ? (
+            <p className="muted" role="status">{applications.length === 0 ? "No applications yet." : "No company matches that search."}</p>
+          ) : (
+            <ul className="company-list">
+              {groups.map((group) => (
+                <li key={group.company.toLowerCase()} className="company-card">
+                  <h2>{group.company}</h2>
+                  <p className="muted">
+                    {group.applications.length} {group.applications.length === 1 ? "application" : "applications"}, {group.activeCount} still open
+                  </p>
+                  <ul>
+                    {group.applications.map((application) => (
+                      <li key={application.id}>
+                        <Link href={`/applications/${application.id}`}>{application.role}</Link>
+                        {" "}— {stageLabel(application.status)}
+                        {application.source ? `, via ${application.source}` : ""}
+                        {application.applied_on ? `, applied ${formatDateOnly(application.applied_on)}` : ""}
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </main>
+  );
+}

@@ -135,6 +135,7 @@ export function ApplicationDashboard({
         <div className="account-menu">
           <span className="account-email" title={email}>{email}</span>
           <ThemeControl />
+          <Link className="button quiet" href="/companies">Companies</Link>
           <SignOutButton><button className="button quiet" type="button">Sign out</button></SignOutButton>
         </div>
       </header>

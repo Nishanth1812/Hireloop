@@ -1,0 +1,89 @@
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import React, { act } from "react";
+import { Window } from "happy-dom";
+
+const browser = new Window({ url: "http://localhost:3000" });
+globalThis.window = browser;
+globalThis.document = browser.document;
+globalThis.localStorage = browser.localStorage;
+globalThis.HTMLElement = browser.HTMLElement;
+globalThis.Event = browser.Event;
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+mock.module("@clerk/nextjs", () => ({
+  useSession: () => ({ isLoaded: true, session: null }),
+  SignOutButton: ({ children }) => <div>{children}</div>,
+}));
+mock.module("next/link", () => ({
+  __esModule: true,
+  default: ({ children, href, ...props }) => <a href={href} {...props}>{children}</a>,
+}));
+
+const { createRoot } = await import("react-dom/client");
+const { CompaniesView } = await import("./CompaniesView");
+const originalFetch = globalThis.fetch;
+let root, container;
+
+const app = (id, company, role, status, extra = {}) => ({
+  id, company, role, status, source: "", address: "", url: "", channel: "", job_id: "",
+  applied_on: "", application_email: "", notes: "", ...extra,
+});
+const session = { getToken: async () => "tok", user: { emailAddresses: [{ emailAddress: "me@example.test" }] } };
+
+beforeEach(() => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  globalThis.fetch = originalFetch;
+});
+
+async function flush() {
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+}
+
+test("groups applications by company across sources and links each to its detail page", async () => {
+  globalThis.fetch = async () => Response.json({
+    items: [
+      app("a1", "Acme", "Engineer", "applied", { source: "LinkedIn", applied_on: "2026-11-01" }),
+      app("a2", "acme", "Designer", "rejected", { source: "Referral" }),
+      app("a3", "Beta", "Analyst", "saved"),
+    ],
+    page_size: 50, total: 3, counts: {}, next_cursor: null,
+  });
+  await act(async () => root.render(<CompaniesView session={session} />));
+  await flush();
+  const cards = container.querySelectorAll(".company-card");
+  expect(cards.length).toBe(2);
+  expect(cards[0].textContent).toContain("2 applications, 1 still open");
+  expect(cards[0].textContent).toContain("via LinkedIn");
+  expect(cards[0].textContent).toContain("via Referral");
+  expect(cards[0].querySelector("a").getAttribute("href")).toBe("/applications/a1");
+});
+
+test("search narrows the list and an unreadable account shows an error", async () => {
+  globalThis.fetch = async () => Response.json({
+    items: [app("a1", "Acme", "Engineer", "applied"), app("a3", "Beta", "Analyst", "saved")],
+    page_size: 50, total: 2, counts: {}, next_cursor: null,
+  });
+  await act(async () => root.render(<CompaniesView session={session} />));
+  await flush();
+  const input = container.querySelector("#company-search");
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(browser.HTMLInputElement.prototype, "value").set;
+    setter.call(input, "bet");
+    input.dispatchEvent(new browser.Event("input", { bubbles: true }));
+  });
+  expect(container.querySelectorAll(".company-card").length).toBe(1);
+  expect(container.querySelector(".company-card h2").textContent).toBe("Beta");
+});
+
+test("shows an alert when the API cannot be read", async () => {
+  globalThis.fetch = async () => new Response("{}", { status: 503 });
+  await act(async () => root.render(<CompaniesView session={session} />));
+  await flush();
+  expect(container.querySelector("[role=alert]")).not.toBeNull();
+});
