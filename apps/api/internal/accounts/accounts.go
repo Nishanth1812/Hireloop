@@ -251,6 +251,34 @@ func (s *Store) Status(ctx context.Context, subject string) (Status, error) {
 	return Status(state), nil
 }
 
+// Gate answers the two questions every authenticated request asks, in one
+// query: the subject's tombstone state and the Supabase owner it is bound to.
+// bound is false for a Clerk subject with no identity mapping, which owns its
+// records by subject. Any database problem is returned so callers fail closed.
+func (s *Store) Gate(ctx context.Context, subject string) (state Status, owner string, bound bool, err error) {
+	subject = strings.TrimSpace(subject)
+	if subject == "" {
+		return "", "", false, errors.New("accounts: subject required")
+	}
+	if s == nil || s.DB == nil {
+		return "", "", false, errors.New("accounts: store unavailable")
+	}
+	var deletion, identity sql.NullString
+	err = s.DB.QueryRowContext(ctx, `
+		SELECT d.state, i.supabase_user_id::text
+		FROM (VALUES ($1::text)) AS s(subject)
+		LEFT JOIN account_deletions d ON d.clerk_subject = s.subject
+		LEFT JOIN public.user_identities i ON i.clerk_subject = s.subject`, subject).Scan(&deletion, &identity)
+	if err != nil {
+		return "", "", false, err
+	}
+	state = StatusActive
+	if deletion.Valid {
+		state = Status(deletion.String)
+	}
+	return state, identity.String, identity.Valid, nil
+}
+
 // Export reads one consistent REPEATABLE READ snapshot and returns every
 // owner-scoped row. It deliberately does not reuse paginated list endpoints.
 func (s *Store) Export(ctx context.Context, subject string) (Export, error) {

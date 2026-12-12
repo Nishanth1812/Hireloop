@@ -598,6 +598,41 @@ func TestExportSnapshotIncludesAllOwnerRows(t *testing.T) {
 	}
 }
 
+func TestGateReportsStateAndOwnerInOneLookup(t *testing.T) {
+	db := testDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	store := &Store{DB: db}
+
+	bound := seedOwner(t, ctx, db, "gate_bound", false)
+	state, owner, isBound, err := store.Gate(ctx, bound.subject)
+	if err != nil || state != StatusActive || !isBound || owner != bound.supabaseID {
+		t.Fatalf("bound Gate = %q %q %v %v", state, owner, isBound, err)
+	}
+
+	fresh := "clerk_gate_new_" + time.Now().UTC().Format(time.RFC3339Nano)
+	state, owner, isBound, err = store.Gate(ctx, fresh)
+	if err != nil || state != StatusActive || isBound || owner != "" {
+		t.Fatalf("unbound Gate = %q %q %v %v", state, owner, isBound, err)
+	}
+
+	if _, err := store.Delete(ctx, bound.subject); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	want, err := store.Status(ctx, bound.subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, _, _, err = store.Gate(ctx, bound.subject)
+	if err != nil || state != want || state == StatusActive {
+		t.Fatalf("deleted Gate state = %q (Status %q), %v", state, want, err)
+	}
+
+	if _, _, _, err := store.Gate(ctx, "  "); err == nil {
+		t.Fatal("blank subject accepted")
+	}
+}
+
 func TestExportEmptyAccountIsValid(t *testing.T) {
 	db := testDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

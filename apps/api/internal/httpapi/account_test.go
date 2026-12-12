@@ -251,3 +251,57 @@ func TestDeletedClerkSubjectRejected(t *testing.T) {
 		}
 	})
 }
+
+// gatedLifecycle answers the tombstone and identity questions together, as
+// accounts.Store does, and records that the mapper was never needed.
+type gatedLifecycle struct {
+	fakeLifecycle
+	owners map[string]string
+	gates  int
+}
+
+func (g *gatedLifecycle) Gate(_ context.Context, subject string) (accounts.Status, string, bool, error) {
+	g.gates++
+	state, err := g.Status(context.Background(), subject)
+	if err != nil {
+		return "", "", false, err
+	}
+	owner, bound := g.owners[subject]
+	return state, owner, bound, nil
+}
+
+type failingMapper struct{}
+
+func (failingMapper) Resolve(context.Context, string) (string, bool, error) {
+	return "", false, errors.New("mapper must not be called when the store gates")
+}
+
+func TestCombinedGateAuthenticatesWithOneLookup(t *testing.T) {
+	now := time.Now()
+	token, key := signTestRS256(t, now, map[string]any{"sub": "user_g"}, "kid-1")
+	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid-1": &key.PublicKey})
+	verifier.SetNow(func() time.Time { return now })
+	serve := func(life *gatedLifecycle, owner string) int {
+		handler := NewHandlerWithAccount(verifier, failingMapper{}, &isolationStore{owner: owner}, nil, nil, nil, life, &fakeDeleter{}, nil)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, "/api/applications", token, ""))
+		return response.Code
+	}
+
+	bound := &gatedLifecycle{owners: map[string]string{"user_g": "owner-g"}}
+	if code := serve(bound, "owner-g"); code != http.StatusOK || bound.gates != 1 {
+		t.Fatalf("bound owner = %d after %d gate lookups", code, bound.gates)
+	}
+	// An unbound subject owns its records by subject.
+	if code := serve(&gatedLifecycle{}, "user_g"); code != http.StatusOK {
+		t.Fatalf("unbound subject = %d", code)
+	}
+	deleted := &gatedLifecycle{fakeLifecycle: fakeLifecycle{statuses: map[string]accounts.Status{"user_g": accounts.StatusPending}}}
+	if code := serve(deleted, "user_g"); code != http.StatusForbidden {
+		t.Fatalf("tombstoned subject = %d, want 403", code)
+	}
+	broken := &gatedLifecycle{fakeLifecycle: fakeLifecycle{statusErr: errors.New("db down")}}
+	if code := serve(broken, "user_g"); code != http.StatusServiceUnavailable {
+		t.Fatalf("gate failure = %d, want 503", code)
+	}
+}

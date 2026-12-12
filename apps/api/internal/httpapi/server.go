@@ -43,6 +43,12 @@ type emailIdentityService interface {
 	Verify(context.Context, string, string, string) (emailidentities.Identity, error)
 }
 
+// accountGate is the optional one-query form of the tombstone check plus the
+// identity lookup. accounts.Store implements it.
+type accountGate interface {
+	Gate(ctx context.Context, subject string) (state accounts.Status, owner string, bound bool, err error)
+}
+
 type user struct {
 	ID string `json:"id"`
 	// Subject is the verified Clerk subject. It is the only owner id the
@@ -176,6 +182,24 @@ func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identi
 				}
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return user{}, false
+			}
+			// A store that can answer both questions at once saves a round
+			// trip on every request; the checks and failure modes are the same.
+			if gate, ok := accountStore.(accountGate); ok {
+				state, bound, found, err := gate.Gate(r.Context(), cu.ID)
+				if err != nil {
+					http.Error(w, "authentication unavailable", http.StatusServiceUnavailable)
+					return user{}, false
+				}
+				if state == accounts.StatusPending || state == accounts.StatusCompleted {
+					http.Error(w, "account is deleted", http.StatusForbidden)
+					return user{}, false
+				}
+				owner := cu.ID
+				if found {
+					owner = bound
+				}
+				return user{ID: owner, Subject: cu.ID, Email: cu.Email}, true
 			}
 			// A tombstone blocks every protected route, including a JWT that
 			// was issued before deletion. If the lifecycle state cannot be
