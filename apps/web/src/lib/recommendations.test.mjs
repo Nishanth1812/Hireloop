@@ -108,3 +108,25 @@ test("different roles at one company are not flagged as duplicates", () => {
   );
   assert.equal(out.some((r) => r.id.startsWith("duplicate:")), false);
 });
+
+test("follow-up, offer and interview suggestions carry a one-click task; housekeeping ones do not", () => {
+  const out = rec.recommendNextSteps(
+    [
+      app({ id: "a1", applied_on: "2026-11-20" }),
+      app({ id: "a2", company: "Beta", status: "offer" }),
+      app({ id: "a3", company: "Gamma", status: "interviewing" }),
+      app({ id: "a4", company: "Delta", applied_on: "" }),
+    ],
+    now,
+  );
+  const byId = Object.fromEntries(out.map((r) => [r.id, r]));
+  assert.deepEqual(byId["follow-up:a1"].task, { title: "Follow up: Engineer at Acme", dueInDays: 2 });
+  assert.equal(byId["offer:a2"].task.dueInDays, 3);
+  assert.equal(byId["prep:a3"].task.dueInDays, 2);
+  assert.equal(byId["date:a4"].task, null);
+});
+
+test("dueDateAfter adds calendar days across month ends in local time", () => {
+  assert.equal(rec.dueDateAfter(new Date(2026, 11, 30, 23, 30), 2), "2027-01-01");
+  assert.equal(rec.dueDateAfter(new Date(2026, 1, 27, 8, 0), 2), "2026-03-01");
+});

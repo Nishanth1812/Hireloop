@@ -12,7 +12,11 @@ export type Recommendation = {
   applicationId: string | null;
   title: string;
   reason: string;
+  // A task the owner can add with one click; null when none is suggested.
+  task: SuggestedTask | null;
 };
+
+export type SuggestedTask = { title: string; dueInDays: number };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FOLLOW_UP_AFTER_DAYS = 14;
@@ -59,6 +63,14 @@ export function groupByCompany(applications: Application[]): CompanyGroup[] {
   return [...groups.values()].sort((a, b) => b.applications.length - a.applications.length || a.company.localeCompare(b.company));
 }
 
+// dueDateAfter returns the local calendar date `days` days after `now` as a
+// date-only "YYYY-MM-DD" value, matching how date-only deadlines are stored.
+export function dueDateAfter(now: Date, days: number): string {
+  const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 const PRIORITY_RANK: Record<RecommendationPriority, number> = { high: 0, medium: 1, low: 2 };
 
 // recommendNextSteps returns the actions most worth taking now, highest
@@ -76,6 +88,7 @@ export function recommendNextSteps(applications: Application[], now: Date = new 
         applicationId: application.id,
         title: `Decide on the offer for ${label}`,
         reason: "An open offer is time-sensitive. Record the deadline as a task so it is not missed.",
+        task: { title: `Decide on the offer: ${label}`, dueInDays: 3 },
       });
     }
 
@@ -86,6 +99,7 @@ export function recommendNextSteps(applications: Application[], now: Date = new 
         applicationId: application.id,
         title: `Prepare for ${label}`,
         reason: "You are interviewing here. Tailor the résumé for this role and add the interview date as a task.",
+        task: { title: `Prepare for the interview: ${label}`, dueInDays: 2 },
       });
     }
 
@@ -97,6 +111,7 @@ export function recommendNextSteps(applications: Application[], now: Date = new 
           applicationId: application.id,
           title: `Add the application date for ${label}`,
           reason: "Without a date the follow-up reminder cannot be scheduled.",
+          task: null,
         });
       } else {
         const days = daysSince(application.applied_on, now);
@@ -107,6 +122,7 @@ export function recommendNextSteps(applications: Application[], now: Date = new 
             applicationId: application.id,
             title: `Follow up on ${label}`,
             reason: `Applied ${days} days ago with no recorded response.`,
+            task: { title: `Follow up: ${label}`, dueInDays: 2 },
           });
         }
       }
@@ -119,6 +135,7 @@ export function recommendNextSteps(applications: Application[], now: Date = new 
         applicationId: application.id,
         title: `Save the posting link for ${label}`,
         reason: "A saved role without a link or job ID is hard to find again.",
+          task: null,
       });
     }
 
@@ -130,6 +147,7 @@ export function recommendNextSteps(applications: Application[], now: Date = new 
           applicationId: application.id,
           title: `Record the posting for ${label}`,
           reason: "Keeping the link or job ID lets you check the listing later.",
+          task: null,
         });
       }
     }
@@ -147,6 +165,7 @@ export function recommendNextSteps(applications: Application[], now: Date = new 
         applicationId: null,
         title: `Check for duplicate applications at ${group.company}`,
         reason: `${open.length} open records share the same role name. Merge them or confirm they are separate.`,
+        task: null,
       });
     }
   }

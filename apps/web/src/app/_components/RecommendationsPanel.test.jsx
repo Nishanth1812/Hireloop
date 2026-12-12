@@ -45,3 +45,48 @@ test("shows an empty state when nothing needs attention", async () => {
   expect(container.textContent).toContain("Nothing needs attention right now.");
   expect(container.querySelectorAll(".recommendation").length).toBe(0);
 });
+
+test("adds a date-only task on the right application and reports it", async () => {
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (path, options = {}) => {
+    calls.push({ path: String(path), options });
+    return Response.json({ id: "t1" }, { status: 201 });
+  };
+  let refreshed = 0;
+  try {
+    await act(async () => root.render(
+      <RecommendationsPanel applications={[app()]} getToken={async () => "tok"} onTaskCreated={() => { refreshed += 1; }} />,
+    ));
+    const button = container.querySelector("button");
+    expect(button.getAttribute("aria-label")).toBe("Add task: Decide on the offer: Engineer at Acme");
+    await act(async () => { button.click(); });
+    expect(calls.length).toBe(1);
+    expect(calls[0].path).toBe("/api/tasks");
+    expect(calls[0].options.headers.Authorization).toBe("Bearer tok");
+    const body = JSON.parse(calls[0].options.body);
+    expect(body.application_id).toBe("a1");
+    expect(body.due_precision).toBe("date");
+    expect(body.due_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(refreshed).toBe(1);
+    expect(container.querySelector("button")).toBeNull();
+    expect(container.textContent).toContain("Task added");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("shows no task button without a token provider and an alert when creation fails", async () => {
+  await act(async () => root.render(<RecommendationsPanel applications={[app()]} />));
+  expect(container.querySelector("button")).toBeNull();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("{}", { status: 503 });
+  try {
+    await act(async () => root.render(<RecommendationsPanel applications={[app()]} getToken={async () => "tok"} />));
+    await act(async () => { container.querySelector("button").click(); });
+    expect(container.querySelector("[role=alert]")).not.toBeNull();
+    expect(container.querySelector("button")).not.toBeNull();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

@@ -72,7 +72,11 @@ function CompaniesList({ session }: { session: Session }) {
 
       {applications !== null && (
         <>
-          <RecommendationsPanel applications={applications} scope="all" />
+          <RecommendationsPanel applications={applications} scope="all" getToken={async () => {
+            const token = await session.getToken();
+            if (!token) throw new Error("Your session could not be verified. Sign in again.");
+            return token;
+          }} />
           <InsightsPanel applications={applications} />
           <div className="field">
             <label htmlFor="company-search">Search companies</label>
