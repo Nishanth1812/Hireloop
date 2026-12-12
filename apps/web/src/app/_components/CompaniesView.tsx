@@ -23,6 +23,7 @@ export function CompaniesView({ session }: { session: Session | null }) {
 function CompaniesList({ session }: { session: Session }) {
   const [applications, setApplications] = useState<Application[] | null>(null);
   const [contacts, setContacts] = useState<Contact[]>([]);
+  const [contactsTruncated, setContactsTruncated] = useState(false);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const email = session.user?.emailAddresses?.[0]?.emailAddress ?? "";
@@ -36,10 +37,11 @@ function CompaniesList({ session }: { session: Session }) {
         const all = await listAllApplications(token);
         // Contacts only add detail, so a failure to read them leaves the
         // company list intact.
-        const people = await listAllContacts(token).catch(() => []);
+        const people = await listAllContacts(token).catch(() => ({ items: [], truncated: false }));
         if (!cancelled) {
           setApplications(all);
-          setContacts(people);
+          setContacts(people.items);
+          setContactsTruncated(people.truncated);
         }
       } catch (caught) {
         if (!cancelled) setError(caught instanceof Error ? caught.message : "Your companies could not be loaded.");
@@ -96,6 +98,9 @@ function CompaniesList({ session }: { session: Session }) {
         <>
           <RecommendationsPanel applications={applications} scope="all" getToken={getToken} />
           <InsightsPanel applications={applications} />
+          {contactsTruncated && (
+            <p className="muted" role="status">Only your first 2,000 contacts are shown here. Open an application to see all of its contacts.</p>
+          )}
           <div className="field">
             <label htmlFor="company-search">Search companies</label>
             <input id="company-search" type="search" value={query} maxLength={100} onChange={(event) => setQuery(event.target.value)} />

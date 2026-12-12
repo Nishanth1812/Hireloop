@@ -65,15 +65,16 @@ func registerContactRoutes(mux *http.ServeMux, authenticate func(http.ResponseWr
 			http.Error(w, "contacts unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		items, err := store.ListAll(r.Context(), u.ID)
+		items, truncated, err := store.ListAll(r.Context(), u.ID)
 		if err != nil {
 			contactFailure(w, err)
 			return
 		}
 		writeJSONNoStore(w, http.StatusOK, struct {
-			Items []contacts.Contact `json:"items"`
-			Count int                `json:"count"`
-		}{Items: items, Count: len(items)})
+			Items     []contacts.Contact `json:"items"`
+			Count     int                `json:"count"`
+			Truncated bool               `json:"truncated"`
+		}{Items: items, Count: len(items), Truncated: truncated})
 	})
 	mux.HandleFunc("PATCH /api/contacts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		u, ok := authenticate(w, r)

@@ -71,8 +71,10 @@ type Store interface {
 	Create(ctx context.Context, owner, applicationID string, in Input) (Contact, error)
 	List(ctx context.Context, owner, applicationID string) ([]Contact, error)
 	// ListAll returns up to MaxListAll of the owner's contacts across every
-	// application, oldest first, for views that group by company.
-	ListAll(ctx context.Context, owner string) ([]Contact, error)
+	// application, oldest first, for views that group by company. truncated
+	// reports that more exist, so a caller never mistakes the cap for the
+	// whole list.
+	ListAll(ctx context.Context, owner string) (items []Contact, truncated bool, err error)
 	Update(ctx context.Context, owner, id string, patch Patch) (Contact, error)
 	Delete(ctx context.Context, owner, id string) error
 }
@@ -198,23 +200,34 @@ func (s PostgresStore) List(ctx context.Context, owner, applicationID string) ([
 	return out, rows.Err()
 }
 
-func (s PostgresStore) ListAll(ctx context.Context, owner string) ([]Contact, error) {
+// listAllLimit is MaxListAll; tests lower it to exercise truncation.
+var listAllLimit = MaxListAll
+
+func (s PostgresStore) ListAll(ctx context.Context, owner string) ([]Contact, bool, error) {
+	limit := listAllLimit
+	// One extra row tells a full page apart from a truncated one.
 	rows, err := s.DB.QueryContext(ctx,
 		`SELECT `+columns+` FROM public.application_contacts WHERE user_id = $1 ORDER BY created_at, id LIMIT $2`,
-		owner, MaxListAll)
+		owner, limit+1)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
 	out := []Contact{}
 	for rows.Next() {
 		c, err := scan(rows)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	if len(out) > limit {
+		return out[:limit], true, nil
+	}
+	return out, false, nil
 }
 
 func (s PostgresStore) Update(ctx context.Context, owner, id string, patch Patch) (Contact, error) {

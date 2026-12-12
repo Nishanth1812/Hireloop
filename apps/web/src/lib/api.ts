@@ -348,10 +348,14 @@ export async function listContacts(token: string, applicationId: string): Promis
 
 // listAllContacts reads every contact the owner has recorded, across all
 // applications, for views that group by company.
-export function listAllContacts(token: string): Promise<Contact[]> {
+// ContactList is every contact the API returned. truncated means the account
+// has more than the API's whole-account cap, so the list is not complete.
+export type ContactList = { items: Contact[]; truncated: boolean };
+
+export function listAllContacts(token: string): Promise<ContactList> {
   return cachedAccountRead("contacts", token, async () => {
-    const page = await request<{ items: Contact[] }>("/api/contacts", token);
-    return page.items;
+    const page = await request<{ items: Contact[]; truncated?: boolean }>("/api/contacts", token);
+    return { items: page.items, truncated: page.truncated === true };
   });
 }
 

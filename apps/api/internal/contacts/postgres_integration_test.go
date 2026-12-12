@@ -173,8 +173,15 @@ func TestPostgresListAllReturnsOnlyTheOwnersContactsAcrossApplications(t *testin
 	if _, err := store.Create(ctx, other, newApplication(t, db, other), Input{Name: "Theirs"}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := store.ListAll(ctx, owner)
-	if err != nil || len(got) != 2 || got[0].Name != "First" || got[1].Name != "Second" {
-		t.Fatalf("ListAll = %+v, %v", got, err)
+	got, truncated, err := store.ListAll(ctx, owner)
+	if err != nil || truncated || len(got) != 2 || got[0].Name != "First" || got[1].Name != "Second" {
+		t.Fatalf("ListAll = %+v, %v, %v", got, truncated, err)
+	}
+
+	listAllLimit = 1
+	t.Cleanup(func() { listAllLimit = MaxListAll })
+	got, truncated, err = store.ListAll(ctx, owner)
+	if err != nil || !truncated || len(got) != 1 || got[0].Name != "First" {
+		t.Fatalf("capped ListAll = %+v, %v, %v", got, truncated, err)
 	}
 }

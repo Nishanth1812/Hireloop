@@ -147,3 +147,13 @@ test("lists each application's contacts under its company and survives a contact
   expect(container.querySelector(".company-contact")).toBeNull();
   expect(container.querySelector("[role=alert]")).toBeNull();
 });
+
+test("says when the contact list was capped by the API", async () => {
+  const items = [app("a1", "Acme", "Engineer", "applied")];
+  globalThis.fetch = async (path) => String(path).startsWith("/api/contacts")
+    ? Response.json({ count: 0, items: [], truncated: true })
+    : Response.json({ items, page_size: 50, total: 1, counts: {}, next_cursor: null });
+  await act(async () => root.render(<CompaniesView session={session} />));
+  await flush();
+  expect(container.textContent).toContain("Only your first 2,000 contacts are shown here.");
+});

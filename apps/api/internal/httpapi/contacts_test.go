@@ -16,11 +16,12 @@ import (
 const contactAppID = "11111111-1111-4111-8111-111111111111"
 
 type fakeContactStore struct {
-	owners []string
-	err    error
-	item   contacts.Contact
-	in     contacts.Input
-	patch  contacts.Patch
+	owners    []string
+	err       error
+	item      contacts.Contact
+	in        contacts.Input
+	patch     contacts.Patch
+	truncated bool
 }
 
 func (f *fakeContactStore) Create(_ context.Context, owner, _ string, in contacts.Input) (contacts.Contact, error) {
@@ -32,9 +33,9 @@ func (f *fakeContactStore) List(_ context.Context, owner, _ string) ([]contacts.
 	f.owners = append(f.owners, owner)
 	return []contacts.Contact{f.item}, f.err
 }
-func (f *fakeContactStore) ListAll(_ context.Context, owner string) ([]contacts.Contact, error) {
+func (f *fakeContactStore) ListAll(_ context.Context, owner string) ([]contacts.Contact, bool, error) {
 	f.owners = append(f.owners, owner)
-	return []contacts.Contact{f.item}, f.err
+	return []contacts.Contact{f.item}, f.truncated, f.err
 }
 func (f *fakeContactStore) Update(_ context.Context, owner, _ string, p contacts.Patch) (contacts.Contact, error) {
 	f.owners = append(f.owners, owner)
@@ -101,7 +102,7 @@ func TestContactRoutesUseTheVerifiedOwnerAndMapErrors(t *testing.T) {
 		t.Fatalf("list = %d %q", list.Code, list.Body.String())
 	}
 	all := contactDo(h, http.MethodGet, "/api/contacts", token, "")
-	if all.Code != http.StatusOK || !strings.Contains(all.Body.String(), `"count":1`) {
+	if all.Code != http.StatusOK || !strings.Contains(all.Body.String(), `"count":1`) || !strings.Contains(all.Body.String(), `"truncated":false`) {
 		t.Fatalf("list all = %d %q", all.Code, all.Body.String())
 	}
 	if got := contactDo(h, http.MethodPatch, "/api/contacts/"+contactAppID, token, `{"title":"Recruiter"}`).Code; got != http.StatusOK || *store.patch.Title != "Recruiter" {
