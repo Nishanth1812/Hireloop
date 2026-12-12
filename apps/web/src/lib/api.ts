@@ -218,14 +218,39 @@ export function toChannel(value: string): Application["channel"] {
 // next_cursor; null (or omitted) requests the first page. Filters are sent
 // together with the cursor so the API can reject a token minted for a
 // different filter set instead of silently skipping rows.
-export function listApplications(token: string, filters: ApplicationFilters, cursor: string | null = null): Promise<ApplicationPage> {
+export function listApplications(token: string, filters: ApplicationFilters, cursor: string | null = null, pageSize?: number): Promise<ApplicationPage> {
   const params = new URLSearchParams();
   if (cursor) params.set("cursor", cursor);
+  if (pageSize) params.set("page_size", String(pageSize));
   if (filters.q.trim()) params.set("q", filters.q.trim());
   if (filters.status) params.set("status", filters.status);
   if (filters.channel) params.set("channel", filters.channel);
   const query = params.toString();
   return request(`/api/applications${query ? `?${query}` : ""}`, token);
+}
+
+const ALL_APPLICATIONS_PAGE_SIZE = 50;
+// shortcut: cap whole-account reads at 40 pages (2,000 applications); raise it if a real account exceeds that.
+const ALL_APPLICATIONS_MAX_PAGES = 40;
+
+// listAllApplications walks every page of the caller's applications for views
+// that group across the whole account. It stops with an error rather than
+// returning a silently partial list when the API repeats a cursor or exceeds
+// the page cap.
+export async function listAllApplications(token: string): Promise<Application[]> {
+  const filters: ApplicationFilters = { q: "", status: "", channel: "" };
+  const collected: Application[] = [];
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  for (let page = 0; page < ALL_APPLICATIONS_MAX_PAGES; page += 1) {
+    const result: ApplicationPage = await listApplications(token, filters, cursor, ALL_APPLICATIONS_PAGE_SIZE);
+    collected.push(...result.items);
+    if (!result.next_cursor) return collected;
+    if (seen.has(result.next_cursor)) throw new Error("Your applications could not be read completely: the API repeated a page cursor.");
+    seen.add(result.next_cursor);
+    cursor = result.next_cursor;
+  }
+  throw new Error(`Your applications could not be read completely: more than ${ALL_APPLICATIONS_MAX_PAGES} pages.`);
 }
 
 export function createApplication(token: string, input: ApplicationInput): Promise<Application> {

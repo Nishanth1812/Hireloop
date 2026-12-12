@@ -1095,3 +1095,33 @@ test("bounded résumé inputs are rejected before any request", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("listAllApplications follows cursors at the maximum page size and joins every page", async () => {
+  const originalFetch = globalThis.fetch;
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(url);
+    const cursor = new URL(url, "http://localhost").searchParams.get("cursor");
+    if (!cursor) return Response.json(page({ items: [{ id: "a1" }], next_cursor: "c1" }));
+    if (cursor === "c1") return Response.json(page({ items: [{ id: "a2" }], next_cursor: "c2" }));
+    return Response.json(page({ items: [{ id: "a3" }], next_cursor: null }));
+  };
+  try {
+    const all = await api.listAllApplications("access-token");
+    assert.deepEqual(all.map((a) => a.id), ["a1", "a2", "a3"]);
+    assert.equal(urls.length, 3);
+    for (const url of urls) assert.equal(new URL(url, "http://localhost").searchParams.get("page_size"), "50");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("listAllApplications refuses a repeated cursor instead of returning a partial list", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json(page({ items: [{ id: "a1" }], next_cursor: "same" }));
+  try {
+    await assert.rejects(api.listAllApplications("access-token"), /repeated a page cursor/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
