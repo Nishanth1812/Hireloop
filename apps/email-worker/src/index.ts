@@ -1,6 +1,9 @@
 import PostalMime from "postal-mime";
 
-const MAX_RAW_BYTES = 100 * 1024;
+// Real recruiter emails carry HTML, inline logos and tracking images, so the
+// raw MIME message is often several hundred KiB. Only the extracted text is
+// forwarded, and that keeps the API's 100 KiB limit.
+const MAX_RAW_BYTES = 5 * 1024 * 1024;
 const MAX_CONTENT_BYTES = 100 * 1024;
 const RECIPIENT = /^f1-[a-z2-7]{52}@[a-z0-9.-]+$/i;
 
@@ -35,7 +38,7 @@ async function readBounded(stream: ReadableStream<Uint8Array>): Promise<Uint8Arr
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_RAW_BYTES) throw new Error("Email exceeds the 100 KiB limit.");
+      if (size > MAX_RAW_BYTES) throw new Error("Email exceeds the 5 MiB limit.");
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
@@ -50,8 +53,22 @@ function decodeSecret(value: string): Uint8Array {
   return Uint8Array.from(binary, (char) => char.charCodeAt(0));
 }
 
-async function sign(secret: Uint8Array, timestamp: string, body: Uint8Array): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", secret, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+// The HMAC key is imported once per secret and reused for the life of the
+// isolate instead of on every message.
+const signingKeys = new Map<string, Promise<CryptoKey>>();
+
+function signingKey(encodedSecret: string, secret: Uint8Array): Promise<CryptoKey> {
+  let key = signingKeys.get(encodedSecret);
+  if (!key) {
+    key = crypto.subtle.importKey("raw", secret, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    // A failed import must not stay cached.
+    key.catch(() => signingKeys.delete(encodedSecret));
+    signingKeys.set(encodedSecret, key);
+  }
+  return key;
+}
+
+async function sign(key: CryptoKey, timestamp: string, body: Uint8Array): Promise<string> {
   const prefix = new TextEncoder().encode(`${timestamp}.`);
   const message = new Uint8Array(prefix.length + body.length);
   message.set(prefix); message.set(body, prefix.length);
@@ -89,7 +106,7 @@ export async function forwardEmail(message: EmailMessage, env: Env, fetcher: typ
     const response = await fetcher(new URL("/internal/intake/email", apiURL), {
       method: "POST",
       redirect: "error",
-      headers: { "Content-Type": "application/json", "X-Hireloop-Timestamp": timestamp, "X-Hireloop-Signature": await sign(secret, timestamp, body) },
+      headers: { "Content-Type": "application/json", "X-Hireloop-Timestamp": timestamp, "X-Hireloop-Signature": await sign(await signingKey(env.HIRELOOP_FORWARDING_SECRET, secret), timestamp, body) },
       body,
     });
     if (!response.ok) throw new Error(`Hireloop rejected forwarded email (${response.status}).`);

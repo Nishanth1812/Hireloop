@@ -39,9 +39,9 @@ test("posts signed plain text and omits attachment bytes and markup", async () =
 });
 
 test("rejects oversized mail and API failures", async () => {
-  const tooLarge = email("x".repeat(100 * 1024 + 1));
-  await expect(forwardEmail(tooLarge.message, env)).rejects.toThrow(/100 KiB/);
-  expect(tooLarge.rejected()).toMatch(/100 KiB/);
+  const tooLarge = email("x".repeat(5 * 1024 * 1024 + 1));
+  await expect(forwardEmail(tooLarge.message, env)).rejects.toThrow(/5 MiB/);
+  expect(tooLarge.rejected()).toMatch(/5 MiB/);
   const failed = email("From: test@example.test\r\nContent-Type: text/plain\r\n\r\nHello");
   await expect(forwardEmail(failed.message, env, async () => new Response(null, { status: 503 }))).rejects.toThrow(/503/);
   expect(failed.rejected()).toMatch(/503/);
@@ -56,4 +56,28 @@ test("rejects an API URL without HTTPS before forwarding mail", async () => {
   })).rejects.toThrow(/HTTPS/);
   expect(input.rejected()).toMatch(/HTTPS/);
   expect(requests).toBe(0);
+});
+
+test("accepts a large HTML email and forwards only its bounded text", async () => {
+  // About 400 KiB of markup and inline image data, typical of recruiter mail.
+  const inlineImage = "A".repeat(400 * 1024);
+  const input = email([
+    "From: recruiter@example.test", "Subject: Next steps", "MIME-Version: 1.0",
+    'Content-Type: multipart/related; boundary="b"', "", "--b", "Content-Type: text/html; charset=utf-8", "",
+    "<html><body><p>Your interview is on 3 January.</p></body></html>",
+    "--b", "Content-Type: image/png", "Content-Transfer-Encoding: base64", "Content-ID: <logo>", "", inlineImage, "--b--", "",
+  ].join("\r\n"));
+  let body = "";
+  await forwardEmail(input.message, env, async (url, init) => {
+    body = await new Request(url, init).text();
+    return new Response(null, { status: 201 });
+  });
+  expect(input.rejected()).toBe("");
+  expect(JSON.parse(body).content).toContain("Your interview is on 3 January.");
+  expect(body).not.toContain(inlineImage.slice(0, 100));
+});
+
+test("rejects forwarded text over 100 KiB even when the raw size is allowed", async () => {
+  const input = email(`From: a@example.test\r\nContent-Type: text/plain\r\n\r\n${"word ".repeat(30 * 1024)}`);
+  await expect(forwardEmail(input.message, env, async () => new Response(null, { status: 201 }))).rejects.toThrow(/text exceeds the 100 KiB/);
 });

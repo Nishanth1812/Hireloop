@@ -1,6 +1,6 @@
 # Hireloop email forwarding worker
 
-This Cloudflare Email Worker parses bounded MIME mail, sends only plain text and selected message headers to Hireloop, and signs the exact JSON bytes with HMAC-SHA256. Attachments are omitted. The API validates the alias and creates reviewable evidence; it never applies an update automatically.
+This Cloudflare Email Worker parses MIME mail up to 5 MiB, sends only plain text (at most 100 KiB) and selected message headers to Hireloop, and signs the exact JSON bytes with HMAC-SHA256. Attachments are omitted. The API validates the alias and creates reviewable evidence; it never applies an update automatically.
 
 ## Configuration
 
