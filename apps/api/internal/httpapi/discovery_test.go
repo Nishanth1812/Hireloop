@@ -64,7 +64,7 @@ func discoveryHTTPHandler(t *testing.T, store discovery.Store) (http.Handler, st
 	verifier.SetNow(func() time.Time { return now })
 	mapper := testMapper{bindings: map[string]string{"discovery_user": "owner-discovery"}}
 	handler := newHandlerWithProvider(verifier, mapper, &isolationStore{owner: "owner-discovery"}, nil, nil, nil, nil, nil, nil,
-		defaultIntakePolicy(), nil, nil, nil, nil, nil, store)
+		defaultIntakePolicy(), nil, nil, nil, nil, nil, store, nil)
 	return handler, token
 }
 

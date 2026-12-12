@@ -52,7 +52,7 @@ func TestEmailIdentityRoutesUseVerifiedSessionOwner(t *testing.T) {
 	}}
 	mapper := testMapper{bindings: map[string]string{"clerk-email-owner": "bound-account-owner"}}
 	handler := newHandlerWithProvider(verifier, mapper, &isolationStore{}, nil, nil, nil,
-		nil, nil, nil, IntakePolicy{}, nil, nil, nil, service, nil, nil)
+		nil, nil, nil, IntakePolicy{}, nil, nil, nil, service, nil, nil, nil)
 
 	unauthorized := httptest.NewRecorder()
 	handler.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, "/api/account/email-identities", nil))

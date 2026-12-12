@@ -12,6 +12,7 @@ import (
 	"hireloop/api/internal/accounts"
 	"hireloop/api/internal/applications"
 	"hireloop/api/internal/clerk"
+	"hireloop/api/internal/contacts"
 	"hireloop/api/internal/discovery"
 	"hireloop/api/internal/emailidentities"
 	"hireloop/api/internal/identities"
@@ -96,8 +97,8 @@ func NewHandlerWithForwarding(clerkVerifier *clerk.Verifier, identityMapper iden
 
 // NewHandlerWithForwardingAndTailoring adds the explicitly configured local
 // provider to the production handler. A nil provider keeps generation closed.
-func NewHandlerWithForwardingAndTailoring(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, policy IntakePolicy, resumeStore resumeStore, aliases aliasStore, domain string, secrets []string, provider resume.Provider, emailIdentities emailIdentityService, jobFetcher *resume.JobFetcher, discoveryStore discovery.Store) http.Handler {
-	return newHandlerWithProvider(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, resumeStore, newForwarding(aliases, domain, secrets), provider, emailIdentities, jobFetcher, discoveryStore)
+func NewHandlerWithForwardingAndTailoring(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, policy IntakePolicy, resumeStore resumeStore, aliases aliasStore, domain string, secrets []string, provider resume.Provider, emailIdentities emailIdentityService, jobFetcher *resume.JobFetcher, discoveryStore discovery.Store, contactStore contacts.Store) http.Handler {
+	return newHandlerWithProvider(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, resumeStore, newForwarding(aliases, domain, secrets), provider, emailIdentities, jobFetcher, discoveryStore, contactStore)
 }
 
 func NewHandlerWithTasks(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier) http.Handler {
@@ -122,10 +123,10 @@ func NewHandlerWithIntakePolicy(clerkVerifier *clerk.Verifier, identityMapper id
 }
 
 func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, intakePolicy IntakePolicy, resumeStore resumeStore, forward *forwarding) http.Handler {
-	return newHandlerWithProvider(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, intakePolicy, resumeStore, forward, nil, nil, nil, nil)
+	return newHandlerWithProvider(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, intakePolicy, resumeStore, forward, nil, nil, nil, nil, nil)
 }
 
-func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, intakePolicy IntakePolicy, resumeStore resumeStore, forward *forwarding, provider resume.Provider, emailIdentities emailIdentityService, jobFetcher *resume.JobFetcher, discoveryStore discovery.Store) http.Handler {
+func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, intakePolicy IntakePolicy, resumeStore resumeStore, forward *forwarding, provider resume.Provider, emailIdentities emailIdentityService, jobFetcher *resume.JobFetcher, discoveryStore discovery.Store, contactStore contacts.Store) http.Handler {
 	// The CSV slice needs the concrete match/confirm methods. Read-only
 	// preview degrades to no matches when a simple test store is supplied;
 	// confirmation fails closed with 503.
@@ -207,6 +208,7 @@ func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identi
 		return user{}, false
 	}
 	registerDiscoveryRoutes(mux, authenticate, discoveryStore)
+	registerContactRoutes(mux, authenticate, contactStore)
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
 		u, ok := authenticate(w, r)
 		if !ok {
