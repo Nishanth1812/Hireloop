@@ -28,12 +28,18 @@ export type JobMatch = {
 
 // termsOf splits text into lowercase terms, keeping the punctuation that is
 // part of a technology name (c++, c#, node.js, .net) and dropping sentence dots.
+// Letters from any script count, so "résumé" or "Müller" stay whole words. A
+// single letter is kept only when written as the capital language names "C"
+// or "R", so the "r" in a stray fragment never reads as a skill.
 export function termsOf(text: string): string[] {
   const out: string[] = [];
-  for (const raw of text.toLowerCase().match(/[a-z.][a-z0-9+#.]*/g) ?? []) {
-    let term = raw.replace(/\.+$/, "");
+  for (const raw of text.match(/[\p{L}.][\p{L}\p{N}+#.]*/gu) ?? []) {
+    let term = raw.replace(/\.+$/, "").toLocaleLowerCase();
     if (term !== ".net") term = term.replace(/^\.+/, "");
-    if (term.length < 2 && term !== "c" && term !== "r") continue;
+    if ([...term].length < 2) {
+      const bare = raw.replace(/\.+$/, "");
+      if (bare !== "C" && bare !== "R") continue;
+    }
     out.push(term);
   }
   return out;
