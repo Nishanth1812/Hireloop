@@ -22,6 +22,8 @@ const (
 	MaxNotes = 1000
 	// MaxPerApplication bounds how many contacts one application can hold.
 	MaxPerApplication = 20
+	// MaxListAll bounds the whole-account read.
+	MaxListAll = 2000
 )
 
 var (
@@ -68,6 +70,9 @@ func (p Patch) Empty() bool {
 type Store interface {
 	Create(ctx context.Context, owner, applicationID string, in Input) (Contact, error)
 	List(ctx context.Context, owner, applicationID string) ([]Contact, error)
+	// ListAll returns up to MaxListAll of the owner's contacts across every
+	// application, oldest first, for views that group by company.
+	ListAll(ctx context.Context, owner string) ([]Contact, error)
 	Update(ctx context.Context, owner, id string, patch Patch) (Contact, error)
 	Delete(ctx context.Context, owner, id string) error
 }
@@ -178,6 +183,25 @@ func (s PostgresStore) List(ctx context.Context, owner, applicationID string) ([
 		`SELECT `+columns+` FROM public.application_contacts
 		 WHERE application_id = $1::uuid AND user_id = $2 ORDER BY created_at, id`,
 		applicationID, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Contact{}
+	for rows.Next() {
+		c, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s PostgresStore) ListAll(ctx context.Context, owner string) ([]Contact, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT `+columns+` FROM public.application_contacts WHERE user_id = $1 ORDER BY created_at, id LIMIT $2`,
+		owner, MaxListAll)
 	if err != nil {
 		return nil, err
 	}

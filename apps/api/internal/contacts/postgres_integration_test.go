@@ -161,3 +161,20 @@ func TestPostgresExportIncludesOnlyRequestedOwners(t *testing.T) {
 		t.Fatalf("export = %+v, %v", got, err)
 	}
 }
+
+func TestPostgresListAllReturnsOnlyTheOwnersContactsAcrossApplications(t *testing.T) {
+	store, db, owner, other := openStore(t)
+	ctx := context.Background()
+	for _, name := range []string{"First", "Second"} {
+		if _, err := store.Create(ctx, owner, newApplication(t, db, owner), Input{Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.Create(ctx, other, newApplication(t, db, other), Input{Name: "Theirs"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.ListAll(ctx, owner)
+	if err != nil || len(got) != 2 || got[0].Name != "First" || got[1].Name != "Second" {
+		t.Fatalf("ListAll = %+v, %v", got, err)
+	}
+}

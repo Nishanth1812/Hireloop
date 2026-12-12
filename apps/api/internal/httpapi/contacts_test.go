@@ -32,6 +32,10 @@ func (f *fakeContactStore) List(_ context.Context, owner, _ string) ([]contacts.
 	f.owners = append(f.owners, owner)
 	return []contacts.Contact{f.item}, f.err
 }
+func (f *fakeContactStore) ListAll(_ context.Context, owner string) ([]contacts.Contact, error) {
+	f.owners = append(f.owners, owner)
+	return []contacts.Contact{f.item}, f.err
+}
 func (f *fakeContactStore) Update(_ context.Context, owner, _ string, p contacts.Patch) (contacts.Contact, error) {
 	f.owners = append(f.owners, owner)
 	f.patch = p
@@ -71,6 +75,7 @@ func TestContactRoutesRequireAuthenticationAndAStore(t *testing.T) {
 	for _, route := range []struct{ method, path, body string }{
 		{http.MethodPost, "/api/applications/" + contactAppID + "/contacts", `{"name":"Sam"}`},
 		{http.MethodGet, "/api/applications/" + contactAppID + "/contacts", ""},
+		{http.MethodGet, "/api/contacts", ""},
 		{http.MethodPatch, "/api/contacts/" + contactAppID, `{"name":"Sam"}`},
 		{http.MethodDelete, "/api/contacts/" + contactAppID, ""},
 	} {
@@ -94,6 +99,10 @@ func TestContactRoutesUseTheVerifiedOwnerAndMapErrors(t *testing.T) {
 	list := contactDo(h, http.MethodGet, "/api/applications/"+contactAppID+"/contacts", token, "")
 	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), `"count":1`) {
 		t.Fatalf("list = %d %q", list.Code, list.Body.String())
+	}
+	all := contactDo(h, http.MethodGet, "/api/contacts", token, "")
+	if all.Code != http.StatusOK || !strings.Contains(all.Body.String(), `"count":1`) {
+		t.Fatalf("list all = %d %q", all.Code, all.Body.String())
 	}
 	if got := contactDo(h, http.MethodPatch, "/api/contacts/"+contactAppID, token, `{"title":"Recruiter"}`).Code; got != http.StatusOK || *store.patch.Title != "Recruiter" {
 		t.Fatalf("patch = %d", got)

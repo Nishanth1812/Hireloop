@@ -56,6 +56,25 @@ func registerContactRoutes(mux *http.ServeMux, authenticate func(http.ResponseWr
 			Count int                `json:"count"`
 		}{Items: items, Count: len(items)})
 	})
+	mux.HandleFunc("GET /api/contacts", func(w http.ResponseWriter, r *http.Request) {
+		u, ok := authenticate(w, r)
+		if !ok {
+			return
+		}
+		if store == nil {
+			http.Error(w, "contacts unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		items, err := store.ListAll(r.Context(), u.ID)
+		if err != nil {
+			contactFailure(w, err)
+			return
+		}
+		writeJSONNoStore(w, http.StatusOK, struct {
+			Items []contacts.Contact `json:"items"`
+			Count int                `json:"count"`
+		}{Items: items, Count: len(items)})
+	})
 	mux.HandleFunc("PATCH /api/contacts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		u, ok := authenticate(w, r)
 		if !ok {
