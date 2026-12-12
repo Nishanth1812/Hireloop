@@ -120,3 +120,26 @@ test("shows each application's notes under the company without exposing empty on
   expect(notes.length).toBe(1);
   expect(notes[0].textContent).toContain("Recruiter: Sam");
 });
+
+test("lists each application's contacts under its company and survives a contacts failure", async () => {
+  const items = [app("a1", "Acme", "Engineer", "applied")];
+  globalThis.fetch = async (path) => String(path).startsWith("/api/contacts")
+    ? Response.json({ count: 1, items: [{ id: "c1", application_id: "a1", name: "Sam Rivera", title: "Recruiter", email: "sam@acme.test", link: "", notes: "" }] })
+    : Response.json({ items, page_size: 50, total: 1, counts: {}, next_cursor: null });
+  await act(async () => root.render(<CompaniesView session={session} />));
+  await flush();
+  const contact = container.querySelector(".company-contact");
+  expect(contact.textContent).toContain("Sam Rivera (Recruiter)");
+  expect(contact.querySelector("a").getAttribute("href")).toBe("mailto:sam@acme.test");
+
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  globalThis.fetch = async (path) => String(path).startsWith("/api/contacts")
+    ? new Response("{}", { status: 503 })
+    : Response.json({ items, page_size: 50, total: 1, counts: {}, next_cursor: null });
+  await act(async () => root.render(<CompaniesView session={session} />));
+  await flush();
+  expect(container.querySelectorAll(".company-card").length).toBe(1);
+  expect(container.querySelector(".company-contact")).toBeNull();
+  expect(container.querySelector("[role=alert]")).toBeNull();
+});

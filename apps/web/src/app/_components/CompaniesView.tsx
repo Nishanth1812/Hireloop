@@ -3,8 +3,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { SignOutButton, useSession } from "@clerk/nextjs";
-import { listAllApplications, stageLabel } from "@/lib/api";
-import type { Application } from "@/lib/api";
+import { listAllApplications, listAllContacts, stageLabel } from "@/lib/api";
+import type { Application, Contact } from "@/lib/api";
 import { groupByCompany } from "@/lib/recommendations";
 import type { CompanyGroup } from "@/lib/recommendations";
 import { formatDateOnly } from "@/lib/tasks";
@@ -22,6 +22,7 @@ export function CompaniesView({ session }: { session: Session | null }) {
 
 function CompaniesList({ session }: { session: Session }) {
   const [applications, setApplications] = useState<Application[] | null>(null);
+  const [contacts, setContacts] = useState<Contact[]>([]);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const email = session.user?.emailAddresses?.[0]?.emailAddress ?? "";
@@ -33,7 +34,13 @@ function CompaniesList({ session }: { session: Session }) {
         const token = await session.getToken();
         if (!token) throw new Error("Your session could not be verified. Sign in again.");
         const all = await listAllApplications(token);
-        if (!cancelled) setApplications(all);
+        // Contacts only add detail, so a failure to read them leaves the
+        // company list intact.
+        const people = await listAllContacts(token).catch(() => []);
+        if (!cancelled) {
+          setApplications(all);
+          setContacts(people);
+        }
       } catch (caught) {
         if (!cancelled) setError(caught instanceof Error ? caught.message : "Your companies could not be loaded.");
       }
@@ -41,6 +48,10 @@ function CompaniesList({ session }: { session: Session }) {
     return () => { cancelled = true; };
   }, [session]);
 
+  const contactsByApplication = new Map<string, Contact[]>();
+  for (const contact of contacts) {
+    contactsByApplication.set(contact.application_id, [...(contactsByApplication.get(contact.application_id) ?? []), contact]);
+  }
   const needle = query.trim().toLowerCase();
   const groups: CompanyGroup[] = applications
     ? groupByCompany(applications).filter((group) => !needle || group.company.toLowerCase().includes(needle))
@@ -99,6 +110,12 @@ function CompaniesList({ session }: { session: Session }) {
                         {" "}— {stageLabel(application.status)}
                         {application.source ? `, via ${application.source}` : ""}
                         {application.applied_on ? `, applied ${formatDateOnly(application.applied_on)}` : ""}
+                        {(contactsByApplication.get(application.id) ?? []).map((contact) => (
+                          <p key={contact.id} className="company-contact">
+                            Contact: {contact.name}{contact.title ? ` (${contact.title})` : ""}
+                            {contact.email && <>{" · "}<a href={`mailto:${contact.email}`}>{contact.email}</a></>}
+                          </p>
+                        ))}
                         {application.notes && (
                           <details className="company-notes">
                             <summary>Notes</summary>

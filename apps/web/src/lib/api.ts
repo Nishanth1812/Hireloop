@@ -294,6 +294,13 @@ export async function listContacts(token: string, applicationId: string): Promis
   return page.items;
 }
 
+// listAllContacts reads every contact the owner has recorded, across all
+// applications, for views that group by company.
+export async function listAllContacts(token: string): Promise<Contact[]> {
+  const page = await request<{ items: Contact[] }>("/api/contacts", token);
+  return page.items;
+}
+
 export function createContact(token: string, applicationId: string, input: ContactInput): Promise<Contact> {
   return request(`/api/applications/${encodeURIComponent(applicationId)}/contacts`, token, {
     method: "POST",
