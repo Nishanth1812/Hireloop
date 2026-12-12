@@ -3,6 +3,7 @@ package reminders
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"log"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"hireloop/api/internal/monitoring"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func TestBackoffDoublesAndCaps(t *testing.T) {
@@ -197,5 +200,65 @@ func TestConfigNormalizesDefaults(t *testing.T) {
 		cfg.MaxRetries != 5 || cfg.BackoffBase != 30*time.Second ||
 		cfg.BackoffMax != 5*time.Minute || cfg.BatchSize != 25 {
 		t.Fatalf("normalized config = %+v", cfg)
+	}
+}
+
+func TestNextPollDelayBacksOffWhenIdleAndResetsOnWork(t *testing.T) {
+	cfg := Config{PollInterval: time.Second, IdleMaxInterval: 8 * time.Second, BatchSize: 25}
+	steps := []struct {
+		current time.Duration
+		claimed int
+		failed  bool
+		want    time.Duration
+	}{
+		{time.Second, 0, false, 2 * time.Second},
+		{2 * time.Second, 0, false, 4 * time.Second},
+		{4 * time.Second, 0, false, 8 * time.Second},
+		{8 * time.Second, 0, false, 8 * time.Second},
+		{8 * time.Second, 3, false, time.Second},
+		{time.Second, 25, false, 0},
+		{0, 0, false, time.Second},
+		{time.Second, 25, true, 2 * time.Second},
+	}
+	for i, step := range steps {
+		if got := nextPollDelay(step.current, step.claimed, step.failed, cfg); got != step.want {
+			t.Errorf("step %d: nextPollDelay(%v, %d, %v) = %v, want %v", i, step.current, step.claimed, step.failed, got, step.want)
+		}
+	}
+}
+
+func TestWorkerKeepsRunningWhenPollsFail(t *testing.T) {
+	// Port 1 refuses connections, so every claim fails like a database outage.
+	db, err := sql.Open("pgx", "postgres://postgres@127.0.0.1:1/none?sslmode=disable&connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	before, _ := monitoring.Snapshot()
+	w := NewWorker(&Store{DB: db}, Config{
+		Dispatcher:      &fakeDispatcher{},
+		PollInterval:    time.Millisecond,
+		IdleMaxInterval: 20 * time.Millisecond,
+		CleanupInterval: time.Hour,
+		DeletionRetry:   func(context.Context) (int, error) { return 0, nil },
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if err := w.Run(ctx); err != nil {
+		t.Fatalf("Run returned %v; a failed poll must not stop the worker", err)
+	}
+	after, _ := monitoring.Snapshot()
+	if failed := after["reminder_poll_failed"] - before["reminder_poll_failed"]; failed < 2 {
+		t.Fatalf("poll failures counted = %d, want repeated retries", failed)
+	}
+	if w.Alive() {
+		t.Fatal("a worker whose polls all fail must not report itself alive")
+	}
+	if strings.Contains(output.String(), "127.0.0.1") {
+		t.Fatalf("poll failure log leaked connection details: %q", output.String())
 	}
 }
