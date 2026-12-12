@@ -5,15 +5,17 @@ import {
   createJobSnapshot, createJobSnapshotFromSavedURL, createTailoredVersion, createTailoringEstimate, decideTailoringSuggestion,
   downloadTailoredMarkdown, downloadTailoredPDF, generateTailoring, getAIBudget, getResumeMaster, getTailoringProviders,
   listTailoredVersions, listTailoringRequests, setAIBudget, setTailoringConsent,
-  type AIBudget, type TailoredVersion, type TailoringEstimate, type TailoringProvider,
+  type AIBudget, type ResumeSections, type TailoredVersion, type TailoringEstimate, type TailoringProvider,
   type TailoringRequest, type TailoringSuggestion,
 } from "@/lib/api";
+import { matchJobToResume } from "@/lib/jobMatch";
 
 export function TailoringPanel({ applicationId, getToken }: { applicationId: string; getToken: () => Promise<string> }) {
   const [provider, setProvider] = useState<TailoringProvider | null>(null);
   const [jobFetchEnabled, setJobFetchEnabled] = useState(false);
   const [budget, setBudget] = useState<AIBudget | null>(null);
   const [masterUpdatedAt, setMasterUpdatedAt] = useState("");
+  const [masterSections, setMasterSections] = useState<ResumeSections | null>(null);
   const [versions, setVersions] = useState<TailoredVersion[]>([]);
   const [requests, setRequests] = useState<TailoringRequest[]>([]);
   const [jobText, setJobText] = useState("");
@@ -38,6 +40,7 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
     setBudget(nextBudget);
     setBudgetDraft(String(nextBudget.limit_units));
     setMasterUpdatedAt(master?.updated_at ?? "");
+    setMasterSections(master?.sections ?? null);
     setRequests(nextRequests.items);
     setVersions(nextVersions.items);
   }, [applicationId, getToken]);
@@ -52,6 +55,7 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
     return () => { cancelled = true; };
   }, [reload]);
 
+  const jobMatch = masterSections && jobText.trim() ? matchJobToResume(jobText, masterSections) : null;
   const operation = provider?.operations.find((item) => item.operation === "tailor_resume");
   const estimatedCost = estimate?.units ?? Number.POSITIVE_INFINITY;
   const canGenerate = !!provider?.available && !!operation?.enabled && !!estimate && !!snapshotId &&
@@ -141,6 +145,15 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
     {!masterUpdatedAt && <p className="message" role="status">Save a master résumé before creating a tailoring estimate.</p>}
     <label htmlFor="tailoring-job-text">Paste job description</label>
     <textarea id="tailoring-job-text" rows={8} maxLength={262144} value={jobText} onChange={(event) => { setJobText(event.target.value); setEstimate(null); setSnapshotId(""); }} placeholder="Paste the job description here." />
+    {jobMatch && <div className="message job-match" aria-live="polite">
+      <h4>Keyword match (checked in your browser)</h4>
+      {jobMatch.percent === null ? <p>No distinctive keywords were found in this text.</p> : <>
+        <p><strong>{jobMatch.percent}%</strong> of this posting&apos;s top keywords already appear in your master résumé.</p>
+        <p>Found: {jobMatch.matched.length ? jobMatch.matched.join(", ") : "none"}</p>
+        <p>Not found: {jobMatch.missing.length ? jobMatch.missing.join(", ") : "none"}</p>
+        <p className="muted">This is a reading aid, not a hiring prediction. Add a missing keyword only if it is true for you.</p>
+      </>}
+    </div>}
     <button className="button primary" type="button" disabled={busy || !provider?.available || !operation?.enabled || !masterUpdatedAt || !jobText.trim()} onClick={() => void estimateCost()}>Get cost estimate</button>
     {jobFetchEnabled ? <div className="resume-actions">
       <label><input id="tailoring-url-confirm" type="checkbox" checked={confirmURLFetch} disabled={busy} onChange={(event) => setConfirmURLFetch(event.target.checked)} /> I confirm Hireloop may fetch the posting link saved to this application and save its text as a private snapshot.</label>
