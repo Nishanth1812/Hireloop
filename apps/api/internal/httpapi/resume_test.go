@@ -129,7 +129,7 @@ func resumeHandler(t *testing.T, store resumeStore) (http.Handler, string) {
 	verifier.SetNow(func() time.Time { return now })
 	owner := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 	mapper := testMapper{bindings: map[string]string{"user_clerk_resume": owner}}
-	handler := NewHandlerWithResume(verifier, mapper, nil, nil, nil, nil, nil, nil, nil, defaultIntakePolicy(), store)
+	handler := New(Deps{Clerk: verifier, Identities: mapper, Resume: store})
 	return handler, token
 }
 

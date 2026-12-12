@@ -63,8 +63,7 @@ func discoveryHTTPHandler(t *testing.T, store discovery.Store) (http.Handler, st
 	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"discovery-key": &key.PublicKey})
 	verifier.SetNow(func() time.Time { return now })
 	mapper := testMapper{bindings: map[string]string{"discovery_user": "owner-discovery"}}
-	handler := newHandlerWithProvider(verifier, mapper, &isolationStore{owner: "owner-discovery"}, nil, nil, nil, nil, nil, nil,
-		defaultIntakePolicy(), nil, nil, nil, nil, nil, store, nil)
+	handler := New(Deps{Clerk: verifier, Identities: mapper, Applications: &isolationStore{owner: "owner-discovery"}, Discovery: store})
 	return handler, token
 }
 

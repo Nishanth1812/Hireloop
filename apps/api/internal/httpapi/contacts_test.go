@@ -54,8 +54,7 @@ func contactHandler(t *testing.T, store contacts.Store) (http.Handler, string) {
 	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"contact-key": &key.PublicKey})
 	verifier.SetNow(func() time.Time { return now })
 	mapper := testMapper{bindings: map[string]string{"contact_user": "owner-contact"}}
-	return newHandlerWithProvider(verifier, mapper, &isolationStore{owner: "owner-contact"}, nil, nil, nil, nil, nil, nil,
-		defaultIntakePolicy(), nil, nil, nil, nil, nil, nil, store), token
+	return New(Deps{Clerk: verifier, Identities: mapper, Applications: &isolationStore{owner: "owner-contact"}, Contacts: store}), token
 }
 
 func contactDo(h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {

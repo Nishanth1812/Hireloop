@@ -86,7 +86,7 @@ func accountHandler(t *testing.T, subject, owner string, life accounts.Lifecycle
 	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid-1": &key.PublicKey})
 	verifier.SetNow(func() time.Time { return now })
 	mapper := testMapper{bindings: map[string]string{subject: owner}}
-	handler := NewHandlerWithAccount(verifier, mapper, &isolationStore{owner: owner}, nil, nil, nil, life, deleter, nil)
+	handler := New(Deps{Clerk: verifier, Identities: mapper, Applications: &isolationStore{owner: owner}, Accounts: life, ClerkDeleter: deleter})
 	return handler, token
 }
 
@@ -282,7 +282,7 @@ func TestCombinedGateAuthenticatesWithOneLookup(t *testing.T) {
 	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid-1": &key.PublicKey})
 	verifier.SetNow(func() time.Time { return now })
 	serve := func(life *gatedLifecycle, owner string) int {
-		handler := NewHandlerWithAccount(verifier, failingMapper{}, &isolationStore{owner: owner}, nil, nil, nil, life, &fakeDeleter{}, nil)
+		handler := New(Deps{Clerk: verifier, Identities: failingMapper{}, Applications: &isolationStore{owner: owner}, Accounts: life, ClerkDeleter: &fakeDeleter{}})
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, authenticatedRequest(http.MethodGet, "/api/applications", token, ""))
 		return response.Code

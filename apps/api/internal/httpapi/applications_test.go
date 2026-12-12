@@ -54,7 +54,7 @@ func TestAuthenticationFailsClosedWithoutClerk(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 	r.Header.Set("Authorization", "Bearer token")
 	w := httptest.NewRecorder()
-	NewHandler(nil, nil, nil).ServeHTTP(w, r)
+	New(Deps{}).ServeHTTP(w, r)
 	if w.Code != http.StatusServiceUnavailable || !bytes.Contains(w.Body.Bytes(), []byte("authentication unavailable")) {
 		t.Fatalf("status = %d body = %q, want 503 authentication unavailable", w.Code, w.Body.String())
 	}
@@ -344,7 +344,7 @@ func clerkStore(t *testing.T, bindings map[string]string) (*testStore, http.Hand
 	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid": &key.PublicKey})
 	verifier.SetNow(func() time.Time { return now })
 	store := newTestStore()
-	return store, NewHandler(verifier, testMapper{bindings: bindings}, store), token
+	return store, New(Deps{Clerk: verifier, Identities: testMapper{bindings: bindings}, Applications: store}), token
 }
 
 // clerkStoreTwoOwners builds a signed handler with two distinct owners so the
@@ -361,9 +361,9 @@ func clerkStoreTwoOwners(t *testing.T) (*testStore, http.Handler, string, string
 	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid": &key.PublicKey})
 	verifier.SetNow(func() time.Time { return now })
 	store := newTestStore()
-	handler := NewHandler(verifier, testMapper{bindings: map[string]string{
+	handler := New(Deps{Clerk: verifier, Identities: testMapper{bindings: map[string]string{
 		"clerk-a": "owner-a", "clerk-b": "owner-b",
-	}}, store)
+	}}, Applications: store})
 	return store, handler, tokenA, tokenB
 }
 
@@ -544,7 +544,7 @@ func TestApplicationsRequireClerkAndEnforceOwnerIsolation(t *testing.T) {
 	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid": &key.PublicKey})
 	verifier.SetNow(func() time.Time { return now })
 	store := newTestStore()
-	handler := NewHandler(verifier, testMapper{bindings: map[string]string{"clerk-a": "owner-a", "clerk-b": "owner-b"}}, store)
+	handler := New(Deps{Clerk: verifier, Identities: testMapper{bindings: map[string]string{"clerk-a": "owner-a", "clerk-b": "owner-b"}}, Applications: store})
 	request := func(method, token, body, path string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 		if token != "" {
@@ -1032,7 +1032,7 @@ func TestApplicationListPageIsOwnerScoped(t *testing.T) {
 	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid": &key.PublicKey})
 	verifier.SetNow(func() time.Time { return now })
 	store := newTestStore()
-	handler := NewHandler(verifier, testMapper{bindings: map[string]string{"clerk-a": "owner-a", "clerk-b": "owner-b"}}, store)
+	handler := New(Deps{Clerk: verifier, Identities: testMapper{bindings: map[string]string{"clerk-a": "owner-a", "clerk-b": "owner-b"}}, Applications: store})
 	request := func(token, path string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, path, nil)
 		r.Header.Set("Authorization", "Bearer "+token)
@@ -1097,7 +1097,7 @@ func TestApplicationHTTPRejectsMalformedAndOversizedRequests(t *testing.T) {
 	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid": &key.PublicKey})
 	verifier.SetNow(func() time.Time { return now })
 	store := newTestStore()
-	handler := NewHandler(verifier, testMapper{bindings: map[string]string{"clerk-a": "owner-a"}}, store)
+	handler := New(Deps{Clerk: verifier, Identities: testMapper{bindings: map[string]string{"clerk-a": "owner-a"}}, Applications: store})
 	request := func(auth, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, "/api/applications", bytes.NewBufferString(body))
 		if auth != "" {

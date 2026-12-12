@@ -437,7 +437,7 @@ func csvFakeHandler(t *testing.T, subject, owner string, csvStore *fakeCSVStore)
 		csvStore = &fakeCSVStore{isolationStore: &isolationStore{owner: owner}}
 	}
 	mapper := testMapper{bindings: map[string]string{subject: owner}}
-	return NewHandler(verifier, mapper, csvStore), token, csvStore
+	return New(Deps{Clerk: verifier, Identities: mapper, Applications: csvStore}), token, csvStore
 }
 
 func confirmBody(t *testing.T, opID, content, delimiter string, selected []int, acks []applications.CSVImportDecision, extra map[string]any) string {
@@ -773,7 +773,7 @@ func TestCSVConfirmUsesVerifiedOwnerNotRequestBody(t *testing.T) {
 	verifier.SetNow(func() time.Time { return now })
 	fake := &fakeCSVStore{isolationStore: &isolationStore{owner: "owner-b"}}
 	mapper := testMapper{bindings: map[string]string{"user_clerk_b": "owner-b"}}
-	handler := NewHandler(verifier, mapper, fake)
+	handler := New(Deps{Clerk: verifier, Identities: mapper, Applications: fake})
 	res := requireAuth(t, handler, http.MethodPost, confirmPath, token, confirmBody(
 		t, "00000000-0000-0000-0000-000000000005", "company,role,status\nAcme,Engineer,applied", ",", []int{2}, nil, nil,
 	))

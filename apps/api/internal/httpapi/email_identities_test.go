@@ -51,8 +51,7 @@ func TestEmailIdentityRoutesUseVerifiedSessionOwner(t *testing.T) {
 		ID: "00000000-0000-0000-0000-000000000031", CreatedAt: now.UTC(),
 	}}
 	mapper := testMapper{bindings: map[string]string{"clerk-email-owner": "bound-account-owner"}}
-	handler := newHandlerWithProvider(verifier, mapper, &isolationStore{}, nil, nil, nil,
-		nil, nil, nil, IntakePolicy{}, nil, nil, nil, service, nil, nil, nil)
+	handler := New(Deps{Clerk: verifier, Identities: mapper, Applications: &isolationStore{}, IntakePolicy: &IntakePolicy{}, EmailIdentities: service})
 
 	unauthorized := httptest.NewRecorder()
 	handler.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, "/api/account/email-identities", nil))

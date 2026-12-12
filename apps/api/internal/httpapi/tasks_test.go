@@ -264,9 +264,9 @@ func newTaskHarness(t *testing.T) taskHarness {
 	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid": &key.PublicKey})
 	verifier.SetNow(func() time.Time { return now })
 	store := newFakeTaskStore()
-	handler := NewHandlerWithTasks(verifier, testMapper{bindings: map[string]string{
+	handler := New(Deps{Clerk: verifier, Identities: testMapper{bindings: map[string]string{
 		"clerk-a": "owner-a", "clerk-b": "owner-b",
-	}}, nil, store, nil, nil)
+	}}, Tasks: store})
 	return taskHarness{store: store, handler: handler, token: tokenA, tokenB: tokenB}
 }
 
@@ -914,7 +914,7 @@ func TestTaskListReturnsOnlyCurrentOwnersReminderStatuses(t *testing.T) {
 	tokenB := signTestRS256WithKey(t, key, now, map[string]any{"sub": "clerk-b"}, "kid")
 	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid": &key.PublicKey})
 	verifier.SetNow(func() time.Time { return now })
-	h.handler = NewHandlerWithTasks(verifier, testMapper{bindings: map[string]string{"clerk-a": "owner-a", "clerk-b": "owner-b"}}, nil, h.store, statusStore, nil)
+	h.handler = New(Deps{Clerk: verifier, Identities: testMapper{bindings: map[string]string{"clerk-a": "owner-a", "clerk-b": "owner-b"}}, Tasks: h.store, Reminders: statusStore})
 	h.token = tokenA
 	h.tokenB = tokenB
 
@@ -973,7 +973,7 @@ func TestTaskListDoesNotClaimNoRemindersWhenStatusReadFails(t *testing.T) {
 	h.token = signTestRS256WithKey(t, key, now, map[string]any{"sub": "clerk-a"}, "kid")
 	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid": &key.PublicKey})
 	verifier.SetNow(func() time.Time { return now })
-	h.handler = NewHandlerWithTasks(verifier, testMapper{bindings: map[string]string{"clerk-a": "owner-a"}}, nil, h.store, statusStore, nil)
+	h.handler = New(Deps{Clerk: verifier, Identities: testMapper{bindings: map[string]string{"clerk-a": "owner-a"}}, Tasks: h.store, Reminders: statusStore})
 	w := h.request(h.token, http.MethodGet, "", "/api/tasks")
 	if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "private") {
 		t.Fatalf("status read failure: %d %s", w.Code, w.Body.String())
@@ -989,7 +989,7 @@ func TestTaskRoutesUnavailableWithoutStore(t *testing.T) {
 	token := signTestRS256WithKey(t, key, now, map[string]any{"sub": "clerk-a"}, "kid")
 	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid": &key.PublicKey})
 	verifier.SetNow(func() time.Time { return now })
-	handler := NewHandlerWithTasks(verifier, testMapper{bindings: map[string]string{"clerk-a": "owner-a"}}, nil, nil, nil, nil)
+	handler := New(Deps{Clerk: verifier, Identities: testMapper{bindings: map[string]string{"clerk-a": "owner-a"}}})
 	for _, tc := range []struct{ method, body, path string }{
 		{http.MethodGet, "", "/api/tasks"},
 		{http.MethodPost, fmt.Sprintf(`{"application_id":%q,"title":"x"}`, taskAppID), "/api/tasks"},
