@@ -64,9 +64,9 @@ func newSettingsHarness(t *testing.T, store *fakeSettingsStore) (http.Handler, s
 		"kid-a": &keyA.PublicKey, "kid-b": &keyB.PublicKey,
 	})
 	verifier.SetNow(func() time.Time { return now })
-	handler := NewHandlerWithTasks(verifier, testMapper{bindings: map[string]string{
+	handler := New(Deps{Clerk: verifier, Identities: testMapper{bindings: map[string]string{
 		"clerk-a": "owner-a", "clerk-b": "owner-b",
-	}}, nil, nil, store, nil)
+	}}, Reminders: store})
 	return handler, tokenA, tokenB
 }
 
@@ -157,7 +157,7 @@ func TestNotificationSettingsUnavailableWithoutStore(t *testing.T) {
 	tokenA, keyA := signTestRS256(t, now, map[string]any{"sub": "clerk-a"}, "kid")
 	verifier := clerk.NewStaticVerifier("https://clerk.example.com", map[string]*rsa.PublicKey{"kid": &keyA.PublicKey})
 	verifier.SetNow(func() time.Time { return now })
-	handler := NewHandlerWithTasks(verifier, testMapper{bindings: map[string]string{"clerk-a": "owner-a"}}, nil, nil, nil, nil)
+	handler := New(Deps{Clerk: verifier, Identities: testMapper{bindings: map[string]string{"clerk-a": "owner-a"}}})
 	for _, tc := range []struct{ method, body, path string }{
 		{http.MethodGet, "", "/api/notification-settings"},
 		{http.MethodPatch, `{"reminders_enabled":false}`, "/api/notification-settings"},

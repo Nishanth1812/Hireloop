@@ -64,6 +64,7 @@ type drillCounts struct {
 	emailIdentities, emailIdentitySends                                int
 	providerEmails, payloads, webhookEvents, intakeEvidence            int
 	masterResume, resumeEvidence, intakeAliases, jobSnapshots          int
+	applicationContacts                                                int
 	aiConsents, aiBudgets, aiCalls, tailoringRequests, suggestions     int
 	suggestionDecisions, tailoredVersions                              int
 	discoveryPreferences, discoverySavedListings                       int
@@ -246,6 +247,11 @@ func seedOwner(t *testing.T, ctx context.Context, db *sql.DB, label string) dril
 		VALUES ($1, 'project', 'Drill evidence')`, o.subject); err != nil {
 		t.Fatalf("seed resume evidence: %v", err)
 	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO public.application_contacts (user_id, application_id, name)
+		VALUES ($1, $2, 'Drill contact')`, o.subject, o.appID); err != nil {
+		t.Fatalf("seed application contact: %v", err)
+	}
 	var snapshotID string
 	if err := db.QueryRowContext(ctx, `INSERT INTO public.resume_job_snapshots (user_id, application_id, source_kind, text, content_hash, char_count) VALUES ($1, $2, 'paste', 'Drill job', repeat('a',64), 9) RETURNING id::text`, o.subject, o.appID).Scan(&snapshotID); err != nil {
 		t.Fatalf("seed job snapshot: %v", err)
@@ -339,6 +345,7 @@ func countOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) dri
 		{`SELECT count(*) FROM public.resume_tailored_versions WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.tailoredVersions},
 		{`SELECT count(*) FROM public.resume_master WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.masterResume},
 		{`SELECT count(*) FROM public.resume_evidence_items WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.resumeEvidence},
+		{`SELECT count(*) FROM public.application_contacts WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.applicationContacts},
 		{`SELECT count(*) FROM public.discovery_preferences WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.discoveryPreferences},
 		{`SELECT count(*) FROM public.discovery_saved_listings WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.discoverySavedListings},
 		{`SELECT count(*) FROM public.intake_request_events WHERE user_id = ANY($1::text[])`, []any{o.owners}, &c.intakeRequestEvents},
@@ -385,6 +392,7 @@ func cleanupOwner(t *testing.T, ctx context.Context, db *sql.DB, o drillOwner) {
 		{`DELETE FROM public.intake_proposals WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.intake_evidence WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.intake_aliases WHERE user_id = ANY($1::text[])`, o.owners},
+		{`DELETE FROM public.application_contacts WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.resume_evidence_items WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.resume_master WHERE user_id = ANY($1::text[])`, o.owners},
 		{`DELETE FROM public.discovery_listings WHERE id = $1`, o.discoveryListingID},
@@ -449,7 +457,7 @@ func TestRestoreDrillDeletedAccountDoesNotReturn(t *testing.T) {
 		wantControl.intakeAliases == 0 || wantControl.jobSnapshots == 0 || wantControl.aiConsents == 0 ||
 		wantControl.aiBudgets == 0 || wantControl.aiCalls == 0 || wantControl.tailoringRequests == 0 ||
 		wantControl.suggestions == 0 || wantControl.suggestionDecisions == 0 || wantControl.tailoredVersions == 0 ||
-		wantControl.masterResume == 0 || wantControl.resumeEvidence == 0 || wantControl.discoveryPreferences == 0 ||
+		wantControl.masterResume == 0 || wantControl.resumeEvidence == 0 || wantControl.applicationContacts == 0 || wantControl.discoveryPreferences == 0 ||
 		wantControl.discoverySavedListings == 0 || wantControl.intakeRequestEvents == 0 ||
 		wantControl.csvImportOperations == 0 || wantControl.intakeProposals == 0 {
 		t.Fatalf("control owner was not seeded in all data tables: %+v", wantControl)
@@ -483,8 +491,8 @@ func TestRestoreDrillDeletedAccountDoesNotReturn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("export control owner for drill: %v", err)
 	}
-	if controlExport.SchemaVersion != 15 {
-		t.Fatalf("drill export schema version = %d, want 15 (accounts.ExportSchemaVersion = %d)", controlExport.SchemaVersion, accounts.ExportSchemaVersion)
+	if controlExport.SchemaVersion != accounts.ExportSchemaVersion {
+		t.Fatalf("drill export schema version = %d, want accounts.ExportSchemaVersion (%d)", controlExport.SchemaVersion, accounts.ExportSchemaVersion)
 	}
 	evidenceJSON, err := json.Marshal(controlExport.IntakeEvidence)
 	if err != nil {

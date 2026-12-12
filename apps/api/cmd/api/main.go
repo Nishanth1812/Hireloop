@@ -5,16 +5,21 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"hireloop/api/db/migrations"
 	"hireloop/api/internal/accounts"
 	"hireloop/api/internal/applications"
 	"hireloop/api/internal/clerk"
+	"hireloop/api/internal/contacts"
+	"hireloop/api/internal/dbpool"
 	"hireloop/api/internal/discovery"
 	"hireloop/api/internal/emailidentities"
 	"hireloop/api/internal/httpapi"
@@ -144,6 +149,10 @@ func main() {
 	if enabled, _ := strconv.ParseBool(os.Getenv("HIRELOOP_DISCOVERY_ENABLED")); enabled && db != nil {
 		discoveryStore = discovery.PostgresStore{DB: db}
 	}
+	var contactStore contacts.Store
+	if db != nil {
+		contactStore = contacts.PostgresStore{DB: db}
+	}
 	// URL fetching stays disabled when the allowlist is empty or invalid.
 	jobFetcher, fetcherErr := resume.NewJobFetcher(strings.Split(os.Getenv("HIRELOOP_JOB_FETCH_ALLOWLIST"), ","))
 	if fetcherErr != nil {
@@ -166,12 +175,82 @@ func main() {
 			emailidentities.PostgresStore{DB: db}, sender, os.Getenv("RESEND_FROM"))
 	}
 	server := &http.Server{
-		Addr:              address,
-		Handler:           httpapi.NewHandlerWithForwardingAndTailoring(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, accountClerk, intakeStore, intakePolicy, resumeStore, aliases, os.Getenv("INTAKE_DOMAIN"), signingKeys, tailoringProvider, emailIdentityService, jobFetcher, discoveryStore),
+		Addr: address,
+		Handler: httpapi.New(httpapi.Deps{
+			Clerk:           clerkVerifier,
+			Identities:      identityMapper,
+			Applications:    store,
+			Tasks:           taskStore,
+			Reminders:       reminderStore,
+			Webhooks:        webhookVerifier,
+			Accounts:        accountStore,
+			ClerkDeleter:    accountClerk,
+			Intake:          intakeStore,
+			IntakePolicy:    &intakePolicy,
+			Resume:          resumeStore,
+			Aliases:         aliases,
+			IntakeDomain:    os.Getenv("INTAKE_DOMAIN"),
+			SigningSecrets:  signingKeys,
+			Provider:        tailoringProvider,
+			EmailIdentities: emailIdentityService,
+			JobFetcher:      jobFetcher,
+			Discovery:       discoveryStore,
+			Contacts:        contactStore,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       serverReadTimeout,
+		WriteTimeout:      serverWriteTimeout,
+		IdleTimeout:       serverIdleTimeout,
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	log.Printf("Hireloop API listening on http://%s", server.Addr)
-	log.Fatal(server.ListenAndServe())
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := serve(ctx, server, listener); err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("Hireloop API stopped")
+}
+
+const (
+	// apiMaxOpenConns is the default pool size; HIRELOOP_DB_MAX_OPEN_CONNS
+	// overrides it.
+	apiMaxOpenConns = 10
+	// The body limit is 1 MiB (CSV import), so 60s is generous even on a slow
+	// connection; writes include the slowest handler (a 10s job fetch).
+	serverReadTimeout  = 60 * time.Second
+	serverWriteTimeout = 90 * time.Second
+	serverIdleTimeout  = 120 * time.Second
+	// shutdownGrace lets in-flight requests, such as a CSV confirmation or a
+	// proposal approval, finish before the process exits.
+	shutdownGrace = 20 * time.Second
+)
+
+// serve runs the server until ctx is canceled, then stops accepting new
+// connections and waits up to shutdownGrace for in-flight requests.
+func serve(ctx context.Context, server *http.Server, listener net.Listener) error {
+	errs := make(chan error, 1)
+	go func() { errs <- server.Serve(listener) }()
+	select {
+	case err := <-errs:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		return err
+	}
+	if err := <-errs; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
 
 func intakePolicyFromEnv(getenv func(string) string) httpapi.IntakePolicy {
@@ -193,6 +272,7 @@ func prepareDatabase(databaseURL string, apply func(*sql.DB) error) (*sql.DB, er
 	if err != nil {
 		return nil, err
 	}
+	dbpool.Configure(db, os.Getenv, apiMaxOpenConns)
 	if err := apply(db); err != nil {
 		db.Close()
 		return nil, err

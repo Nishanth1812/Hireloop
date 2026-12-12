@@ -29,22 +29,45 @@ type aliasStore interface {
 	Revoke(context.Context, string) error
 	Resolve(context.Context, string) (string, error)
 }
+
+// The in-memory replay cache is used only when the store has no persistent
+// replay table. Entries outlive the signature's five-minute window, so a
+// replay is caught for as long as its signature could still verify.
+const (
+	forwardReplayTTL     = 11 * time.Minute
+	forwardReplayEntries = 4096
+)
+
+type replayEntry struct {
+	sum    [sha256.Size]byte
+	expiry time.Time
+}
+
 type forwardVerifier struct {
 	keys [][]byte
 	now  func() time.Time
 	mu   sync.Mutex
-	seen map[[32]byte]time.Time
+	seen map[[sha256.Size]byte]time.Time
+	// order holds claims oldest first. Every claim gets the same TTL, so
+	// expiry order is insertion order: expiring and evicting only ever look at
+	// the front, never the whole map.
+	order []replayEntry
+	head  int
+	max   int
 }
 
 func newForwardVerifier(keys [][]byte, now func() time.Time) *forwardVerifier {
 	if now == nil {
 		now = time.Now
 	}
-	return &forwardVerifier{keys: keys, now: now, seen: make(map[[32]byte]time.Time)}
+	return &forwardVerifier{keys: keys, now: now, seen: make(map[[sha256.Size]byte]time.Time), max: forwardReplayEntries}
 }
+
+var forwardTimestampPattern = regexp.MustCompile(`^[0-9]+$`)
+
 func (v *forwardVerifier) verify(r *http.Request, body []byte) bool {
 	ts, sig := r.Header.Get("X-Hireloop-Timestamp"), r.Header.Get("X-Hireloop-Signature")
-	if len(v.keys) == 0 || len(ts) == 0 || len(ts) > 12 || !regexp.MustCompile(`^[0-9]+$`).MatchString(ts) || len(sig) > 100 || !strings.HasPrefix(sig, "v1=") {
+	if len(v.keys) == 0 || len(ts) == 0 || len(ts) > 12 || !forwardTimestampPattern.MatchString(ts) || len(sig) > 100 || !strings.HasPrefix(sig, "v1=") {
 		return false
 	}
 	seconds, err := strconv.ParseInt(ts, 10, 64)
@@ -69,10 +92,6 @@ func (v *forwardVerifier) verify(r *http.Request, body []byte) bool {
 	}
 	return valid == 1
 }
-func (v *forwardVerifier) claim(ts string, body []byte) bool {
-	return v.claimHash(forwardedRequestHash(ts, body))
-}
-
 func forwardedRequestHash(ts string, body []byte) []byte {
 	hash := sha256.New()
 	_, _ = hash.Write([]byte(ts))
@@ -87,20 +106,37 @@ func (v *forwardVerifier) claimHash(hash []byte) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	now := v.now()
-	for key, expiry := range v.seen {
-		if !expiry.After(now) {
-			delete(v.seen, key)
-		}
+	for v.head < len(v.order) && !v.order[v.head].expiry.After(now) {
+		v.popOldest()
 	}
-	if _, ok := v.seen[sum]; ok || len(v.seen) >= 4096 {
+	if expiry, ok := v.seen[sum]; ok && expiry.After(now) {
 		return false
 	}
-	v.seen[sum] = now.Add(11 * time.Minute)
+	// A full cache drops its oldest claim instead of refusing every new
+	// delivery. Only the signed email worker can add entries, and a dropped
+	// claim is already past most of its signature window.
+	for len(v.seen) >= v.max && v.head < len(v.order) {
+		v.popOldest()
+	}
+	expiry := now.Add(forwardReplayTTL)
+	v.seen[sum] = expiry
+	v.order = append(v.order, replayEntry{sum: sum, expiry: expiry})
 	return true
 }
 
-func (v *forwardVerifier) release(ts string, body []byte) {
-	v.releaseHash(forwardedRequestHash(ts, body))
+// popOldest removes the front claim. An entry whose hash was released or
+// claimed again later no longer owns the map slot, so the slot is kept.
+func (v *forwardVerifier) popOldest() {
+	entry := v.order[v.head]
+	v.order[v.head] = replayEntry{}
+	v.head++
+	if current, ok := v.seen[entry.sum]; ok && current.Equal(entry.expiry) {
+		delete(v.seen, entry.sum)
+	}
+	if v.head > len(v.order)/2 {
+		v.order = append(v.order[:0], v.order[v.head:]...)
+		v.head = 0
+	}
 }
 
 func (v *forwardVerifier) releaseHash(hash []byte) {
@@ -142,7 +178,7 @@ func newForwarding(store aliasStore, domain string, secrets []string) *forwardin
 }
 func (f *forwarding) alias(w http.ResponseWriter, r *http.Request, owner, action string) {
 	if f == nil {
-		http.Error(w, "forwarding unavailable", 503)
+		http.Error(w, "forwarding unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	if action != "get" {
@@ -155,7 +191,7 @@ func (f *forwarding) alias(w http.ResponseWriter, r *http.Request, owner, action
 		if !allowed {
 			recordIntakeRejection("rate_limited")
 			w.Header().Set("Retry-After", "60")
-			http.Error(w, "rate limited", 429)
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
 			return
 		}
 	}
@@ -186,7 +222,7 @@ func (f *forwarding) alias(w http.ResponseWriter, r *http.Request, owner, action
 		if errors.Is(err, intake.ErrAliasNotFound) {
 			http.Error(w, "alias not found", 404)
 		} else {
-			http.Error(w, "forwarding unavailable", 503)
+			http.Error(w, "forwarding unavailable", http.StatusServiceUnavailable)
 		}
 		return
 	}
@@ -211,18 +247,18 @@ func (f *forwarding) alias(w http.ResponseWriter, r *http.Request, owner, action
 }
 func (f *forwarding) receive(w http.ResponseWriter, r *http.Request, store intakeStore, review intakeReviewStore, enabled bool) {
 	if f == nil || store == nil || review == nil || !enabled {
-		http.Error(w, "forwarding unavailable", 503)
+		http.Error(w, "forwarding unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, intakeJSONBodyLimit))
 	if err != nil {
 		recordIntakeRejection("request_too_large")
-		http.Error(w, "request too large", 413)
+		http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	if !f.verifier.verify(r, body) {
 		recordIntakeRejection("signature_invalid")
-		http.Error(w, "unauthorized", 401)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	var in struct {
@@ -240,7 +276,7 @@ func (f *forwarding) receive(w http.ResponseWriter, r *http.Request, store intak
 	parts := strings.Split(strings.ToLower(in.Recipient), "@")
 	if len(parts) != 2 || parts[1] != f.domain || !recipientPattern.MatchString(parts[0]) {
 		recordIntakeRejection("invalid_recipient")
-		http.Error(w, "unauthorized", 401)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	hash := intake.HashAliasToken(parts[0])
@@ -248,23 +284,23 @@ func (f *forwarding) receive(w http.ResponseWriter, r *http.Request, store intak
 	if err != nil {
 		if errors.Is(err, intake.ErrAliasNotFound) {
 			recordIntakeRejection("unknown_alias")
-			http.Error(w, "unauthorized", 401)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
 		} else {
 			recordIntakeRejection("alias_store_unavailable")
-			http.Error(w, "forwarding unavailable", 503)
+			http.Error(w, "forwarding unavailable", http.StatusServiceUnavailable)
 		}
 		return
 	}
 	allowed, err := f.mailLimit.allowRequest(r.Context(), owner, []byte(hash))
 	if err != nil {
 		recordIntakeRejection("rate_limit_unavailable")
-		http.Error(w, "forwarding unavailable", 503)
+		http.Error(w, "forwarding unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	if !allowed {
 		recordIntakeRejection("rate_limited")
 		w.Header().Set("Retry-After", "60")
-		http.Error(w, "rate limited", 429)
+		http.Error(w, "rate limited", http.StatusTooManyRequests)
 		return
 	}
 	timestamp := r.Header.Get("X-Hireloop-Timestamp")
@@ -278,12 +314,12 @@ func (f *forwarding) receive(w http.ResponseWriter, r *http.Request, store intak
 	}
 	if err != nil {
 		recordIntakeRejection("replay_guard_unavailable")
-		http.Error(w, "forwarding unavailable", 503)
+		http.Error(w, "forwarding unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	if !claimed {
 		recordIntakeRejection("replayed_request")
-		http.Error(w, "duplicate request", 409)
+		http.Error(w, "duplicate request", http.StatusConflict)
 		return
 	}
 	completed := false
@@ -311,14 +347,14 @@ func (f *forwarding) receive(w http.ResponseWriter, r *http.Request, store intak
 			http.Error(w, "invalid content", 400)
 		} else {
 			recordIntakeRejection("storage_unavailable")
-			http.Error(w, "forwarding unavailable", 503)
+			http.Error(w, "forwarding unavailable", http.StatusServiceUnavailable)
 		}
 		return
 	}
 	proposal, err := review.Propose(r.Context(), owner, evidence.ID)
 	if err != nil {
 		recordIntakeRejection("proposal_unavailable")
-		http.Error(w, "forwarding unavailable", 503)
+		http.Error(w, "forwarding unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	completed = true

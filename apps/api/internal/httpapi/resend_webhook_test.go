@@ -20,8 +20,8 @@ import (
 // fakeWebhookStore implements the notificationSettingsStore surface the
 // webhook route uses.
 type fakeWebhookStore struct {
-	mu     sync.Mutex
-	seen   []string
+	mu      sync.Mutex
+	seen    []string
 	applied map[string]bool
 }
 
@@ -75,7 +75,7 @@ func postWebhook(t *testing.T, handler http.Handler, eventID, timestamp, secret 
 }
 
 func TestWebhookRouteFailsClosedWhenNotConfigured(t *testing.T) {
-	handler := NewHandlerWithTasks(nil, nil, nil, nil, &fakeWebhookStore{}, nil)
+	handler := New(Deps{Reminders: &fakeWebhookStore{}})
 	rec := postWebhook(t, handler, "msg_1", fmt.Sprint(time.Now().Unix()), resendTestSecret, []byte(`{"type":"email.delivered","created_at":"`+time.Now().UTC().Format(time.RFC3339Nano)+`","data":{"email_id":"email-1"}}`))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("code = %d, want 503", rec.Code)
@@ -87,7 +87,7 @@ func TestWebhookRouteRejectsUnsignedAndInvalidEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := NewHandlerWithTasks(nil, nil, nil, nil, &fakeWebhookStore{}, verifier)
+	handler := New(Deps{Reminders: &fakeWebhookStore{}, Webhooks: verifier})
 	body := []byte(`{"type":"email.delivered","created_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `","data":{"email_id":"email-1"}}`)
 
 	// Signed with a different secret: the signature does not verify.
@@ -116,7 +116,7 @@ func TestWebhookRouteAppliesVerifiedEventsAndSkipsNoOps(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := &fakeWebhookStore{}
-	handler := NewHandlerWithTasks(nil, nil, nil, nil, store, verifier)
+	handler := New(Deps{Reminders: store, Webhooks: verifier})
 
 	delivered := []byte(`{"type":"email.delivered","created_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `","data":{"email_id":"email-1"}}`)
 	rec := postWebhook(t, handler, "msg_4", fmt.Sprint(time.Now().Unix()), resendTestSecret, delivered)

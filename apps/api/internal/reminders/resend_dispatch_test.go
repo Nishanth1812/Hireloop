@@ -233,7 +233,9 @@ func TestResendDispatcherResolverFailures(t *testing.T) {
 	}
 
 	dispatcher = NewResendDispatcher(store, sender, "hireloop@example.com",
-		func(_ context.Context, _ string) (string, error) { return "", errors.New("clerk: backend request failed") })
+		func(_ context.Context, _ string) (string, error) {
+			return "", errors.New("clerk: backend request failed")
+		})
 	if outcome := dispatcher.Send(context.Background(), Notification{ID: "job-1", UserID: "owner-1", DueAt: dueAt, TrueDeadline: dueAt, ReminderTiming: TimingAtDeadline, Version: 1}); outcome != OutcomeFailed {
 		t.Fatalf("backend failure: outcome = %q, want %q", outcome, OutcomeFailed)
 	}

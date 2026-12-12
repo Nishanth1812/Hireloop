@@ -30,8 +30,12 @@ type Worker struct {
 
 // Config holds the worker's bounds and its delivery-adapter boundary.
 type Config struct {
-	// PollInterval sleeps between polls (default 1s).
+	// PollInterval is the delay between polls while there is work (default 1s).
 	PollInterval time.Duration
+	// IdleMaxInterval caps how far the delay grows after empty or failed polls
+	// (default 30s). Reminders fire 2h or more before a deadline, so a delay of
+	// this size never makes one late in any way a user could notice.
+	IdleMaxInterval time.Duration
 	// LeaseTTL is how long a claim is held before another worker may recover
 	// the job (default 30s).
 	LeaseTTL time.Duration
@@ -84,9 +88,11 @@ func NewWorker(store *Store, cfg Config) *Worker {
 // leases, dispatches or exhausts work.
 func (w *Worker) Ready() bool { return w.dispatcher != nil }
 
-// Alive reports whether the poll loop emitted a recent heartbeat.
+// Alive reports whether the poll loop emitted a recent heartbeat. A successful
+// poll beats at least once per IdleMaxInterval; repeated poll failures stop the
+// heartbeat, so the health check reports them.
 func (w *Worker) Alive() bool {
-	maxAge := 3 * w.cfg.PollInterval
+	maxAge := 3 * w.cfg.IdleMaxInterval
 	if maxAge < 15*time.Second {
 		maxAge = 15 * time.Second
 	}
@@ -104,6 +110,12 @@ func (w *Worker) heartbeat() {
 func (c *Config) normalize() {
 	if c.PollInterval <= 0 {
 		c.PollInterval = time.Second
+	}
+	if c.IdleMaxInterval <= 0 {
+		c.IdleMaxInterval = 30 * time.Second
+	}
+	if c.IdleMaxInterval < c.PollInterval {
+		c.IdleMaxInterval = c.PollInterval
 	}
 	if c.LeaseTTL <= 0 {
 		c.LeaseTTL = 30 * time.Second
@@ -131,9 +143,16 @@ func (c *Config) normalize() {
 }
 
 // Run polls until ctx is canceled; it returns nil on cancellation.
+//
+// A failed poll never stops the worker: a database blip or a pooler restart is
+// logged, counted and retried with backoff, so reminders, retention cleanup
+// and deletion retries keep running. Jobs claimed by a failed batch keep their
+// lease and are recovered when it expires. Empty polls back off up to
+// IdleMaxInterval so an idle database is not queried every second.
 func (w *Worker) Run(ctx context.Context) error {
-	pollTicker := time.NewTicker(w.cfg.PollInterval)
-	defer pollTicker.Stop()
+	delay := w.cfg.PollInterval
+	pollTimer := time.NewTimer(delay)
+	defer pollTimer.Stop()
 
 	cleanupTicker := time.NewTicker(w.cfg.CleanupInterval)
 	defer cleanupTicker.Stop()
@@ -145,24 +164,54 @@ func (w *Worker) Run(ctx context.Context) error {
 	w.runCleanup(ctx)
 	w.RetryDeletionsOnce(ctx)
 
+	failures := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-pollTicker.C:
-			if _, err := w.poll(ctx, w.cfg.BatchSize); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return err
+		case <-pollTimer.C:
+			claimed, err := w.poll(ctx, w.cfg.BatchSize)
+			if ctx.Err() != nil {
+				return nil
 			}
-			w.heartbeat()
+			if err != nil {
+				failures++
+				monitoring.Count("reminder_poll_failed")
+				// The error text can carry connection details; the event is
+				// enough to alert on and the counter shows the rate.
+				log.Printf("event=reminder_poll_failed consecutive=%d", failures)
+			} else {
+				failures = 0
+				w.heartbeat()
+			}
+			delay = nextPollDelay(delay, claimed, err != nil, w.cfg)
+			pollTimer.Reset(delay)
 		case <-cleanupTicker.C:
 			w.runCleanup(ctx)
 		case <-deletionTicker.C:
 			w.RetryDeletionsOnce(ctx)
 		}
 	}
+}
+
+// nextPollDelay picks the wait before the next poll. A full batch means more
+// work is waiting, so the next poll runs at once; any claimed job returns to
+// the normal interval; an empty or failed poll doubles the wait up to the cap.
+func nextPollDelay(current time.Duration, claimed int, failed bool, cfg Config) time.Duration {
+	switch {
+	case !failed && claimed >= cfg.BatchSize:
+		return 0
+	case !failed && claimed > 0:
+		return cfg.PollInterval
+	}
+	next := current * 2
+	if next < cfg.PollInterval {
+		next = cfg.PollInterval
+	}
+	if next > cfg.IdleMaxInterval {
+		next = cfg.IdleMaxInterval
+	}
+	return next
 }
 
 // runCleanup executes the retention cleanup functions. It runs regardless of

@@ -14,6 +14,7 @@ import { ApplicationList } from "./ApplicationList";
 import { NotificationControl } from "./NotificationControl";
 import { TaskForm } from "./TaskForm";
 import { TodayPanel } from "./TodayPanel";
+import { RecommendationsPanel } from "./RecommendationsPanel";
 import { ThemeControl } from "./ThemeControl";
 import { ForwardingAliasPanel } from "./ForwardingAliasPanel";
 import { EmailIdentityPanel } from "./EmailIdentityPanel";
@@ -134,6 +135,7 @@ export function ApplicationDashboard({
         <div className="account-menu">
           <span className="account-email" title={email}>{email}</span>
           <ThemeControl />
+          <Link className="button quiet" href="/companies">Companies</Link>
           <SignOutButton><button className="button quiet" type="button">Sign out</button></SignOutButton>
         </div>
       </header>
@@ -274,6 +276,8 @@ export function ApplicationDashboard({
 
       {error && <p className="message error-message" role="alert">{error}</p>}
       {notice && <p className="message success-message" role="status">{notice}</p>}
+
+      <RecommendationsPanel applications={result.items} accountWide getToken={accountGetToken} onTaskCreated={onRetryTasks} refreshKey={taskPage} />
 
       <TodayPanel
         tasks={taskPage.items}

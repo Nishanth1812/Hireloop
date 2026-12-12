@@ -1095,3 +1095,118 @@ test("bounded résumé inputs are rejected before any request", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("listAllApplications follows cursors at the maximum page size and joins every page", async () => {
+  const originalFetch = globalThis.fetch;
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(url);
+    const cursor = new URL(url, "http://localhost").searchParams.get("cursor");
+    if (!cursor) return Response.json(page({ items: [{ id: "a1" }], next_cursor: "c1" }));
+    if (cursor === "c1") return Response.json(page({ items: [{ id: "a2" }], next_cursor: "c2" }));
+    return Response.json(page({ items: [{ id: "a3" }], next_cursor: null }));
+  };
+  try {
+    api.invalidateAccountCache();
+    const all = await api.listAllApplications("access-token");
+    assert.deepEqual(all.map((a) => a.id), ["a1", "a2", "a3"]);
+    assert.equal(urls.length, 3);
+    for (const url of urls) {
+      const params = new URL(url, "http://localhost").searchParams;
+      assert.equal(params.get("page_size"), "50");
+      assert.equal(params.get("counts"), "none");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("listAllApplications refuses a repeated cursor instead of returning a partial list", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json(page({ items: [{ id: "a1" }], next_cursor: "same" }));
+  try {
+    api.invalidateAccountCache();
+    await assert.rejects(api.listAllApplications("access-token"), /repeated a page cursor/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("whole-account reads are shared briefly and any write clears them", async () => {
+  const originalFetch = globalThis.fetch;
+  let reads = 0;
+  globalThis.fetch = async (url, init = {}) => {
+    if ((init.method ?? "GET") !== "GET") return Response.json({ id: "a9" }, { status: 201 });
+    reads += 1;
+    return Response.json(page({ items: [{ id: `a${reads}` }], next_cursor: null }));
+  };
+  try {
+    api.invalidateAccountCache();
+    const first = await api.listAllApplications("cache-token");
+    const second = await api.listAllApplications("cache-token");
+    assert.equal(reads, 1);
+    assert.deepEqual(second, first);
+    await api.createApplication("cache-token", { company: "Acme", role: "Engineer" });
+    const third = await api.listAllApplications("cache-token");
+    assert.equal(reads, 2);
+    assert.equal(third[0].id, "a2");
+  } finally {
+    globalThis.fetch = originalFetch;
+    api.invalidateAccountCache();
+  }
+});
+
+test("whole-account reads are kept apart per signed-in user", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const sub = JSON.parse(atob(init.headers.Authorization.split(".")[1])).sub;
+    return Response.json(page({ items: [{ id: sub }], next_cursor: null }));
+  };
+  const jwt = (sub) => `h.${btoa(JSON.stringify({ sub }))}.s`;
+  try {
+    api.invalidateAccountCache();
+    assert.equal((await api.listAllApplications(jwt("user_a")))[0].id, "user_a");
+    assert.equal((await api.listAllApplications(jwt("user_b")))[0].id, "user_b");
+  } finally {
+    globalThis.fetch = originalFetch;
+    api.invalidateAccountCache();
+  }
+});
+
+test("a failed whole-account read is not cached", async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (calls === 1) return new Response("{}", { status: 503 });
+    return Response.json(page({ items: [{ id: "a1" }], next_cursor: null }));
+  };
+  try {
+    api.invalidateAccountCache();
+    await assert.rejects(api.listAllApplications("fail-token"));
+    assert.equal((await api.listAllApplications("fail-token"))[0].id, "a1");
+  } finally {
+    globalThis.fetch = originalFetch;
+    api.invalidateAccountCache();
+  }
+});
+
+test("listAllOpenTasks walks every open-task page and refuses a repeated cursor", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const params = new URL(url, "http://localhost").searchParams;
+    assert.equal(params.get("filter"), null);
+    if (!params.get("cursor")) return Response.json({ items: [{ id: "t1" }], next_cursor: "c1", page_size: 25, total: 2, group_counts: {} });
+    return Response.json({ items: [{ id: "t2" }], next_cursor: null, page_size: 25, total: 2, group_counts: {} });
+  };
+  try {
+    api.invalidateAccountCache();
+    assert.deepEqual((await api.listAllOpenTasks("tasks-token")).map((t) => t.id), ["t1", "t2"]);
+    api.invalidateAccountCache();
+    globalThis.fetch = async () => Response.json({ items: [], next_cursor: "same", page_size: 25, total: 0, group_counts: {} });
+    await assert.rejects(api.listAllOpenTasks("tasks-token"), /repeated a page cursor/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    api.invalidateAccountCache();
+  }
+});

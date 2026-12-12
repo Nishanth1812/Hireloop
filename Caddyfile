@@ -5,6 +5,18 @@
 
 {$DOMAIN} {
 	encode zstd gzip
+	# Browser hardening for every response. The CSP limits framing, plugins and
+	# <base> only: script and connect sources are left to the app because Clerk's
+	# frontend API origin differs per instance.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+		-Server
+	}
 	# Only these paths reach the API. /internal/metrics and the worker's :8081 endpoints are never routed here.
 	@api path /health /api/* /internal/intake/email
 	reverse_proxy @api api:8080

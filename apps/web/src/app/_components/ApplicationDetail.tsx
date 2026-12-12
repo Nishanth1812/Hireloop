@@ -13,6 +13,7 @@ import { browserTimeZone, deadlineText, formatDateOnly, localDeadlineIssue } fro
 import { SignInPanel } from "./SignInPanel";
 import { ThemeControl } from "./ThemeControl";
 import { TaskForm } from "./TaskForm";
+import { ContactsPanel } from "./ContactsPanel";
 import { TailoringPanel } from "./TailoringPanel";
 
 type Session = NonNullable<ReturnType<typeof useSession>["session"]>;
@@ -412,6 +413,7 @@ function ApplicationDetailView({ id, session }: { id: string; session: Session }
               />
             </section>
           </div>
+          <ContactsPanel applicationId={application.id} getToken={sessionToken} />
           <TailoringPanel applicationId={application.id} getToken={sessionToken} />
           </>
         )

@@ -226,7 +226,11 @@ func TestContentHashChangesWhenAnyParsedFieldChanges(t *testing.T) {
 	if canonicalHash(base) == canonicalHash(changedSalary) || canonicalHash(base) == canonicalHash(changedVisa) {
 		t.Fatal("a changed parsed field must produce a new content hash")
 	}
-	if canonicalHash(base) != canonicalHash(base) {
+	// An equal listing built separately (fresh slices) must hash the same, so
+	// the hash depends on content and not on slice identity or map order.
+	again := base
+	again.Keywords = []string{"Go"}
+	if canonicalHash(base) != canonicalHash(again) {
 		t.Fatal("content hash is not deterministic")
 	}
 }

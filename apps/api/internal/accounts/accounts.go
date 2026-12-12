@@ -19,6 +19,7 @@ import (
 	"github.com/lib/pq"
 
 	"hireloop/api/internal/applications"
+	"hireloop/api/internal/contacts"
 	"hireloop/api/internal/discovery"
 	"hireloop/api/internal/emailidentities"
 	"hireloop/api/internal/intake"
@@ -37,7 +38,7 @@ import (
 // without storage IDs or hashes and includes verification send timestamps;
 // version 14 adds discovery preferences and saved listing references;
 // version 15 stops exporting the intake evidence message_id and content_hash.
-const ExportSchemaVersion = 15
+const ExportSchemaVersion = 16
 
 // ErrAccountDeleted means a tombstone exists for the subject. Protected routes
 // and exports fail with it rather than serving or recreating deleted data.
@@ -191,6 +192,7 @@ type Export struct {
 	IntakeProposals        []intake.Proposal              `json:"intake_proposals"`
 	MasterResume           []resume.Master                `json:"master_resume"`
 	ResumeEvidence         []resume.EvidenceItem          `json:"resume_evidence"`
+	ApplicationContacts    []contacts.Contact             `json:"application_contacts"`
 	AIConsents             []resume.ProviderConsent       `json:"ai_consents"`
 	AIBudgets              []resume.AIBudget              `json:"ai_budgets"`
 	DiscoveryPreferences   []discovery.PreferencesExport  `json:"discovery_preferences"`
@@ -247,6 +249,34 @@ func (s *Store) Status(ctx context.Context, subject string) (Status, error) {
 		return "", err
 	}
 	return Status(state), nil
+}
+
+// Gate answers the two questions every authenticated request asks, in one
+// query: the subject's tombstone state and the Supabase owner it is bound to.
+// bound is false for a Clerk subject with no identity mapping, which owns its
+// records by subject. Any database problem is returned so callers fail closed.
+func (s *Store) Gate(ctx context.Context, subject string) (state Status, owner string, bound bool, err error) {
+	subject = strings.TrimSpace(subject)
+	if subject == "" {
+		return "", "", false, errors.New("accounts: subject required")
+	}
+	if s == nil || s.DB == nil {
+		return "", "", false, errors.New("accounts: store unavailable")
+	}
+	var deletion, identity sql.NullString
+	err = s.DB.QueryRowContext(ctx, `
+		SELECT d.state, i.supabase_user_id::text
+		FROM (VALUES ($1::text)) AS s(subject)
+		LEFT JOIN account_deletions d ON d.clerk_subject = s.subject
+		LEFT JOIN public.user_identities i ON i.clerk_subject = s.subject`, subject).Scan(&deletion, &identity)
+	if err != nil {
+		return "", "", false, err
+	}
+	state = StatusActive
+	if deletion.Valid {
+		state = Status(deletion.String)
+	}
+	return state, identity.String, identity.Valid, nil
 }
 
 // Export reads one consistent REPEATABLE READ snapshot and returns every
@@ -306,6 +336,7 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		IntakeProposals:        []intake.Proposal{},
 		MasterResume:           []resume.Master{},
 		ResumeEvidence:         []resume.EvidenceItem{},
+		ApplicationContacts:    []contacts.Contact{},
 		AIConsents:             []resume.ProviderConsent{},
 		AIBudgets:              []resume.AIBudget{},
 		DiscoveryPreferences:   []discovery.PreferencesExport{},
@@ -398,6 +429,10 @@ func (s *Store) Export(ctx context.Context, subject string) (Export, error) {
 		return Export{}, err
 	}
 	export.ResumeEvidence, err = resume.ExportEvidence(ctx, tx, owners)
+	if err != nil {
+		return Export{}, err
+	}
+	export.ApplicationContacts, err = contacts.Export(ctx, tx, owners)
 	if err != nil {
 		return Export{}, err
 	}

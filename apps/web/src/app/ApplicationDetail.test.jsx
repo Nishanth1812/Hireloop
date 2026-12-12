@@ -21,6 +21,9 @@ mock.module("next/link", () => ({
   default: ({ children, href }) => <a href={href}>{children}</a>,
 }));
 
+// Contacts have their own tests; keep this file about the record, history and tasks.
+mock.module("./_components/ContactsPanel", () => ({ ContactsPanel: () => null }));
+
 const { createRoot } = await import("react-dom/client");
 const { ApplicationDetail } = await import("./_components/ApplicationDetail");
 const originalFetch = globalThis.fetch;

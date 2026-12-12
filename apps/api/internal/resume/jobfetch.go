@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"hireloop/api/internal/netguard"
 )
 
 const MaxJobFetchBodyBytes = 256 << 10
@@ -180,7 +182,7 @@ func (f *JobFetcher) fetch(ctx context.Context, rawURL string) (string, error) {
 			return "", jobFetchError{reason: "host did not resolve"}
 		}
 		for _, address := range ips {
-			if !publicJobIP(address.IP) {
+			if !netguard.PublicIP(address.IP) {
 				return "", jobFetchError{reason: "host resolved to a non-public address"}
 			}
 		}
@@ -294,42 +296,6 @@ func isJobRedirect(status int) bool {
 	default:
 		return false
 	}
-}
-
-var unsafeJobPrefixes = func() []*net.IPNet {
-	const cidrs = "0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4 ::/96 ::ffff:0:0/96 64:ff9b::/96 64:ff9b:1::/48 100::/64 2001::/23 2001:db8::/32 2002::/16 3fff::/20 fc00::/7 fe80::/10 ff00::/8"
-	var result []*net.IPNet
-	for _, cidr := range strings.Fields(cidrs) {
-		_, prefix, _ := net.ParseCIDR(cidr)
-		result = append(result, prefix)
-	}
-	return result
-}()
-
-func publicJobIP(ip net.IP) bool {
-	if ip == nil {
-		return false
-	}
-	if ipv4 := ip.To4(); ipv4 != nil {
-		if !ipv4.IsGlobalUnicast() || ipv4.IsPrivate() || ipv4.IsLoopback() || ipv4.IsLinkLocalUnicast() || ipv4.IsMulticast() || ipv4.IsUnspecified() {
-			return false
-		}
-		for _, prefix := range unsafeJobPrefixes {
-			if ones, bits := prefix.Mask.Size(); bits == 32 && ones >= 0 && prefix.Contains(ipv4) {
-				return false
-			}
-		}
-		return true
-	}
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
-		return false
-	}
-	for _, prefix := range unsafeJobPrefixes {
-		if ones, bits := prefix.Mask.Size(); bits == 128 && ones >= 0 && prefix.Contains(ip) {
-			return false
-		}
-	}
-	return true
 }
 
 func pinnedJobTransport(host string, ips []net.IPAddr) http.RoundTripper {

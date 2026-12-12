@@ -107,12 +107,31 @@ jobs:
           HIRELOOP_PG_DUMP: ${{ runner.temp }}/pg_dump
           HIRELOOP_PG_RESTORE: ${{ runner.temp }}/pg_restore
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: go test ./...
-      - name: Vet and build API
+        # SQL suites share one database, so packages must not run in parallel.
+        run: go test -p 1 ./...
+      - name: Check formatting, vet, lint, and build API
         working-directory: apps/api
+        env:
+          # The pinned staticcheck needs a newer Go than the module; let Go fetch it.
+          GOTOOLCHAIN: auto
         run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
           go vet ./...
+          go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
           go build ./...
+      - name: Report known vulnerabilities
+        working-directory: apps/api
+        # Advisory: a new standard-library advisory should prompt a Go update,
+        # not block unrelated changes.
+        continue-on-error: true
+        env:
+          GOTOOLCHAIN: auto
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
 
   web:
     runs-on: ubuntu-latest
@@ -120,7 +139,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.4.4
       - name: Install web dependencies
         working-directory: apps/web
         run: bun install --frozen-lockfile
@@ -137,7 +156,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.4.4
       - name: Install worker dependencies
         working-directory: apps/email-worker
         run: bun install --frozen-lockfile

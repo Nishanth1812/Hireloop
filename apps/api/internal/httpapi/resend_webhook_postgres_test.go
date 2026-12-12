@@ -115,7 +115,7 @@ func TestWebhookRouteAppliesEventsAgainstRealStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := NewHandlerWithTasks(nil, nil, nil, nil, store, verifier)
+	handler := New(Deps{Reminders: store, Webhooks: verifier})
 
 	eventID := "msg_route_real_1"
 	body := []byte(`{"type":"email.delivered","created_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `","data":{"email_id":"email-route-1"}}`)

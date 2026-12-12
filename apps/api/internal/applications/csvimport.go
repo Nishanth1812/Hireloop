@@ -36,13 +36,13 @@ type CSVImportRow struct {
 
 // allowedTargets are the application fields a caller may map a column onto.
 var allowedTargets = map[string]bool{
-	"company":    true,
-	"role":       true,
-	"status":     true,
-	"source":     true,
-	"address":    true,
-	"url":        true,
-	"channel":    true,
+	"company":           true,
+	"role":              true,
+	"status":            true,
+	"source":            true,
+	"address":           true,
+	"url":               true,
+	"channel":           true,
 	"job_id":            true,
 	"applied_on":        true,
 	"application_email": true,

@@ -13,11 +13,11 @@ import (
 )
 
 const (
-	defaultBackendBaseURL    = "https://api.clerk.com"
-	backendTimeout           = 5 * time.Second
-	maxBackendResponseBytes  = 1 << 20
-	backendUserAgent         = "hireloop-api/1.0 (clerk-backend)"
-	maxBackendSubjectBytes   = 256
+	defaultBackendBaseURL       = "https://api.clerk.com"
+	backendTimeout              = 5 * time.Second
+	maxBackendResponseBytes     = 1 << 20
+	backendUserAgent            = "hireloop-api/1.0 (clerk-backend)"
+	maxBackendSubjectBytes      = 256
 	maxBackendEmailAddressBytes = 320
 )
 

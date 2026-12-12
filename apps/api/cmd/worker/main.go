@@ -34,6 +34,7 @@ import (
 	"hireloop/api/db/migrations"
 	"hireloop/api/internal/accounts"
 	"hireloop/api/internal/clerk"
+	"hireloop/api/internal/dbpool"
 	"hireloop/api/internal/discovery"
 	"hireloop/api/internal/monitoring"
 	"hireloop/api/internal/reminders"
@@ -52,6 +53,7 @@ func main() {
 		log.Fatalf("open database: %v", err)
 	}
 	defer db.Close()
+	dbpool.Configure(db, os.Getenv, workerMaxOpenConns)
 	if err := migrations.Apply(db); err != nil {
 		log.Fatalf("database initialization or migration failed; check database configuration and migration state: %v", err)
 	}
@@ -119,6 +121,10 @@ func main() {
 	discoveryWG.Wait()
 	log.Printf("Hireloop reminder worker stopped")
 }
+
+// workerMaxOpenConns is the worker's default pool size: one poll loop, cleanup,
+// deletion retries and discovery never need more.
+const workerMaxOpenConns = 4
 
 func workerHealthHandler(worker interface{ Alive() bool }) http.Handler {
 	mux := http.NewServeMux()

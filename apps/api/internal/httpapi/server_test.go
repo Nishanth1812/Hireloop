@@ -114,13 +114,13 @@ func clerkHandler(t *testing.T, subject, owner string) (http.Handler, *isolation
 	verifier.SetNow(func() time.Time { return now })
 	store := &isolationStore{owner: owner}
 	mapper := testMapper{bindings: map[string]string{subject: owner}}
-	handler := NewHandler(verifier, mapper, store)
+	handler := New(Deps{Clerk: verifier, Identities: mapper, Applications: store})
 	return handler, store, token
 }
 
 func TestHealth(t *testing.T) {
 	response := httptest.NewRecorder()
-	NewHandler(nil, nil, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
+	New(Deps{}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", response.Code)
 	}
@@ -146,7 +146,7 @@ func TestUnknownRouteAndMethod(t *testing.T) {
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			response := httptest.NewRecorder()
-			NewHandler(nil, nil, nil).ServeHTTP(response, httptest.NewRequest(tc.method, tc.path, nil))
+			New(Deps{}).ServeHTTP(response, httptest.NewRequest(tc.method, tc.path, nil))
 			if response.Code != tc.want {
 				t.Fatalf("status = %d, want %d", response.Code, tc.want)
 			}
@@ -224,7 +224,7 @@ func TestClerkOtherUserCannotReadApplication(t *testing.T) {
 		"user_clerk_a": ownerA,
 		"user_clerk_b": ownerB,
 	}}
-	handler := NewHandler(verifier, mapper, store)
+	handler := New(Deps{Clerk: verifier, Identities: mapper, Applications: store})
 
 	// User B's token is signed by a different key, so it fails verification:
 	// cross-user access is rejected before any store lookup.
@@ -255,7 +255,7 @@ func TestClerkUnlinkedSubjectOwnsItself(t *testing.T) {
 	// Clerk user is a new signup whose stable owner is the Clerk subject
 	// itself — not rejected, not mapped to any Supabase auth.users row.
 	mapper := testMapper{bindings: map[string]string{}}
-	handler := NewHandler(verifier, mapper, store)
+	handler := New(Deps{Clerk: verifier, Identities: mapper, Applications: store})
 	res := requireAuth(t, handler, http.MethodPost, "/api/applications", token, `{"company":"Acme","role":"Engineer","status":"saved"}`)
 	if res.Code != http.StatusCreated {
 		t.Fatalf("status = %d, body = %s, want 201 for unbound Clerk subject", res.Code, res.Body.String())
@@ -287,7 +287,7 @@ func TestClerkJWKSOutageReturnsUnavailable(t *testing.T) {
 	}
 	verifier.SetNow(func() time.Time { return now })
 	token, _ := signTestRS256(t, now, map[string]any{"iss": server.URL, "sub": "clerk-a"}, "kid")
-	handler := NewHandler(verifier, testMapper{bindings: map[string]string{}}, &isolationStore{})
+	handler := New(Deps{Clerk: verifier, Identities: testMapper{bindings: map[string]string{}}, Applications: &isolationStore{}})
 	res := requireAuth(t, handler, http.MethodGet, "/api/me", token, "")
 	if res.Code != http.StatusServiceUnavailable || strings.Contains(res.Body.String(), "tls") {
 		t.Fatalf("JWKS failure response = %d %q, want redacted 503", res.Code, res.Body.String())

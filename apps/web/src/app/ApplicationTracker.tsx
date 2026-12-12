@@ -19,6 +19,7 @@ import {
   deleteApplication,
   listIntakeEvidence,
   getNotificationSettings,
+  invalidateAccountCache,
   listApplications,
   listTasks,
   patchApplication,
@@ -828,7 +829,11 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     <DiscoveryPanel
       load={async () => listDiscovery(await sessionToken())}
       savePreferences={async (input) => saveDiscoveryPreferences(await sessionToken(), input)}
-      saveListing={async (id) => saveDiscoveryListing(await sessionToken(), id)}
+      saveListing={async (id) => {
+        const saved = await saveDiscoveryListing(await sessionToken(), id);
+        invalidateAccountCache();
+        return saved;
+      }}
       onSaved={() => reload()}
     />
   ) : null;

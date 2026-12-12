@@ -62,7 +62,7 @@ func intakeTestHandlerWithPolicy(t *testing.T, store intakeStore, policy IntakeP
 	mapper := testMapper{bindings: map[string]string{
 		"intake-clerk-a": "owner-a", "intake-clerk-b": "owner-b",
 	}}
-	handler := NewHandlerWithIntakePolicy(verifier, mapper, nil, nil, nil, nil, nil, nil, store, policy)
+	handler := New(Deps{Clerk: verifier, Identities: mapper, Intake: store, IntakePolicy: &policy})
 	return handler, tokenA, tokenB
 }
 

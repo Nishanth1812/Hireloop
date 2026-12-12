@@ -12,6 +12,7 @@ import (
 	"hireloop/api/internal/accounts"
 	"hireloop/api/internal/applications"
 	"hireloop/api/internal/clerk"
+	"hireloop/api/internal/contacts"
 	"hireloop/api/internal/discovery"
 	"hireloop/api/internal/emailidentities"
 	"hireloop/api/internal/identities"
@@ -42,6 +43,12 @@ type emailIdentityService interface {
 	Verify(context.Context, string, string, string) (emailidentities.Identity, error)
 }
 
+// accountGate is the optional one-query form of the tombstone check plus the
+// identity lookup. accounts.Store implements it.
+type accountGate interface {
+	Gate(ctx context.Context, subject string) (state accounts.Status, owner string, bound bool, err error)
+}
+
 type user struct {
 	ID string `json:"id"`
 	// Subject is the verified Clerk subject. It is the only owner id the
@@ -53,12 +60,13 @@ type user struct {
 // applicationPage is the bounded list envelope. Items is one keyset page;
 // Total and Counts describe every matching row so the UI never has to infer
 // totals from a page, and never claims more or fewer results than the query
-// returned. NextCursor is null on the last page.
+// returned. NextCursor is null on the last page. Total and Counts are left out
+// only when the caller asked for counts=none.
 type applicationPage struct {
 	Items      []applications.Application `json:"items"`
 	PageSize   int                        `json:"page_size"`
-	Total      int                        `json:"total"`
-	Counts     applicationCounts          `json:"counts"`
+	Total      *int                       `json:"total,omitempty"`
+	Counts     *applicationCounts         `json:"counts,omitempty"`
 	NextCursor *string                    `json:"next_cursor"`
 }
 
@@ -74,58 +82,55 @@ type applicationCounts struct {
 	Withdrawn    int `json:"withdrawn"`
 }
 
-// NewHandler keeps the applications-only handler used by existing callers and
-// tests. Production wires task routes through NewHandlerWithTasks.
-func NewHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store) http.Handler {
-	return NewHandlerWithTasks(clerkVerifier, identityMapper, store, nil, nil, nil)
+// Deps is everything the HTTP handler can serve. Each route group checks its
+// own dependency and answers 503 when it is nil, so tests and partial
+// deployments set only what they use. Clerk and Identities are required for
+// every authenticated route.
+type Deps struct {
+	Clerk        *clerk.Verifier
+	Identities   identities.Mapper
+	Applications applications.Store
+	Tasks        tasks.Store
+	Reminders    notificationSettingsStore
+	Webhooks     *resend.WebhookVerifier
+	// Accounts adds export, deletion and the tombstone guard on every route.
+	// Without ClerkDeleter local erasure still runs and stays pending.
+	Accounts     accounts.LifecycleStore
+	ClerkDeleter accounts.ClerkDeleter
+	Intake       intakeStore
+	// IntakePolicy configures the capture kill switch and per-owner rate
+	// limit; nil means enabled with the default limit.
+	IntakePolicy *IntakePolicy
+	Resume       resumeStore
+	// Aliases, IntakeDomain and SigningSecrets enable signed email forwarding.
+	Aliases        aliasStore
+	IntakeDomain   string
+	SigningSecrets []string
+	// Provider enables tailored-résumé generation; nil keeps it closed.
+	Provider        resume.Provider
+	EmailIdentities emailIdentityService
+	JobFetcher      *resume.JobFetcher
+	Discovery       discovery.Store
+	Contacts        contacts.Store
+
+	// forward overrides the forwarding built from Aliases (tests only).
+	forward *forwarding
 }
 
-// NewHandlerWithResume is the production constructor for the Phase 3 backend
-// foundations: reviewed master résumé and evidence library. The earlier
-// constructors pass a nil résumé store, preserving their existing behavior and
-// failing the new persistence routes closed with 503. Extraction is offline
-// and works without a store.
-func NewHandlerWithResume(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, policy IntakePolicy, resumeStore resumeStore) http.Handler {
-	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, resumeStore, nil)
-}
-
-// NewHandlerWithForwarding wires signed email intake and alias management.
-func NewHandlerWithForwarding(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, policy IntakePolicy, resumeStore resumeStore, aliases aliasStore, domain string, secrets []string) http.Handler {
-	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, resumeStore, newForwarding(aliases, domain, secrets))
-}
-
-// NewHandlerWithForwardingAndTailoring adds the explicitly configured local
-// provider to the production handler. A nil provider keeps generation closed.
-func NewHandlerWithForwardingAndTailoring(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, policy IntakePolicy, resumeStore resumeStore, aliases aliasStore, domain string, secrets []string, provider resume.Provider, emailIdentities emailIdentityService, jobFetcher *resume.JobFetcher, discoveryStore discovery.Store) http.Handler {
-	return newHandlerWithProvider(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, resumeStore, newForwarding(aliases, domain, secrets), provider, emailIdentities, jobFetcher, discoveryStore)
-}
-
-func NewHandlerWithTasks(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier) http.Handler {
-	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, nil, nil, nil, defaultIntakePolicy(), nil, nil)
-}
-
-// NewHandlerWithAccount is the production constructor. It adds the account
-// export/deletion routes, manual intake capture, and the tombstone guard on
-// every protected route. The lifecycle store is required. Without a Clerk
-// deletion capability the local erasure still runs and stays pending rather
-// than claiming completion.
-func NewHandlerWithAccount(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore) http.Handler {
-	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, defaultIntakePolicy(), nil, nil)
-}
-
-// NewHandlerWithIntakePolicy is the production constructor for deployments
-// that configure the capture kill switch and per-owner rate limit. Other
-// constructors use a permissive default so callers without an intake store
-// keep their existing behavior.
-func NewHandlerWithIntakePolicy(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, policy IntakePolicy) http.Handler {
-	return newHandler(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, policy, nil, nil)
-}
-
-func newHandler(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, intakePolicy IntakePolicy, resumeStore resumeStore, forward *forwarding) http.Handler {
-	return newHandlerWithProvider(clerkVerifier, identityMapper, store, taskStore, reminderStore, webhookVerifier, accountStore, clerkDeleter, intakeStore, intakePolicy, resumeStore, forward, nil, nil, nil, nil)
-}
-
-func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identities.Mapper, store applications.Store, taskStore tasks.Store, reminderStore notificationSettingsStore, webhookVerifier *resend.WebhookVerifier, accountStore accounts.LifecycleStore, clerkDeleter accounts.ClerkDeleter, intakeStore intakeStore, intakePolicy IntakePolicy, resumeStore resumeStore, forward *forwarding, provider resume.Provider, emailIdentities emailIdentityService, jobFetcher *resume.JobFetcher, discoveryStore discovery.Store) http.Handler {
+// New builds the API handler from its dependencies.
+func New(d Deps) http.Handler {
+	clerkVerifier, identityMapper, store, taskStore := d.Clerk, d.Identities, d.Applications, d.Tasks
+	reminderStore, webhookVerifier, accountStore, clerkDeleter := d.Reminders, d.Webhooks, d.Accounts, d.ClerkDeleter
+	intakeStore, resumeStore, provider, emailIdentities := d.Intake, d.Resume, d.Provider, d.EmailIdentities
+	jobFetcher, discoveryStore, contactStore := d.JobFetcher, d.Discovery, d.Contacts
+	intakePolicy := defaultIntakePolicy()
+	if d.IntakePolicy != nil {
+		intakePolicy = *d.IntakePolicy
+	}
+	forward := d.forward
+	if forward == nil {
+		forward = newForwarding(d.Aliases, d.IntakeDomain, d.SigningSecrets)
+	}
 	// The CSV slice needs the concrete match/confirm methods. Read-only
 	// preview degrades to no matches when a simple test store is supplied;
 	// confirmation fails closed with 503.
@@ -176,6 +181,24 @@ func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identi
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return user{}, false
 			}
+			// A store that can answer both questions at once saves a round
+			// trip on every request; the checks and failure modes are the same.
+			if gate, ok := accountStore.(accountGate); ok {
+				state, bound, found, err := gate.Gate(r.Context(), cu.ID)
+				if err != nil {
+					http.Error(w, "authentication unavailable", http.StatusServiceUnavailable)
+					return user{}, false
+				}
+				if state == accounts.StatusPending || state == accounts.StatusCompleted {
+					http.Error(w, "account is deleted", http.StatusForbidden)
+					return user{}, false
+				}
+				owner := cu.ID
+				if found {
+					owner = bound
+				}
+				return user{ID: owner, Subject: cu.ID, Email: cu.Email}, true
+			}
 			// A tombstone blocks every protected route, including a JWT that
 			// was issued before deletion. If the lifecycle state cannot be
 			// checked, fail closed with 503 rather than serving deleted data.
@@ -207,6 +230,7 @@ func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identi
 		return user{}, false
 	}
 	registerDiscoveryRoutes(mux, authenticate, discoveryStore)
+	registerContactRoutes(mux, authenticate, contactStore)
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
 		u, ok := authenticate(w, r)
 		if !ok {
@@ -643,12 +667,11 @@ func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identi
 			cursor := result.NextCursor
 			nextCursor = &cursor
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(applicationPage{
-			Items:    result.Items,
-			PageSize: result.PageSize,
-			Total:    result.Total,
-			Counts: applicationCounts{
+		page := applicationPage{Items: result.Items, PageSize: result.PageSize, NextCursor: nextCursor}
+		if !query.SkipCounts {
+			total := result.Total
+			page.Total = &total
+			page.Counts = &applicationCounts{
 				Saved:        result.Counts.Saved,
 				Applied:      result.Counts.Applied,
 				Interviewing: result.Counts.Interviewing,
@@ -656,9 +679,10 @@ func newHandlerWithProvider(clerkVerifier *clerk.Verifier, identityMapper identi
 				Accepted:     result.Counts.Accepted,
 				Rejected:     result.Counts.Rejected,
 				Withdrawn:    result.Counts.Withdrawn,
-			},
-			NextCursor: nextCursor,
-		})
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(page)
 	})
 	mux.HandleFunc("GET /api/applications/{id}", func(w http.ResponseWriter, r *http.Request) {
 		u, ok := authenticate(w, r)
