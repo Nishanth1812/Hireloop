@@ -103,3 +103,24 @@ test("shows a local keyword match for pasted job text without any provider call"
   expect(match.textContent).toMatch(/not a hiring prediction/i);
   expect(fetchCalls.some((path) => path.includes("/tailoring/estimate") || path.includes("/tailoring/generate"))).toBe(false);
 });
+
+test("evidence-library skills count toward the local keyword match", async () => {
+  const base = globalThis.fetch;
+  globalThis.fetch = async (path, options = {}) => {
+    if (String(path).startsWith("/api/resume/evidence")) {
+      return Response.json({ count: 1, items: [{ id: "e1", type: "project", title: "Infra project", description: "", dates: "", skills: ["Terraform"], link: "", created_at: "", updated_at: "" }] });
+    }
+    return base(path, options);
+  };
+  await act(async () => root.render(<TailoringPanel applicationId="application-1" getToken={async () => "token"} />));
+  const textarea = container.querySelector("#tailoring-job-text");
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(browser.HTMLTextAreaElement.prototype, "value").set;
+    setter.call(textarea, "Terraform Terraform Kubernetes Kubernetes");
+    textarea.dispatchEvent(new browser.Event("input", { bubbles: true }));
+  });
+  const match = container.querySelector(".job-match");
+  expect(match.textContent).toContain("50%");
+  expect(match.textContent).toContain("Found: terraform");
+  expect(match.textContent).toContain("Not found: kubernetes");
+});

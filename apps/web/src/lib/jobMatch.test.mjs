@@ -38,3 +38,10 @@ test("matching is case-insensitive and ignores numbers", () => {
   assert.deepEqual(result.missing, []);
   assert.equal(result.percent, 100);
 });
+
+test("evidence-library text counts toward coverage alongside the résumé", () => {
+  const job = "Terraform Terraform Python Python";
+  const result = jm.matchJobToResume(job, sections({ skills: ["Python"] }), ["Platform project", "Built infrastructure with Terraform"]);
+  assert.deepEqual(result.matched, ["python", "terraform"]);
+  assert.equal(result.percent, 100);
+});

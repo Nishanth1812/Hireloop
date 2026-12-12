@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   createJobSnapshot, createJobSnapshotFromSavedURL, createTailoredVersion, createTailoringEstimate, decideTailoringSuggestion,
   downloadTailoredMarkdown, downloadTailoredPDF, generateTailoring, getAIBudget, getResumeMaster, getTailoringProviders,
-  listTailoredVersions, listTailoringRequests, setAIBudget, setTailoringConsent,
+  listResumeEvidence, listTailoredVersions, listTailoringRequests, setAIBudget, setTailoringConsent,
   type AIBudget, type ResumeSections, type TailoredVersion, type TailoringEstimate, type TailoringProvider,
   type TailoringRequest, type TailoringSuggestion,
 } from "@/lib/api";
@@ -16,6 +16,7 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
   const [budget, setBudget] = useState<AIBudget | null>(null);
   const [masterUpdatedAt, setMasterUpdatedAt] = useState("");
   const [masterSections, setMasterSections] = useState<ResumeSections | null>(null);
+  const [evidenceText, setEvidenceText] = useState<string[]>([]);
   const [versions, setVersions] = useState<TailoredVersion[]>([]);
   const [requests, setRequests] = useState<TailoringRequest[]>([]);
   const [jobText, setJobText] = useState("");
@@ -41,6 +42,10 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
     setBudgetDraft(String(nextBudget.limit_units));
     setMasterUpdatedAt(master?.updated_at ?? "");
     setMasterSections(master?.sections ?? null);
+    // Evidence only widens the local keyword match, so a failure to read it
+    // leaves the match based on the master résumé alone.
+    const evidence = await listResumeEvidence(token, 100).catch(() => null);
+    setEvidenceText(evidence ? evidence.items.flatMap((item) => [item.title, item.description, ...item.skills]) : []);
     setRequests(nextRequests.items);
     setVersions(nextVersions.items);
   }, [applicationId, getToken]);
@@ -55,7 +60,7 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
     return () => { cancelled = true; };
   }, [reload]);
 
-  const jobMatch = masterSections && jobText.trim() ? matchJobToResume(jobText, masterSections) : null;
+  const jobMatch = masterSections && jobText.trim() ? matchJobToResume(jobText, masterSections, evidenceText) : null;
   const operation = provider?.operations.find((item) => item.operation === "tailor_resume");
   const estimatedCost = estimate?.units ?? Number.POSITIVE_INFINITY;
   const canGenerate = !!provider?.available && !!operation?.enabled && !!estimate && !!snapshotId &&
@@ -148,7 +153,7 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
     {jobMatch && <div className="message job-match" aria-live="polite">
       <h4>Keyword match (checked in your browser)</h4>
       {jobMatch.percent === null ? <p>No distinctive keywords were found in this text.</p> : <>
-        <p><strong>{jobMatch.percent}%</strong> of this posting&apos;s top keywords already appear in your master résumé.</p>
+        <p><strong>{jobMatch.percent}%</strong> of this posting&apos;s top keywords already appear in your master résumé or evidence library.</p>
         <p>Found: {jobMatch.matched.length ? jobMatch.matched.join(", ") : "none"}</p>
         <p>Not found: {jobMatch.missing.length ? jobMatch.missing.join(", ") : "none"}</p>
         <p className="muted">This is a reading aid, not a hiring prediction. Add a missing keyword only if it is true for you.</p>

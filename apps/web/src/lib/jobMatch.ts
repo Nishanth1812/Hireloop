@@ -67,10 +67,13 @@ export function jobKeywords(jobText: string): string[] {
     .map(([term]) => term);
 }
 
-export function matchJobToResume(jobText: string, sections: ResumeSections): JobMatch {
+// extraText is optional additional material the owner has recorded, such as
+// evidence-library titles, descriptions and skills, so work that is not on the
+// master résumé still counts as covered.
+export function matchJobToResume(jobText: string, sections: ResumeSections, extraText: string[] = []): JobMatch {
   const keywords = jobKeywords(jobText);
   if (keywords.length === 0) return { matched: [], missing: [], percent: null };
-  const have = new Set(termsOf(resumeText(sections)));
+  const have = new Set(termsOf([resumeText(sections), ...extraText].join("\n")));
   const matched = keywords.filter((term) => have.has(term));
   const missing = keywords.filter((term) => !have.has(term));
   return { matched, missing, percent: Math.round((matched.length / keywords.length) * 100) };
