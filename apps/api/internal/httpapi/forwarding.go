@@ -29,6 +29,7 @@ type aliasStore interface {
 	Revoke(context.Context, string) error
 	Resolve(context.Context, string) (string, error)
 }
+
 // The in-memory replay cache is used only when the store has no persistent
 // replay table. Entries outlive the signature's five-minute window, so a
 // replay is caught for as long as its signature could still verify.
