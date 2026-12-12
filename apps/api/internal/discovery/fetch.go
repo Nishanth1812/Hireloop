@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"hireloop/api/internal/netguard"
 )
 
 type ipLookup func(context.Context, string) ([]net.IP, error)
@@ -53,7 +55,7 @@ func validateFetchURL(source SourceConfig, raw string) error {
 		(parsed.Port() != "" && parsed.Port() != "443") || !allowedHost(source.AllowedHosts, parsed.Hostname()) {
 		return fmt.Errorf("discovery: endpoint must use HTTPS on an exact allowlisted host")
 	}
-	if ip := net.ParseIP(parsed.Hostname()); ip != nil && !publicIP(ip) {
+	if ip := net.ParseIP(parsed.Hostname()); ip != nil && !netguard.PublicIP(ip) {
 		return fmt.Errorf("discovery: endpoint resolves to a non-public address")
 	}
 	return nil
@@ -76,7 +78,7 @@ func safeHTTPClient(source SourceConfig, lookup ipLookup) *http.Client {
 				return nil, fmt.Errorf("discovery: source host address lookup failed")
 			}
 			for _, ip := range ips {
-				if !publicIP(ip) {
+				if !netguard.PublicIP(ip) {
 					return nil, fmt.Errorf("discovery: source host returned a non-public address")
 				}
 			}
@@ -97,23 +99,4 @@ func safeHTTPClient(source SourceConfig, lookup ipLookup) *http.Client {
 			return nil
 		},
 	}
-}
-
-func publicIP(ip net.IP) bool {
-	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
-		return false
-	}
-	var blocked = []string{
-		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24",
-		"198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "2001:db8::/32",
-		// IPv4-compatible and NAT64/6to4 forms can route to private IPv4 hosts.
-		"::/96", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "100::/64", "2001::/23", "3fff::/20",
-	}
-	for _, block := range blocked {
-		_, network, _ := net.ParseCIDR(block)
-		if network.Contains(ip) {
-			return false
-		}
-	}
-	return true
 }
