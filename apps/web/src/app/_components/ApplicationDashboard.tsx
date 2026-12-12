@@ -277,7 +277,7 @@ export function ApplicationDashboard({
       {error && <p className="message error-message" role="alert">{error}</p>}
       {notice && <p className="message success-message" role="status">{notice}</p>}
 
-      <RecommendationsPanel applications={result.items} getToken={accountGetToken} onTaskCreated={onRetryTasks} />
+      <RecommendationsPanel applications={result.items} accountWide getToken={accountGetToken} onTaskCreated={onRetryTasks} refreshKey={taskPage} />
 
       <TodayPanel
         tasks={taskPage.items}

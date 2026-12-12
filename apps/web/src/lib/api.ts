@@ -156,11 +156,59 @@ export function revokeForwardingAlias(token: string): Promise<void> {
   });
 }
 
+// Whole-account reads (every application, contact or open task) walk many
+// pages, and the dashboard and Companies page both need them. A short-lived,
+// per-account cache shares one walk between views. Any write sent through this
+// module clears it, so a view never shows data older than its own last change.
+const ACCOUNT_CACHE_TTL_MS = 20_000;
+const accountCache = new Map<string, { expires: number; value: Promise<unknown> }>();
+
+// accountKey scopes cached data to the signed-in user. The JWT subject is read
+// without verification: it only selects a cache slot for a token this browser
+// already holds, and the API still verifies every request. A token that is
+// not a JWT is used whole, which is never shared between users.
+function accountKey(token: string): string {
+  const payload = token.split(".")[1];
+  if (payload) {
+    try {
+      const claims = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")));
+      if (typeof claims?.sub === "string" && claims.sub) return `sub:${claims.sub}`;
+    } catch {
+      // Fall through to the raw token.
+    }
+  }
+  return `token:${token}`;
+}
+
+function cachedAccountRead<T>(name: string, token: string, load: () => Promise<T>): Promise<T> {
+  const key = `${accountKey(token)}|${name}`;
+  const now = Date.now();
+  const hit = accountCache.get(key);
+  if (hit && hit.expires > now) return hit.value as Promise<T>;
+  const value = load();
+  accountCache.set(key, { expires: now + ACCOUNT_CACHE_TTL_MS, value });
+  // A failed read is not kept, so the next view retries instead of repeating
+  // the error for the rest of the window.
+  value.catch(() => {
+    if (accountCache.get(key)?.value === value) accountCache.delete(key);
+  });
+  return value;
+}
+
+// invalidateAccountCache drops every cached whole-account read. Writes made
+// through this module call it automatically; callers that write through
+// another client (job discovery) call it themselves.
+export function invalidateAccountCache(): void {
+  accountCache.clear();
+}
+
 async function authenticatedResponse(path: string, token: string, init: RequestInit = {}): Promise<Response> {
   // No request may be sent without a verified session token. Callers resolve
   // the token before reading a file, so an expired session cannot upload CSV
   // bytes or read another owner's data.
   if (!token) throw new Error("Your session is unavailable. Please sign in again.");
+  const method = (init.method ?? "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD") invalidateAccountCache();
   try {
     return await fetch(path, {
       ...init,
@@ -237,7 +285,11 @@ const ALL_APPLICATIONS_MAX_PAGES = 40;
 // that group across the whole account. It stops with an error rather than
 // returning a silently partial list when the API repeats a cursor or exceeds
 // the page cap.
-export async function listAllApplications(token: string): Promise<Application[]> {
+export function listAllApplications(token: string): Promise<Application[]> {
+  return cachedAccountRead("applications", token, () => walkAllApplications(token));
+}
+
+async function walkAllApplications(token: string): Promise<Application[]> {
   const filters: ApplicationFilters = { q: "", status: "", channel: "" };
   const collected: Application[] = [];
   const seen = new Set<string>();
@@ -296,9 +348,11 @@ export async function listContacts(token: string, applicationId: string): Promis
 
 // listAllContacts reads every contact the owner has recorded, across all
 // applications, for views that group by company.
-export async function listAllContacts(token: string): Promise<Contact[]> {
-  const page = await request<{ items: Contact[] }>("/api/contacts", token);
-  return page.items;
+export function listAllContacts(token: string): Promise<Contact[]> {
+  return cachedAccountRead("contacts", token, async () => {
+    const page = await request<{ items: Contact[] }>("/api/contacts", token);
+    return page.items;
+  });
 }
 
 export function createContact(token: string, applicationId: string, input: ContactInput): Promise<Contact> {
@@ -616,6 +670,27 @@ export function listTasks(token: string, showAll = false, cursor: string | null 
   if (group) params.set("group", group);
   const query = params.toString();
   return request(`/api/tasks${query ? `?${query}` : ""}`, token);
+}
+
+const ALL_TASKS_MAX_PAGES = 40;
+
+// listAllOpenTasks walks every page of open tasks. Like listAllApplications it
+// fails loudly rather than return a partial list that would look complete.
+export function listAllOpenTasks(token: string): Promise<Task[]> {
+  return cachedAccountRead("open-tasks", token, async () => {
+    const collected: Task[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    for (let page = 0; page < ALL_TASKS_MAX_PAGES; page += 1) {
+      const result: TaskPage = await listTasks(token, false, cursor);
+      collected.push(...result.items);
+      if (!result.next_cursor) return collected;
+      if (seen.has(result.next_cursor)) throw new Error("Your tasks could not be read completely: the API repeated a page cursor.");
+      seen.add(result.next_cursor);
+      cursor = result.next_cursor;
+    }
+    throw new Error(`Your tasks could not be read completely: more than ${ALL_TASKS_MAX_PAGES} pages.`);
+  });
 }
 
 // listTasksByApplication fetches every task linked to the application: the

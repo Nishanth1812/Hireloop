@@ -1,4 +1,4 @@
-import type { Application, ApplicationStatus } from "./api";
+import type { Application, ApplicationStatus, Task } from "./api";
 
 // Next-step suggestions are computed in the browser from applications the
 // owner has already loaded. They are deterministic, need no provider and send
@@ -75,7 +75,13 @@ const PRIORITY_RANK: Record<RecommendationPriority, number> = { high: 0, medium:
 
 // recommendNextSteps returns the actions most worth taking now, highest
 // priority first. Each rule explains its reason so the owner can judge it.
-export function recommendNextSteps(applications: Application[], now: Date = new Date()): Recommendation[] {
+// openTasks lets a suggestion step aside once its task already exists: a
+// suggestion is dropped when an open task on the same application carries the
+// title it would create, so pressing "Add task" twice cannot duplicate work.
+export function recommendNextSteps(applications: Application[], now: Date = new Date(), openTasks: Task[] = []): Recommendation[] {
+  const scheduled = new Set(
+    openTasks.filter((task) => task.status === "open").map((task) => `${task.application_id}|${task.title.trim().toLowerCase()}`),
+  );
   const out: Recommendation[] = [];
 
   for (const application of applications) {
@@ -135,7 +141,7 @@ export function recommendNextSteps(applications: Application[], now: Date = new 
         applicationId: application.id,
         title: `Save the posting link for ${label}`,
         reason: "A saved role without a link or job ID is hard to find again.",
-          task: null,
+        task: null,
       });
     }
 
@@ -170,5 +176,7 @@ export function recommendNextSteps(applications: Application[], now: Date = new 
     }
   }
 
-  return out.sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.title.localeCompare(b.title));
+  return out
+    .filter((item) => !(item.task && item.applicationId && scheduled.has(`${item.applicationId}|${item.task.title.trim().toLowerCase()}`)))
+    .sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.title.localeCompare(b.title));
 }

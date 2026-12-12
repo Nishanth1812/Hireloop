@@ -21,6 +21,7 @@ mock.module("next/link", () => ({
 
 const { createRoot } = await import("react-dom/client");
 const { CompaniesView } = await import("./CompaniesView");
+const { invalidateAccountCache } = await import("@/lib/api");
 const originalFetch = globalThis.fetch;
 let root, container;
 
@@ -31,6 +32,7 @@ const app = (id, company, role, status, extra = {}) => ({
 const session = { getToken: async () => "tok", user: { emailAddresses: [{ emailAddress: "me@example.test" }] } };
 
 beforeEach(() => {
+  invalidateAccountCache();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -134,6 +136,8 @@ test("lists each application's contacts under its company and survives a contact
 
   await act(async () => root.unmount());
   root = createRoot(container);
+  // A remount within the cache window reuses the read; clear it to force one.
+  invalidateAccountCache();
   globalThis.fetch = async (path) => String(path).startsWith("/api/contacts")
     ? new Response("{}", { status: 503 })
     : Response.json({ items, page_size: 50, total: 1, counts: {}, next_cursor: null });

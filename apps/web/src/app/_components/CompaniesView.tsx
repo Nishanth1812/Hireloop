@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { SignOutButton, useSession } from "@clerk/nextjs";
 import { listAllApplications, listAllContacts, stageLabel } from "@/lib/api";
@@ -48,14 +48,25 @@ function CompaniesList({ session }: { session: Session }) {
     return () => { cancelled = true; };
   }, [session]);
 
-  const contactsByApplication = new Map<string, Contact[]>();
-  for (const contact of contacts) {
-    contactsByApplication.set(contact.application_id, [...(contactsByApplication.get(contact.application_id) ?? []), contact]);
-  }
+  // Grouping depends on the data, not the search text, so typing in the search
+  // box only filters the memoised groups.
+  const contactsByApplication = useMemo(() => {
+    const byApplication = new Map<string, Contact[]>();
+    for (const contact of contacts) {
+      const list = byApplication.get(contact.application_id);
+      if (list) list.push(contact);
+      else byApplication.set(contact.application_id, [contact]);
+    }
+    return byApplication;
+  }, [contacts]);
+  const allGroups = useMemo(() => (applications ? groupByCompany(applications) : []), [applications]);
   const needle = query.trim().toLowerCase();
-  const groups: CompanyGroup[] = applications
-    ? groupByCompany(applications).filter((group) => !needle || group.company.toLowerCase().includes(needle))
-    : [];
+  const groups: CompanyGroup[] = needle ? allGroups.filter((group) => group.company.toLowerCase().includes(needle)) : allGroups;
+  const getToken = useCallback(async () => {
+    const token = await session.getToken();
+    if (!token) throw new Error("Your session could not be verified. Sign in again.");
+    return token;
+  }, [session]);
 
   return (
     <main className="page-shell">
@@ -83,11 +94,7 @@ function CompaniesList({ session }: { session: Session }) {
 
       {applications !== null && (
         <>
-          <RecommendationsPanel applications={applications} scope="all" getToken={async () => {
-            const token = await session.getToken();
-            if (!token) throw new Error("Your session could not be verified. Sign in again.");
-            return token;
-          }} />
+          <RecommendationsPanel applications={applications} scope="all" getToken={getToken} />
           <InsightsPanel applications={applications} />
           <div className="field">
             <label htmlFor="company-search">Search companies</label>

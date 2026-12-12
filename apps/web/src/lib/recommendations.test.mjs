@@ -130,3 +130,15 @@ test("dueDateAfter adds calendar days across month ends in local time", () => {
   assert.equal(rec.dueDateAfter(new Date(2026, 11, 30, 23, 30), 2), "2027-01-01");
   assert.equal(rec.dueDateAfter(new Date(2026, 1, 27, 8, 0), 2), "2026-03-01");
 });
+
+test("a suggestion steps aside once its task is open on the same application", () => {
+  const stale = app({ applied_on: "2026-11-20" });
+  const task = (overrides = {}) => ({ application_id: "a1", title: "Follow up: Engineer at Acme", status: "open", ...overrides });
+  assert.equal(rec.recommendNextSteps([stale], now, [task()]).length, 0);
+  // Matching ignores case and surrounding spaces in the title.
+  assert.equal(rec.recommendNextSteps([stale], now, [task({ title: "  follow up: engineer at acme " })]).length, 0);
+  // A finished task, another application or another title does not count.
+  assert.equal(rec.recommendNextSteps([stale], now, [task({ status: "done" })]).length, 1);
+  assert.equal(rec.recommendNextSteps([stale], now, [task({ application_id: "a2" })]).length, 1);
+  assert.equal(rec.recommendNextSteps([stale], now, [task({ title: "Send thank-you" })]).length, 1);
+});
