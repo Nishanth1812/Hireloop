@@ -99,6 +99,12 @@ function CompaniesList({ session }: { session: Session }) {
                         {" "}— {stageLabel(application.status)}
                         {application.source ? `, via ${application.source}` : ""}
                         {application.applied_on ? `, applied ${formatDateOnly(application.applied_on)}` : ""}
+                        {application.notes && (
+                          <details className="company-notes">
+                            <summary>Notes</summary>
+                            <p>{application.notes}</p>
+                          </details>
+                        )}
                       </li>
                     ))}
                   </ul>

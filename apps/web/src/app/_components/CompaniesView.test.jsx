@@ -105,3 +105,18 @@ test("shows whole-account suggestions and a source breakdown above the company l
   expect(rows[0].textContent).toContain("LinkedIn");
   expect(rows[0].querySelectorAll("td")[0].textContent).toBe("2");
 });
+
+test("shows each application's notes under the company without exposing empty ones", async () => {
+  globalThis.fetch = async () => Response.json({
+    items: [
+      app("a1", "Acme", "Engineer", "applied", { notes: "Recruiter: Sam, sam@acme.test" }),
+      app("a2", "Acme", "Designer", "saved"),
+    ],
+    page_size: 50, total: 2, counts: {}, next_cursor: null,
+  });
+  await act(async () => root.render(<CompaniesView session={session} />));
+  await flush();
+  const notes = container.querySelectorAll(".company-notes");
+  expect(notes.length).toBe(1);
+  expect(notes[0].textContent).toContain("Recruiter: Sam");
+});
