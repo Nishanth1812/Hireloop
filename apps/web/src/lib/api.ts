@@ -273,6 +273,47 @@ export function deleteApplication(token: string, id: string): Promise<void> {
   return request(`/api/applications/${encodeURIComponent(id)}`, token, { method: "DELETE" });
 }
 
+// Contacts are people the owner has dealt with at an employer, recorded per
+// application. Every value is typed by the owner.
+export type Contact = {
+  id: string;
+  application_id: string;
+  name: string;
+  title: string;
+  email: string;
+  link: string;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+};
+export type ContactInput = Partial<Pick<Contact, "title" | "email" | "link" | "notes">> & Pick<Contact, "name">;
+export type ContactPatch = Partial<ContactInput>;
+
+export async function listContacts(token: string, applicationId: string): Promise<Contact[]> {
+  const page = await request<{ items: Contact[] }>(`/api/applications/${encodeURIComponent(applicationId)}/contacts`, token);
+  return page.items;
+}
+
+export function createContact(token: string, applicationId: string, input: ContactInput): Promise<Contact> {
+  return request(`/api/applications/${encodeURIComponent(applicationId)}/contacts`, token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export function patchContact(token: string, id: string, patch: ContactPatch): Promise<Contact> {
+  return request(`/api/contacts/${encodeURIComponent(id)}`, token, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deleteContact(token: string, id: string): Promise<void> {
+  return request(`/api/contacts/${encodeURIComponent(id)}`, token, { method: "DELETE" });
+}
+
 // CSV import uses the bounded preview/confirm contract in
 // docs/csv-review-confirm-api.md. Column indexes come straight from the review
 // component's mapping step; the client never guesses a header alias.
