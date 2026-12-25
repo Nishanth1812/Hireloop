@@ -158,6 +158,10 @@ test("setup controls are native, labelled and keyboard focusable", async () => {
   expect([...container.querySelector("#csv-map-company").options].map((option) => option.value)).toEqual(["", "0", "1", "2"]);
   expect(container.querySelector('label[for="csv-map-company"]').textContent).toMatch(/required/);
   expect(container.querySelector('label[for="csv-map-status"]').textContent).toMatch(/optional/);
+  // Headers matching a field's name or label are preselected and can be undone.
+  expect(["company", "role", "status"].map((key) => container.querySelector(`#csv-map-${key}`).value)).toEqual(["0", "1", "2"]);
+  expect(button("Preview every row").disabled).toBe(false);
+  await act(async () => setValue(container.querySelector("#csv-map-company"), ""));
   expect(button("Preview every row").disabled).toBe(true);
 });
 
@@ -217,7 +221,7 @@ test("duplicate header names stay distinguishable by their column index", async 
     setValue(container.querySelector("#csv-map-role"), "0");
   });
   await previewRows();
-  expect(requests[0].mapping).toEqual({ company: 1, role: 0 });
+  expect(requests[0].mapping).toEqual({ company: 1, role: 0, status: 2 });
 });
 
 test("header failures are announced, guess nothing, and retry repeats the same request", async () => {
@@ -310,7 +314,7 @@ test("a flagged row needs explicit acknowledgement before it can be imported", a
 
   expect(confirmPayloads.length).toBe(1);
   expect(confirmPayloads[0].selectedRows).toEqual([1, 3]);
-  expect(confirmPayloads[0].mapping).toEqual({ company: 0, role: 1 });
+  expect(confirmPayloads[0].mapping).toEqual({ company: 0, role: 1, status: 2 });
   expect(confirmPayloads[0].duplicateAcknowledgements).toEqual({
     3: { decision: "keep", matchKey: "sha256:opaque-review-fingerprint" },
   });
@@ -459,7 +463,8 @@ test("file and delimiter changes notify the caller and reset stale review state"
   expect(headerRequests.length).toBe(2);
   expect(headerRequests[1].delimiter).toBe("|");
   expect(container.querySelector(".csv-preview-table")).toBeNull();
-  expect(button("Preview every row").disabled).toBe(true);
+  // The new headers are read and matched again; nothing from the old preview stays.
+  expect(button("Preview every row").disabled).toBe(false);
 
   const replacement = makeFile("Company|Role\nGlobex|Designer\n");
   const input = container.querySelector("#csv-file");
@@ -590,7 +595,7 @@ test("a pending confirm is saved before dispatch and resumes with the exact id a
   expect(saved.operationId).toBe(confirmations[0].operationId);
   expect(saved.operationId).toMatch(uuidPattern);
   expect(saved.content).toBe(await csvFile.text());
-  expect(saved.mapping).toEqual({ company: 0, role: 1 });
+  expect(saved.mapping).toEqual({ company: 0, role: 1, status: 2 });
   expect(saved.selectedRows).toEqual([1, 3]);
   expect(saved.acknowledgements).toEqual({ 3: { decision: "keep", matchKey: "sha256:opaque-review-fingerprint" } });
 

@@ -1210,3 +1210,15 @@ test("listAllOpenTasks walks every open-task page and refuses a repeated cursor"
     api.invalidateAccountCache();
   }
 });
+
+test("a rejected CSV shows which line or mapping was at fault", async () => {
+  const originalFetch = globalThis.fetch;
+  const file = new File(["company,role\nAcme\n"], "applications.csv", { type: "text/csv" });
+  globalThis.fetch = async () => new Response("inconsistent column count on line 2: 1 columns, header has 2\n", { status: 400 });
+  try {
+    await assert.rejects(api.csvPreview("access-token", file, ",", { company: 0, role: 1 }), /The file was rejected: inconsistent column count on line 2/);
+    await assert.rejects(api.csvHeaders("access-token", file, ","), /line 2/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

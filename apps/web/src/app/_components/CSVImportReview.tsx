@@ -105,6 +105,19 @@ export interface CSVImportReviewProps {
 type Phase = "idle" | "headers" | "mapping" | "previewing" | "review" | "confirming" | "confirmed";
 type ErrorScope = "headers" | "preview" | "confirm";
 
+// Preselects columns whose header is the field's name or label, ignoring case,
+// punctuation and any hint in brackets. The reviewer can change every one.
+function matchHeaders(fields: CSVImportField[], headers: string[]): Record<string, number> {
+  const plain = (value: string) => value.replace(/\(.*?\)/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const names = headers.map(plain);
+  const found: Record<string, number> = {};
+  for (const field of fields) {
+    const index = names.findIndex((name) => name !== "" && (name === plain(field.key) || name === plain(field.label)));
+    if (index >= 0 && !Object.values(found).includes(index)) found[field.key] = index;
+  }
+  return found;
+}
+
 interface ImportError {
   scope: ErrorScope;
   message: string;
@@ -201,6 +214,8 @@ export function CSVImportReview({
   const lastPreviewRequest = useRef<CSVImportPreviewRequest | null>(null);
   const headersCallback = useRef(onHeaders);
   useEffect(() => { headersCallback.current = onHeaders; }, [onHeaders]);
+  const fieldsRef = useRef(fields);
+  useEffect(() => { fieldsRef.current = fields; }, [fields]);
 
   const busy = phase === "headers" || phase === "previewing" || phase === "confirming";
   const locked = pending !== null && phase !== "confirmed";
@@ -226,6 +241,7 @@ export function CSVImportReview({
           return;
         }
         setHeaders(nextHeaders);
+        setMapping((current) => (Object.keys(current).length ? current : matchHeaders(fieldsRef.current, nextHeaders)));
         setPhase("mapping");
       })
       .catch((caught) => {
