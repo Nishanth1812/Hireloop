@@ -40,7 +40,7 @@ func (s *dispatchStore) GetDeliveryPayloadWithTimestamp(_ context.Context, jobID
 	if !ok {
 		return Payload{}, time.Time{}, false, nil
 	}
-	t, _ := s.payloadTimes[k]
+	t := s.payloadTimes[k]
 	return p, t, true, nil
 }
 
