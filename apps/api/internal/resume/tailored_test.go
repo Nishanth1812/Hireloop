@@ -79,6 +79,35 @@ func TestRenderTailoredMarkdownIsDeterministic(t *testing.T) {
 	}
 }
 
+func TestRenderTailoredMarkdownPutsTheNameAndContactFirst(t *testing.T) {
+	master, err := Extract(ExtractInput{Text: "Asha Rao\nasha@example.test\n\nSkills\nGo, SQL\n\nHobbies\nChess"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(master.Skills) != 2 {
+		t.Fatalf("skills = %q, the hobbies must not be among them", master.Skills)
+	}
+	got, err := RenderTailoredMarkdown(master)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# Asha Rao\n\nasha@example.test\n\n## Skills\n- Go\n- SQL\n\n## Other\n- Hobbies\n- Chess\n"
+	if got != want {
+		t.Fatalf("markdown = %q, want %q", got, want)
+	}
+}
+
+// Without anything above the first section there is no header to move.
+func TestRenderTailoredMarkdownKeepsOtherSectionsLast(t *testing.T) {
+	got, err := RenderTailoredMarkdown(Sections{Other: []string{"Interests:", "Chess"}}.Normalize())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "# Résumé\n\n## Other\n- Interests:\n- Chess\n"; got != want {
+		t.Fatalf("markdown = %q, want %q", got, want)
+	}
+}
+
 func TestRenderTailoredPDFContainsEscapedSelectableText(t *testing.T) {
 	sections := Sections{Summary: `Engineer (Go) \\ résumé`}.Normalize()
 	pdf, err := RenderTailoredPDF(sections)
