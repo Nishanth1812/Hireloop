@@ -153,10 +153,14 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
     {provider?.available && <>
       <h3>Provider consent and monthly budget</h3>
       <p>{provider.id} · {provider.model}</p>
-      <label><input type="checkbox" checked={operation?.enabled ?? false} disabled={busy} onChange={(event) => void run((token) => setTailoringConsent(token, provider.id, "tailor_resume", event.target.checked), event.target.checked ? "Provider consent enabled." : "Provider consent disabled.", async (token) => {
-        const next = await getTailoringProviders(token);
-        setProvider(next.providers.find((item) => item.operations.some((entry) => entry.operation === "tailor_resume")) ?? null);
-      })} /> Allow this provider to tailor my résumé for this operation</label>
+      <label><input type="checkbox" checked={operation?.enabled ?? false} disabled={busy} onChange={(event) => {
+        // Read now: React resets the box before run() has fetched the token.
+        const enabled = event.target.checked;
+        void run((token) => setTailoringConsent(token, provider.id, "tailor_resume", enabled), enabled ? "Provider consent enabled." : "Provider consent disabled.", async (token) => {
+          const next = await getTailoringProviders(token);
+          setProvider(next.providers.find((item) => item.operations.some((entry) => entry.operation === "tailor_resume")) ?? null);
+        });
+      }} /> Allow this provider to tailor my résumé for this operation</label>
       <p className="muted">Consent is saved for this provider and operation. The estimate is still required for every generation.</p>
       <form onSubmit={(event) => { event.preventDefault(); const limit = Number(budgetDraft); if (Number.isSafeInteger(limit) && limit >= 0) void run(async (token) => { const next = await setAIBudget(token, budget?.month ?? "", limit); setBudget(next); }, "Monthly budget saved."); else setError("Enter a non-negative whole number of provider units."); }}>
         <label htmlFor="tailoring-budget">Monthly budget (provider units)</label>
