@@ -174,6 +174,9 @@ func TestApproxEmailIsClearlyLabelled(t *testing.T) {
 	if !strings.Contains(morning, "morning-of") || !strings.Contains(morning, "09:00 Asia/Kolkata") {
 		t.Errorf("morning body = %s", morning)
 	}
+	if got := buildReminderSubject("Call\r\nBcc: x@example.com\t\x00 now", Timing2hBefore); got != "Hireloop reminder: Call Bcc: x@example.com now" {
+		t.Fatalf("subject must stay on one line, got %q", got)
+	}
 	if got := buildReminderSubject("Interview", Timing2hBefore); got != "Hireloop reminder: Interview" {
 		t.Errorf("exact subject = %q", got)
 	}

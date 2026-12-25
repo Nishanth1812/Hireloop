@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
 
 	"hireloop/api/internal/resend"
 )
@@ -24,6 +26,10 @@ func approximateLabel(timing ReminderTiming) (string, bool) {
 // buildReminderSubject labels approximate reminders in the subject line so a
 // recipient can tell a nudge from an exact-deadline warning before opening it.
 func buildReminderSubject(title string, timing ReminderTiming) string {
+	// A subject is one line: a title with a line break would be refused.
+	title = strings.Join(strings.FieldsFunc(title, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}), " ")
 	if _, ok := approximateLabel(timing); ok {
 		return "Hireloop approximate reminder: " + title
 	}
