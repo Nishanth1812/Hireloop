@@ -3,14 +3,16 @@
 import { useEffect, useState } from "react";
 import type {
   Application, IntakeEvidence, ReviewEventType, ReviewProposal, ReviewProposalPage,
-  ReviewProposalPatch, ReviewDeadline,
+  ReviewProposalPatch, ReviewDeadline, Task,
 } from "@/lib/api";
-import { browserTimeZone, localDeadlineIssue } from "@/lib/tasks";
+import { browserTimeZone, deadlineText, localDeadlineIssue } from "@/lib/tasks";
 
 export interface ReviewInboxProps {
   applications: Application[];
   /** Whole-account read, so a review can be linked to an application on any page. */
   onListApplications?: () => Promise<Application[]>;
+  /** Every task of one application, to choose which one an update changes. */
+  onListTasks?: (applicationID: string) => Promise<Task[]>;
   onListEvidence: () => Promise<IntakeEvidence[]>;
   onListProposals: (cursor: string | null) => Promise<ReviewProposalPage>;
   onPrepare: (evidenceID: string) => Promise<ReviewProposal>;
@@ -26,6 +28,8 @@ const eventChoices: ReviewEventType[] = ["interview", "offer", "rejection", "res
 type Editor = {
   applicationID: string;
   eventType: ReviewEventType;
+  /** null lets the API find the task, as it does for a fresh proposal. */
+  taskID: string | null;
   title: string;
   duePrecision: ReviewDeadline["due_precision"];
   dueDate: string;
@@ -39,10 +43,21 @@ function messageOf(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
+function changesTask(eventType: ReviewEventType): boolean {
+  return eventType === "reschedule" || eventType === "cancellation";
+}
+
+// The stored task still applies only while the application and kind of update do.
+function storedTaskID(proposal: ReviewProposal, applicationID: string, eventType: ReviewEventType): string | null {
+  return applicationID === proposal.application_id && changesTask(proposal.event_type) && changesTask(eventType)
+    ? proposal.task_id ?? "" : null;
+}
+
 function editorFrom(proposal: ReviewProposal): Editor {
   return {
     applicationID: proposal.application_id,
     eventType: proposal.event_type,
+    taskID: storedTaskID(proposal, proposal.application_id, proposal.event_type),
     title: proposal.title,
     duePrecision: proposal.deadline.due_precision,
     dueDate: proposal.deadline.due_date,
@@ -68,17 +83,73 @@ function deadlineLabel(deadline: ReviewDeadline): string {
 // The label states what approval would do and where the old/new dates came from;
 // the full plain-language source is in the proposal reason.
 function updateContext(proposal: ReviewProposal): string | null {
+  const linked = proposal.task_id || proposal.supersedes_event_id;
   if (proposal.event_type === "reschedule") {
-    return proposal.supersedes_event_id
-      ? "Reschedule: approval moves the existing task to the stated deadline and marks the earlier event superseded. No stage is changed."
-      : "Reschedule: no earlier event with a deadline was found, so approval would create a new task from the stated deadline.";
+    return linked
+      ? `Reschedule: approval moves the existing task to the stated deadline${proposal.supersedes_event_id ? " and marks the earlier event superseded" : ""}. No stage is changed. Edit to see or change the task.`
+      : "Reschedule: no task to move was found, so approval would create a new task from the stated deadline. Edit to choose an existing task.";
   }
   if (proposal.event_type === "cancellation") {
-    return proposal.supersedes_event_id
-      ? "Cancellation: approval marks the linked task CANCELLED and suppresses its unsent reminders. No new deadline is created."
-      : "Cancellation: no linked task with a deadline was found. Choose an application with an open task or dismiss this proposal.";
+    return linked
+      ? "Cancellation: approval marks the linked task CANCELLED and suppresses its unsent reminders. No new deadline is created. Edit to see or change the task."
+      : "Cancellation: no task to cancel was found, so this cannot be approved yet. Edit to choose the task, or dismiss this proposal.";
   }
   return null;
+}
+
+/** Names the task a reschedule or cancellation changes and lets the reviewer pick another. */
+function TaskChoice({ id, applicationID, eventType, value, automatic, onListTasks, onChange }: {
+  id: string;
+  applicationID: string;
+  eventType: ReviewEventType;
+  value: string | null;
+  automatic: boolean;
+  onListTasks: (applicationID: string) => Promise<Task[]>;
+  onChange: (taskID: string | null) => void;
+}) {
+  const [tasks, setTasks] = useState<Task[] | null>(null);
+  const [error, setError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      setError("");
+      try {
+        const found = await onListTasks(applicationID);
+        if (!cancelled) setTasks(found);
+      } catch (caught) {
+        if (!cancelled) setError(messageOf(caught, "The tasks could not be loaded."));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [applicationID, onListTasks, retryKey]);
+
+  return (
+    <>
+      <label htmlFor={id}>Task to change</label>
+      <select id={id} value={value ?? "auto"}
+        onChange={(event) => onChange(event.target.value === "auto" ? null : event.target.value)}>
+        {automatic && <option value="auto">Newest open task with a deadline</option>}
+        <option value="">{eventType === "cancellation" ? "No task chosen" : "Create a new task"}</option>
+        {value && !tasks?.some((task) => task.id === value) && <option value={value}>Existing task</option>}
+        {tasks?.map((task) => (
+          <option key={task.id} value={task.id}>
+            {task.title} ({deadlineText(task).when}{task.status === "open" ? "" : `, ${task.status}`})
+          </option>
+        ))}
+      </select>
+      {!tasks && !error && <p className="muted" role="status">Loading tasks…</p>}
+      {error && (
+        <p className="message error-message" role="alert">
+          {error} <button className="button quiet" type="button" onClick={() => setRetryKey((key) => key + 1)}>Retry</button>
+        </p>
+      )}
+      {eventType === "cancellation" && tasks?.length === 0 && (
+        <p className="muted" role="note">This application has no task to cancel. Choose another application or event type, or dismiss the proposal.</p>
+      )}
+    </>
+  );
 }
 
 /**
@@ -87,7 +158,7 @@ function updateContext(proposal: ReviewProposal): string | null {
  * dismissal need a second, explicit click before a request is sent.
  */
 export function ReviewInboxPanel({
-  applications, onListApplications, onListEvidence, onListProposals, onPrepare, onEdit, onApprove, onDismiss, onCommitted,
+  applications, onListApplications, onListTasks, onListEvidence, onListProposals, onPrepare, onEdit, onApprove, onDismiss, onCommitted,
 }: ReviewInboxProps) {
   const [allApplications, setAllApplications] = useState<Application[] | null>(null);
   const [applicationsError, setApplicationsError] = useState("");
@@ -167,6 +238,8 @@ export function ReviewInboxPanel({
     const patch: ReviewProposalPatch = {};
     if (editor.applicationID !== proposal.application_id) patch.application_id = editor.applicationID;
     if (editor.eventType !== proposal.event_type) patch.event_type = editor.eventType;
+    if (editor.applicationID && changesTask(editor.eventType) && editor.taskID !== null &&
+      editor.taskID !== storedTaskID(proposal, editor.applicationID, editor.eventType)) patch.task_id = editor.taskID;
     if (editor.title !== proposal.title) patch.title = editor.title;
     if (editor.newCompany !== proposal.new_company) patch.new_company = editor.newCompany;
     if (editor.newRole !== proposal.new_role) patch.new_role = editor.newRole;
@@ -329,7 +402,10 @@ export function ReviewInboxPanel({
                 <select
                   id={`review-app-${proposal.id}`}
                   value={editor.applicationID}
-                  onChange={(event) => setEditor({ ...editor, applicationID: event.target.value })}
+                  onChange={(event) => setEditor({
+                    ...editor, applicationID: event.target.value,
+                    taskID: storedTaskID(proposal, event.target.value, editor.eventType),
+                  })}
                 >
                   <option value="">Create a new saved application</option>
                   {editor.applicationID && !choices.some((app) => app.id === editor.applicationID) && (
@@ -374,10 +450,25 @@ export function ReviewInboxPanel({
                 <select
                   id={`review-event-${proposal.id}`}
                   value={editor.eventType}
-                  onChange={(event) => setEditor({ ...editor, eventType: event.target.value as ReviewEventType })}
+                  onChange={(event) => {
+                    const eventType = event.target.value as ReviewEventType;
+                    setEditor({ ...editor, eventType, taskID: storedTaskID(proposal, editor.applicationID, eventType) });
+                  }}
                 >
                   {eventChoices.map((choice) => <option key={choice} value={choice}>{choice}</option>)}
                 </select>
+                {onListTasks && editor.applicationID && changesTask(editor.eventType) && (
+                  <TaskChoice
+                    key={editor.applicationID}
+                    id={`review-task-${proposal.id}`}
+                    applicationID={editor.applicationID}
+                    eventType={editor.eventType}
+                    value={editor.taskID}
+                    automatic={storedTaskID(proposal, editor.applicationID, editor.eventType) === null}
+                    onListTasks={onListTasks}
+                    onChange={(taskID) => setEditor({ ...editor, taskID })}
+                  />
+                )}
                 <label htmlFor={`review-precision-${proposal.id}`}>Deadline</label>
                 <select
                   id={`review-precision-${proposal.id}`}

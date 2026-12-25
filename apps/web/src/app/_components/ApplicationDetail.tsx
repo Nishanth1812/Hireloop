@@ -5,7 +5,7 @@ import type { FormEvent } from "react";
 import Link from "next/link";
 import { SignOutButton, useSession } from "@clerk/nextjs";
 import {
-  STAGE_CHOICES, createTask, getApplication, isWebURL, listEvents, listTasksByApplication,
+  STAGE_CHOICES, createTask, fetchAllPages, getApplication, isWebURL, listEvents, listTasksByApplication,
   listEmailIdentities, patchApplication, stageLabel, toCategory,
   type Application, type ApplicationEvent, type ApplicationPatch, type EmailIdentity, type Task, type TaskInput,
 } from "@/lib/api";
@@ -17,32 +17,6 @@ import { ContactsPanel } from "./ContactsPanel";
 import { TailoringPanel } from "./TailoringPanel";
 
 type Session = NonNullable<ReturnType<typeof useSession>["session"]>;
-
-type CursorPage<T> = { items: T[]; next_cursor: string | null };
-// shortcut: cap detail fetches at 100 pages; increase if legitimate records exceed it.
-const MAX_DETAIL_PAGES = 100;
-
-async function fetchAllPages<T>(fetchPage: (cursor: string | null) => Promise<CursorPage<T>>): Promise<T[]> {
-  const collected: T[] = [];
-  const seenCursors = new Set<string>();
-  let cursor: string | null = null;
-  let pageCount = 0;
-  while (true) {
-    const result = await fetchPage(cursor);
-    pageCount += 1;
-    collected.push(...result.items);
-    const next = result.next_cursor;
-    if (!next) return collected;
-    if (pageCount >= MAX_DETAIL_PAGES) {
-      throw new Error(`The record could not be read completely: the API exceeded the ${MAX_DETAIL_PAGES}-page limit.`);
-    }
-    if (seenCursors.has(next)) {
-      throw new Error("The record could not be read completely: the API returned a repeated page cursor.");
-    }
-    seenCursors.add(next);
-    cursor = next;
-  }
-}
 
 function messageFrom(error: unknown) {
   return error instanceof Error ? error.message : "Something went wrong. Please try again.";

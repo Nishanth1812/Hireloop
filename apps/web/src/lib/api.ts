@@ -709,6 +709,34 @@ export function listAllOpenTasks(token: string): Promise<Task[]> {
 // API verifies the application belongs to the caller before returning rows,
 // and "all" includes done and cancelled actions, which a detail surface
 // should show.
+// fetchAllPages reads one record's whole list. It fails loudly rather than
+// return a partial list that would look complete.
+type CursorPage<T> = { items: T[]; next_cursor: string | null };
+// shortcut: cap detail fetches at 100 pages; increase if legitimate records exceed it.
+const MAX_DETAIL_PAGES = 100;
+
+export async function fetchAllPages<T>(fetchPage: (cursor: string | null) => Promise<CursorPage<T>>): Promise<T[]> {
+  const collected: T[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | null = null;
+  let pageCount = 0;
+  while (true) {
+    const result = await fetchPage(cursor);
+    pageCount += 1;
+    collected.push(...result.items);
+    const next = result.next_cursor;
+    if (!next) return collected;
+    if (pageCount >= MAX_DETAIL_PAGES) {
+      throw new Error(`The record could not be read completely: the API exceeded the ${MAX_DETAIL_PAGES}-page limit.`);
+    }
+    if (seenCursors.has(next)) {
+      throw new Error("The record could not be read completely: the API returned a repeated page cursor.");
+    }
+    seenCursors.add(next);
+    cursor = next;
+  }
+}
+
 export function listTasksByApplication(token: string, applicationID: string, cursor: string | null = null): Promise<TaskPage> {
   const params = new URLSearchParams();
   params.set("application_id", applicationID);
@@ -852,6 +880,7 @@ export type ReviewProposal = {
   new_role: string;
   deadline: ReviewDeadline;
   event_id?: string;
+  /** Before a decision, the task a reschedule or cancellation would change. */
   task_id?: string;
   /** Existing event this proposal would supersede, when one was identified. */
   supersedes_event_id?: string;
@@ -882,7 +911,7 @@ export function listIntakeProposals(token: string, cursor: string | null = null,
 }
 
 export type ReviewProposalPatch = Partial<Pick<ReviewProposal,
-  "application_id" | "event_type" | "title" | "new_company" | "new_role">> & Partial<ReviewDeadline>;
+  "application_id" | "event_type" | "title" | "new_company" | "new_role" | "task_id">> & Partial<ReviewDeadline>;
 
 export function editIntakeProposal(token: string, id: string, patch: ReviewProposalPatch): Promise<ReviewProposal> {
   return request(`/api/intake/proposals/${encodeURIComponent(id)}`, token, {

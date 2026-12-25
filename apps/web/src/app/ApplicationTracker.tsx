@@ -7,6 +7,7 @@ import dynamic from "next/dynamic";
 import {
   CSVImportRejectedError,
   createApplication,
+  fetchAllPages,
   createTask,
   captureIntakeEvidence,
   approveIntakeProposal,
@@ -24,6 +25,7 @@ import {
   listAllApplications,
   listApplications,
   listTasks,
+  listTasksByApplication,
   patchApplication,
   patchNotificationSettings,
   patchTask,
@@ -387,6 +389,11 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
   const listReviews = useCallback(async (cursor: string | null): Promise<ReviewProposalPage> =>
     listIntakeProposals(await sessionToken(), cursor), [sessionToken]);
   const listReviewApplications = useCallback(async () => listAllApplications(await sessionToken()), [sessionToken]);
+
+  const listReviewTasks = useCallback(async (applicationID: string): Promise<Task[]> => {
+    const token = await sessionToken();
+    return fetchAllPages((cursor) => listTasksByApplication(token, applicationID, cursor));
+  }, [sessionToken]);
 
   async function prepareReview(evidenceID: string): Promise<ReviewProposal> {
     return prepareIntakeProposal(await sessionToken(), evidenceID);
@@ -806,6 +813,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     <ReviewInboxPanel
       applications={result.items}
       onListApplications={listReviewApplications}
+      onListTasks={listReviewTasks}
       onListEvidence={listIntake}
       onListProposals={listReviews}
       onPrepare={prepareReview}

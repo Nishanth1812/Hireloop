@@ -148,6 +148,64 @@ test("reschedule and cancellation proposals explain what approval will change", 
   expect(text).toContain("No new deadline is created");
 });
 
+const task = (id, title, status = "open") => ({
+  id, title, status, due_precision: "date", due_date: "2026-12-10", due_at: "", time_zone: "", reminder_zone: "",
+});
+
+test("a cancellation without a task says so and lets the reviewer choose one", async () => {
+  const cancellation = { ...proposal, event_type: "cancellation" };
+  const asked = [];
+  await render({
+    onListProposals: async () => ({ items: [cancellation], page_size: 25, next_cursor: null }),
+    onListTasks: async (id) => { asked.push(id); return [task("t1", "Phone screen"), task("t2", "Old call", "done")]; },
+  });
+  expect(container.textContent).toContain("cannot be approved yet");
+  await click("Edit");
+  expect(asked).toEqual(["a1"]);
+  const options = [...container.querySelectorAll("#review-task-p1 option")].map((option) => option.textContent);
+  expect(options[0]).toBe("No task chosen");
+  expect(options[1]).toContain("Phone screen");
+  expect(options[2]).toContain("done");
+  await setSelect("#review-task-p1", "t1");
+  await saveForm();
+  expect(calls.edit).toEqual([["p1", { task_id: "t1" }]]);
+});
+
+test("the task choice follows the application and stays automatic until it is changed", async () => {
+  const reschedule = { ...proposal, event_type: "reschedule", task_id: "t1" };
+  const asked = [];
+  await render({
+    onListProposals: async () => ({ items: [reschedule], page_size: 25, next_cursor: null }),
+    onListTasks: async (id) => { asked.push(id); return id === "a1" ? [task("t1", "Phone screen")] : [task("t9", "Portfolio")]; },
+  });
+  await click("Edit");
+  expect(container.querySelector("#review-task-p1").value).toBe("t1");
+  await setSelect("#review-app-p1", "a2");
+  expect(asked).toEqual(["a1", "a2"]);
+  expect(container.querySelector("#review-task-p1").value).toBe("auto");
+  expect(container.querySelector("#review-task-p1").textContent).not.toContain("Phone screen");
+  await saveForm();
+  expect(calls.edit[0][1]).toEqual({ application_id: "a2" });
+
+  await click("Edit");
+  await setSelect("#review-app-p1", "a2");
+  await setSelect("#review-task-p1", "");
+  await saveForm();
+  expect(calls.edit[1][1]).toEqual({ application_id: "a2", task_id: "" });
+});
+
+test("a failed task read can be retried and other event types ask for no task", async () => {
+  let attempts = 0;
+  await render({ onListTasks: async () => { attempts += 1; if (attempts === 1) throw new Error("Tasks are down."); return []; } });
+  await click("Edit");
+  expect(container.querySelector("#review-task-p1")).toBeNull();
+  await setSelect("#review-event-p1", "cancellation");
+  expect(container.textContent).toContain("Tasks are down.");
+  await click("Retry");
+  expect(container.textContent).not.toContain("Tasks are down.");
+  expect(container.textContent).toContain("no task to cancel");
+});
+
 test("captured evidence without a proposal can be prepared for review", async () => {
   await render();
   const prepareButtons = [...container.querySelectorAll("button")].filter((item) => item.textContent.includes("Prepare review"));
