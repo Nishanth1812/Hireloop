@@ -2,7 +2,13 @@ name: CI
 
 on:
   push:
+    branches: [main, dev]
   pull_request:
+
+# A newer commit on the same PR or branch replaces the run in progress.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -102,6 +108,8 @@ jobs:
         working-directory: apps/api
         env:
           HIRELOOP_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/hireloop_test?sslmode=disable
+          HIRELOOP_ACCOUNTS_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/hireloop_test?sslmode=disable
+          HIRELOOP_DISCOVERY_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/hireloop_test?sslmode=disable
           HIRELOOP_BACKUP_SOURCE_URL: postgres://postgres@127.0.0.1:5432/hireloop_backup_source?sslmode=disable
           HIRELOOP_BACKUP_RESTORE_URL: postgres://postgres@127.0.0.1:5432/hireloop_backup_restore?sslmode=disable
           HIRELOOP_PG_DUMP: ${{ runner.temp }}/pg_dump
@@ -140,6 +148,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('**/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - name: Install web dependencies
         working-directory: apps/web
         run: bun install --frozen-lockfile
@@ -157,6 +170,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('**/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - name: Install worker dependencies
         working-directory: apps/email-worker
         run: bun install --frozen-lockfile
