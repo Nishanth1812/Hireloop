@@ -150,9 +150,14 @@ func csvMatches(ctx context.Context, q csvQueryer, userID string, rows []CSVImpo
 	}
 
 	existing := make(map[string][]CSVPossibleMatch)
+	companies, roles := make([]string, len(normalized)), make([]string, len(normalized))
+	for i, row := range normalized {
+		companies[i], roles[i] = row.Application.Company, row.Application.Role
+	}
 	dbRows, err := q.QueryContext(ctx, `
 		SELECT id, company, role, COALESCE(job_id, ''), COALESCE(applied_on::text, '')
-		FROM applications WHERE user_id = $1`, userID)
+		FROM applications WHERE user_id = $1
+		  AND (company, role) IN (SELECT * FROM unnest($2::text[], $3::text[]))`, userID, companies, roles)
 	if err != nil {
 		return nil, fmt.Errorf("csv import: match lookup: %w", err)
 	}
