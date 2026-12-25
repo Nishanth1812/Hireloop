@@ -58,8 +58,13 @@ func main() {
 		log.Fatalf("database initialization or migration failed; check database configuration and migration state: %v", err)
 	}
 
+	clerkClient, clerkErr := clerk.NewBackendClient(os.Getenv("CLERK_SECRET_KEY"))
+	if clerkErr != nil {
+		log.Printf("Clerk backend client unavailable: %v", clerkErr)
+	}
+
 	store := &reminders.Store{DB: db}
-	dispatcher := newResendDispatcher(store)
+	dispatcher := newResendDispatcher(store, clerkClient)
 
 	// Pending account deletions are retried on every poll, independently of
 	// email sending. Without CLERK_SECRET_KEY the capability is unavailable:
@@ -69,13 +74,10 @@ func main() {
 	deletionRetry := func(context.Context) (int, error) {
 		return 0, errors.New("CLERK_SECRET_KEY is required to finish pending account deletions")
 	}
-	if clerkClient, err := clerk.NewBackendClient(os.Getenv("CLERK_SECRET_KEY")); err == nil {
-		client := clerkClient
+	if clerkClient != nil {
 		deletionRetry = func(ctx context.Context) (int, error) {
-			return accounts.RetryPending(ctx, accountStore, client)
+			return accounts.RetryPending(ctx, accountStore, clerkClient)
 		}
-	} else {
-		log.Printf("Clerk deletion capability unavailable: %v", err)
 	}
 
 	worker := reminders.NewWorker(store, reminders.Config{
@@ -143,7 +145,7 @@ func workerHealthHandler(worker interface{ Alive() bool }) http.Handler {
 // explicitly enabled and fully configured; nil otherwise. A nil dispatcher
 // makes the worker idle (Worker.Ready is false): a missing provider must
 // not lease or exhaust jobs.
-func newResendDispatcher(store *reminders.Store) reminders.Dispatcher {
+func newResendDispatcher(store *reminders.Store, clerkClient *clerk.BackendClient) reminders.Dispatcher {
 	if !envBool(os.Getenv("RESEND_ENABLED")) {
 		return nil
 	}
@@ -158,9 +160,8 @@ func newResendDispatcher(store *reminders.Store) reminders.Dispatcher {
 		log.Printf("Resend sending unavailable: %v", err)
 		return nil
 	}
-	clerkClient, err := clerk.NewBackendClient(os.Getenv("CLERK_SECRET_KEY"))
-	if err != nil {
-		log.Printf("Resend sending unavailable: %v", err)
+	if clerkClient == nil {
+		log.Printf("Resend sending unavailable: CLERK_SECRET_KEY is required")
 		return nil
 	}
 	return reminders.NewResendDispatcher(store, sender, from, reminders.NewOwnerEmailResolver(store.DB, clerkClient))
