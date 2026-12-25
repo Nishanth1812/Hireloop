@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { FormEvent } from "react";
-import type { ApplicationFilters } from "@/lib/api";
+import { STAGE_CHOICES, stageLabel, type ApplicationFilters } from "@/lib/api";
 
 // The draft state lets someone type a search without the list jumping on every
 // keystroke. It is re-synced during render (not in an effect) when the applied
@@ -58,8 +58,7 @@ export function ApplicationFilterBar({ filters, disabled, onApply, onClear }: {
           onChange={(event) => change({ ...draft, status: event.target.value as ApplicationFilters["status"] })}
         >
           <option value="">All statuses</option>
-          <option value="saved">Saved</option>
-          <option value="applied">Applied</option>
+          {STAGE_CHOICES.map((status) => <option key={status} value={status}>{stageLabel(status)}</option>)}
         </select>
       </div>
       <div className="filter-field">

@@ -256,6 +256,11 @@ export async function deleteAccount(token: string): Promise<"deleted" | "pending
   throw new Error("The account deletion response was not recognized.");
 }
 
+// isWebURL guards link rendering so a stored value can only open a web page.
+export function isWebURL(value: string): boolean {
+  return /^https?:\/\//i.test(value);
+}
+
 // toChannel narrows a form value to the two channels the API accepts; anything
 // else is recorded as "not recorded" instead of being sent and rejected.
 export function toChannel(value: string): Application["channel"] {
@@ -636,7 +641,7 @@ export type Task = {
 export type ReminderJobStatus = {
   timing: "24h_before" | "2h_before" | "at_deadline" | "day_before_approx" | "morning_of_approx";
   state: "scheduled" | "leased" | "accepted" | "delivered" | "uncertain" | "failed" | "exhausted" | "suppressed" | "permanent_failed";
-  suppress_reason?: "completed" | "cancelled" | "deleted" | "rescheduled" | "disabled";
+  suppress_reason?: "completed" | "cancelled" | "deleted" | "rescheduled" | "disabled" | "deadline_passed";
 };
 
 export type TaskInput = {
@@ -748,7 +753,7 @@ export function getNotificationSettings(token: string): Promise<NotificationSett
 // Manual Phase 2 intake is capture-only: the server stores a bounded excerpt
 // and metadata, never a proposal or a critical state change. Field names
 // mirror the wire format exactly.
-export type IntakeSourceType = "paste" | "upload";
+export type IntakeSourceType = "paste" | "upload" | "forwarded";
 
 export type IntakeCapturePayload = {
   content: string;

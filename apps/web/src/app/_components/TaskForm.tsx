@@ -21,7 +21,7 @@ export function TaskForm({ application, task, applications, saving, onSave, onCa
     : [application, ...applications];
 
   return (
-    <aside className="capture-panel" aria-labelledby="task-form-title" key={task?.id ?? application.id}>
+    <aside className="capture-panel" aria-labelledby="task-form-title">
       <p className="eyebrow">{task ? "Edit action" : "Next action"}</p>
       <h2 id="task-form-title">{task ? "Update task" : "Add a task"}</h2>
       <p className="muted">Turn this application into a concrete next step. A deadline is optional.</p>

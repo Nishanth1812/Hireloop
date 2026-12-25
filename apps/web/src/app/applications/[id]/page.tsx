@@ -11,5 +11,6 @@ export default function ApplicationDetailPage() {
   if (!isLoaded) {
     return <main className="page-shell"><p className="loading" role="status">Checking your sign-in…</p></main>;
   }
-  return <ApplicationDetail id={id} session={session ?? null} />;
+  // Keyed so one account's or record's state can never show under another.
+  return <ApplicationDetail key={`${session?.id ?? "signed-out"}:${id}`} id={id} session={session ?? null} />;
 }
