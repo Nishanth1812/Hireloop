@@ -68,26 +68,26 @@ func (s PostgresStore) Get(ctx context.Context, owner, id string) (Identity, err
 	return identity, err
 }
 
-func (s PostgresStore) StartVerification(ctx context.Context, owner, email, label string, hash []byte) (Identity, error) {
+func (s PostgresStore) StartVerification(ctx context.Context, owner, email, label string, hash []byte) (Identity, SendReservation, error) {
 	if s.DB == nil {
-		return Identity{}, ErrUnavailable
+		return Identity{}, SendReservation{}, ErrUnavailable
 	}
 	if owner == "" || len(hash) != 32 {
-		return Identity{}, ErrInvalidInput
+		return Identity{}, SendReservation{}, ErrInvalidInput
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return Identity{}, err
+		return Identity{}, SendReservation{}, err
 	}
 	defer tx.Rollback()
 	// This is the same lock the account-deletion guard takes. It also serializes
 	// per-owner rate checks so concurrent requests cannot exceed the limit.
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, owner); err != nil {
-		return Identity{}, err
+		return Identity{}, SendReservation{}, err
 	}
 	var dbNow time.Time
 	if err := tx.QueryRowContext(ctx, `SELECT now()`).Scan(&dbNow); err != nil {
-		return Identity{}, err
+		return Identity{}, SendReservation{}, err
 	}
 	var existingID string
 	var verifiedAt, sentAt sql.NullTime
@@ -96,32 +96,39 @@ func (s PostgresStore) StartVerification(ctx context.Context, owner, email, labe
 		WHERE user_id = $1 AND lower(btrim(email_address)) = $2
 		FOR UPDATE`, owner, email).Scan(&existingID, &verifiedAt, &sentAt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return Identity{}, err
+		return Identity{}, SendReservation{}, err
 	}
-	if err == nil && verifiedAt.Valid {
-		return Identity{}, ErrAlreadyVerified
+	isNew := errors.Is(err, sql.ErrNoRows)
+	if !isNew && verifiedAt.Valid {
+		return Identity{}, SendReservation{}, ErrAlreadyVerified
 	}
-	if err == nil && sentAt.Valid && sentAt.Time.After(dbNow.Add(-SendCooldown)) {
-		return Identity{}, ErrRateLimited
+	if !isNew && sentAt.Valid && sentAt.Time.After(dbNow.Add(-SendCooldown)) {
+		return Identity{}, SendReservation{}, ErrRateLimited
+	}
+	var prevSentAt *time.Time
+	if !isNew && sentAt.Valid {
+		t := sentAt.Time
+		prevSentAt = &t
 	}
 	var recentSends int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM public.application_email_identity_sends
 		WHERE user_id = $1 AND sent_at > $2::timestamptz - interval '1 hour'`, owner, dbNow).Scan(&recentSends); err != nil {
-		return Identity{}, err
+		return Identity{}, SendReservation{}, err
 	}
 	if recentSends >= HourlySendLimit {
-		return Identity{}, ErrRateLimited
+		return Identity{}, SendReservation{}, ErrRateLimited
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM public.application_email_identity_sends
 		WHERE user_id = $1 AND sent_at <= $2::timestamptz - interval '1 hour'`, owner, dbNow); err != nil {
-		return Identity{}, err
+		return Identity{}, SendReservation{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO public.application_email_identity_sends (user_id, sent_at) VALUES ($1, $2)`, owner, dbNow); err != nil {
-		return Identity{}, err
+	var sendID int64
+	if err := tx.QueryRowContext(ctx, `INSERT INTO public.application_email_identity_sends (user_id, sent_at) VALUES ($1, $2) RETURNING id`, owner, dbNow).Scan(&sendID); err != nil {
+		return Identity{}, SendReservation{}, err
 	}
 	expiresAt := dbNow.Add(CodeLifetime)
 	var identity Identity
-	if errors.Is(err, sql.ErrNoRows) {
+	if isNew {
 		identity, err = scanIdentity(tx.QueryRowContext(ctx, `INSERT INTO public.application_email_identities
 			(user_id, email_address, label, verification_code_hash, verification_expires_at, verification_attempts, verification_sent_at)
 			VALUES ($1, $2, $3, $4, $5, 0, $6) RETURNING `+identityColumns,
@@ -134,12 +141,59 @@ func (s PostgresStore) StartVerification(ctx context.Context, owner, email, labe
 			email, label, hash, expiresAt, dbNow, owner, existingID))
 	}
 	if err != nil {
-		return Identity{}, err
+		return Identity{}, SendReservation{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return Identity{}, err
+		return Identity{}, SendReservation{}, err
 	}
-	return identity, nil
+	reservation := SendReservation{
+		SendID:     sendID,
+		IdentityID: identity.ID,
+		CodeHash:   append([]byte(nil), hash...),
+		PrevSentAt: prevSentAt,
+	}
+	return identity, reservation, nil
+}
+
+func (s PostgresStore) ReleaseVerification(ctx context.Context, owner string, res SendReservation) error {
+	if s.DB == nil {
+		return ErrUnavailable
+	}
+	if owner == "" {
+		return ErrInvalidInput
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, owner); err != nil {
+		return err
+	}
+	if res.SendID > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM public.application_email_identity_sends WHERE user_id = $1 AND id = $2`,
+			owner, res.SendID); err != nil {
+			return err
+		}
+	}
+	if res.IdentityID != "" && len(res.CodeHash) == 32 {
+		var prevSentAt any
+		if res.PrevSentAt != nil {
+			prevSentAt = *res.PrevSentAt
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE public.application_email_identities
+			SET verification_sent_at = $4,
+				verification_code_hash = NULL,
+				verification_expires_at = NULL
+			WHERE user_id = $1 AND id = $2
+				AND verified_at IS NULL
+				AND verification_code_hash = $3`,
+			owner, res.IdentityID, res.CodeHash, prevSentAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s PostgresStore) Verify(ctx context.Context, owner, id, code string) (Identity, error) {

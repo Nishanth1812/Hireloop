@@ -51,30 +51,51 @@ func (s *memoryStore) Get(_ context.Context, owner, id string) (Identity, error)
 	return item, nil
 }
 
-func (s *memoryStore) StartVerification(_ context.Context, owner, email, label string, hash []byte) (Identity, error) {
+func (s *memoryStore) StartVerification(_ context.Context, owner, email, label string, hash []byte) (Identity, SendReservation, error) {
 	for id, item := range s.items {
 		if s.owners[id] != owner || item.EmailAddress != email {
 			continue
 		}
 		if item.Verified {
-			return Identity{}, ErrAlreadyVerified
+			return Identity{}, SendReservation{}, ErrAlreadyVerified
 		}
-		if time.Since(s.sentAt[id]) < SendCooldown {
-			return Identity{}, ErrRateLimited
+		if prev, ok := s.sentAt[id]; ok && time.Since(prev) < SendCooldown {
+			return Identity{}, SendReservation{}, ErrRateLimited
+		}
+		var prevPtr *time.Time
+		if prev, ok := s.sentAt[id]; ok {
+			p := prev
+			prevPtr = &p
 		}
 		item.Label = label
 		s.items[id] = item
 		s.hashes[id] = append([]byte(nil), hash...)
 		s.sentAt[id] = time.Now()
 		s.attempt[id] = 0
-		return item, nil
+		return item, SendReservation{IdentityID: id, CodeHash: append([]byte(nil), hash...), PrevSentAt: prevPtr}, nil
 	}
 	s.nextID++
 	id := "identity-" + string(rune('0'+s.nextID))
 	item := Identity{ID: id, EmailAddress: email, Label: label, CreatedAt: time.Now().UTC()}
 	s.items[id], s.owners[id], s.hashes[id], s.sentAt[id] = item, owner, append([]byte(nil), hash...), time.Now()
 	s.attempt[id] = 0
-	return item, nil
+	return item, SendReservation{IdentityID: id, CodeHash: append([]byte(nil), hash...)}, nil
+}
+
+func (s *memoryStore) ReleaseVerification(_ context.Context, owner string, res SendReservation) error {
+	if s.owners[res.IdentityID] != owner {
+		return nil
+	}
+	if subtle.ConstantTimeCompare(s.hashes[res.IdentityID], res.CodeHash) != 1 {
+		return nil
+	}
+	delete(s.hashes, res.IdentityID)
+	if res.PrevSentAt != nil {
+		s.sentAt[res.IdentityID] = *res.PrevSentAt
+	} else {
+		delete(s.sentAt, res.IdentityID)
+	}
+	return nil
 }
 
 func (s *memoryStore) Verify(_ context.Context, owner, id, code string) (Identity, error) {
@@ -104,11 +125,23 @@ type captureSender struct {
 	messages []resend.Message
 	keys     []string
 	err      error
+	status   resend.Status
+	onSend   func()
 }
 
 func (s *captureSender) Send(_ context.Context, key string, message resend.Message) (resend.Result, error) {
+	if s.onSend != nil {
+		s.onSend()
+	}
 	s.keys = append(s.keys, key)
 	s.messages = append(s.messages, message)
+	if s.status != "" && s.status != resend.StatusAccepted {
+		err := s.err
+		if err == nil {
+			err = errors.New("send failed")
+		}
+		return resend.Result{Status: s.status}, err
+	}
 	if s.err != nil {
 		return resend.Result{Status: resend.StatusPermanent}, s.err
 	}
@@ -234,5 +267,33 @@ func TestCodeMatchesUsesDigestForValidAndInvalidInputs(t *testing.T) {
 	}
 	if codeMatches(digest[:], "0123456789abcdef0123456789abcdeg") {
 		t.Fatal("invalid hex code unexpectedly matched")
+	}
+}
+
+func TestServiceDefiniteFailureReleasesQuotaWhileAmbiguousKeepsIt(t *testing.T) {
+	store := newMemoryStore()
+	sender := &captureSender{status: resend.StatusRetryable, err: errors.New("provider 503")}
+	service := NewService(store, sender, "noreply@example.com")
+
+	if _, err := service.Add(context.Background(), "owner", "retry@example.com", "Work"); !errors.Is(err, ErrDelivery) {
+		t.Fatalf("first Add = %v, want ErrDelivery", err)
+	}
+	// Definite failure must release the reservation so an immediate retry succeeds.
+	sender.status = resend.StatusAccepted
+	sender.err = nil
+	if _, err := service.Add(context.Background(), "owner", "retry@example.com", "Work"); err != nil {
+		t.Fatalf("retry after definite failure = %v, want success", err)
+	}
+
+	// Ambiguous failure (e.g. timeout) must keep the reservation to prevent abuse.
+	sender.status = resend.StatusAmbiguous
+	sender.err = errors.New("timeout")
+	if _, err := service.Add(context.Background(), "owner", "ambig@example.com", "Personal"); !errors.Is(err, ErrDelivery) {
+		t.Fatalf("ambiguous Add = %v, want ErrDelivery", err)
+	}
+	sender.status = resend.StatusAccepted
+	sender.err = nil
+	if _, err := service.Add(context.Background(), "owner", "ambig@example.com", "Personal"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("immediate retry after ambiguous failure = %v, want ErrRateLimited", err)
 	}
 }

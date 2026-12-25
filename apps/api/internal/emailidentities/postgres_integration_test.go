@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"hireloop/api/db/migrations"
+	"hireloop/api/internal/resend"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
@@ -150,5 +153,116 @@ func TestPostgresStoreLimitsVerificationSendsPerOwner(t *testing.T) {
 	}
 	if len(sender.messages) != HourlySendLimit {
 		t.Fatalf("messages sent = %d, want %d", len(sender.messages), HourlySendLimit)
+	}
+}
+
+func TestPostgresStoreReleasesQuotaOnDefiniteFailureAndKeepsOnAmbiguous(t *testing.T) {
+	store, db, owner := openIntegrationStore(t)
+	ctx := context.Background()
+
+	// 1. Definite failures (retryable and permanent) must not consume hourly quota
+	//    or per-address cooldown.
+	sender := &captureSender{status: resend.StatusRetryable, err: errors.New("provider 503")}
+	service := newTestService(store, sender)
+	for i := 0; i < HourlySendLimit; i++ {
+		if i%2 == 1 {
+			sender.status = resend.StatusPermanent
+		} else {
+			sender.status = resend.StatusRetryable
+		}
+		if _, err := service.Add(ctx, owner, "retry-addr@example.test", "Personal"); !errors.Is(err, ErrDelivery) {
+			t.Fatalf("failed Add %d = %v, want ErrDelivery", i+1, err)
+		}
+	}
+	var sendRows int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM public.application_email_identity_sends WHERE user_id = $1`, owner).Scan(&sendRows); err != nil {
+		t.Fatal(err)
+	}
+	if sendRows != 0 {
+		t.Fatalf("send rows after definite failures = %d, want 0", sendRows)
+	}
+
+	// Same address and additional addresses up to HourlySendLimit must succeed.
+	sender.status = resend.StatusAccepted
+	sender.err = nil
+	if _, err := service.Add(ctx, owner, "retry-addr@example.test", "Personal"); err != nil {
+		t.Fatalf("Add same address after definite failures = %v, want success", err)
+	}
+
+	// 2. Ambiguous failure (timeout) must keep the reservation.
+	sender.status = resend.StatusAmbiguous
+	sender.err = errors.New("timeout")
+	if _, err := service.Add(ctx, owner, "ambiguous@example.test", "Work"); !errors.Is(err, ErrDelivery) {
+		t.Fatalf("ambiguous Add = %v, want ErrDelivery", err)
+	}
+	sender.status = resend.StatusAccepted
+	sender.err = nil
+	if _, err := service.Add(ctx, owner, "ambiguous@example.test", "Work"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("immediate retry after ambiguous Add = %v, want ErrRateLimited", err)
+	}
+	// 2 reservations are consumed (1 accepted + 1 ambiguous), so HourlySendLimit-2 more succeed.
+	for i := 0; i < HourlySendLimit-2; i++ {
+		if _, err := service.Add(ctx, owner, fmt.Sprintf("ok%d@example.test", i), "Other"); err != nil {
+			t.Fatalf("remaining quota Add %d = %v", i+1, err)
+		}
+	}
+	if _, err := service.Add(ctx, owner, "over-limit@example.test", "Other"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("over-limit Add = %v, want ErrRateLimited", err)
+	}
+}
+
+type blockingSender struct {
+	started chan struct{}
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (s *blockingSender) Send(_ context.Context, _ string, _ resend.Message) (resend.Result, error) {
+	s.calls.Add(1)
+	select {
+	case s.started <- struct{}{}:
+	default:
+	}
+	<-s.release
+	return resend.Result{Status: resend.StatusRetryable}, errors.New("provider 503")
+}
+
+func TestPostgresStoreConcurrentSendsCannotExceedQuotaWhileInFlight(t *testing.T) {
+	store, _, owner := openIntegrationStore(t)
+	sender := &blockingSender{
+		started: make(chan struct{}, HourlySendLimit+5),
+		release: make(chan struct{}),
+	}
+	service := NewService(store, sender, "noreply@example.test")
+
+	const total = HourlySendLimit + 3
+	errs := make([]error, total)
+	var wg sync.WaitGroup
+	for i := 0; i < total; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, errs[idx] = service.Add(context.Background(), owner, fmt.Sprintf("conc%d@example.test", idx), "Work")
+		}(i)
+	}
+	// Wait until HourlySendLimit sends are in flight, then wait briefly for extras to hit rate limit.
+	for i := 0; i < HourlySendLimit; i++ {
+		<-sender.started
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(sender.release)
+	wg.Wait()
+
+	if got := sender.calls.Load(); got != HourlySendLimit {
+		t.Fatalf("concurrent sender calls = %d, want at most %d", got, HourlySendLimit)
+	}
+	rateLimited := 0
+	for _, err := range errs {
+		if errors.Is(err, ErrRateLimited) {
+			rateLimited++
+		}
+	}
+	if rateLimited != total-HourlySendLimit {
+		t.Fatalf("rate limited = %d, want %d", rateLimited, total-HourlySendLimit)
 	}
 }
