@@ -275,10 +275,12 @@ func (f *forwarding) receive(w http.ResponseWriter, r *http.Request, store intak
 		http.Error(w, "invalid request", 400)
 		return
 	}
+	// 401 is only for a bad signature, which a corrected secret or clock can
+	// fix. A recipient that does not exist is a 404, so the mail can bounce.
 	parts := strings.Split(strings.ToLower(in.Recipient), "@")
 	if len(parts) != 2 || parts[1] != f.domain || !recipientPattern.MatchString(parts[0]) {
 		recordIntakeRejection("invalid_recipient")
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		http.Error(w, "unknown recipient", http.StatusNotFound)
 		return
 	}
 	hash := intake.HashAliasToken(parts[0])
@@ -286,7 +288,7 @@ func (f *forwarding) receive(w http.ResponseWriter, r *http.Request, store intak
 	if err != nil {
 		if errors.Is(err, intake.ErrAliasNotFound) {
 			recordIntakeRejection("unknown_alias")
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			http.Error(w, "unknown recipient", http.StatusNotFound)
 		} else {
 			recordIntakeRejection("alias_store_unavailable")
 			http.Error(w, "forwarding unavailable", http.StatusServiceUnavailable)
