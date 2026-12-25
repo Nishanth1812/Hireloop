@@ -1805,3 +1805,188 @@ func TestProviderIdempotencyExpiry24h(t *testing.T) {
 	// This is tested in resend_dispatch_test.go (TestResendDispatcherIdempotencyExpiry)
 	// which uses an in-memory store and fake time. No DB integration test needed.
 }
+
+func TestDispatchOneSkipsStolenOrExpiredLease(t *testing.T) {
+	store, db, owner := openStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	now := time.Now().UTC()
+	trueDeadline := now.Add(48 * time.Hour)
+	task1 := seedInstantTask(ctx, t, db, owner, trueDeadline)
+	task2 := seedInstantTask(ctx, t, db, owner, trueDeadline)
+	if err := store.Schedule(ctx, db, owner, task1, trueDeadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Schedule(ctx, db, owner, task2, trueDeadline); err != nil {
+		t.Fatal(err)
+	}
+	job1ID := jobIDForTaskTiming(ctx, t, db, task1, Timing2hBefore)
+	job2ID := jobIDForTaskTiming(ctx, t, db, task2, Timing2hBefore)
+	setJobDueAt(ctx, t, db, job1ID, now.Add(-time.Hour))
+	setJobDueAt(ctx, t, db, job2ID, now.Add(-time.Hour))
+
+	jobs, err := store.ClaimDue(ctx, now, 10, "worker-1", now.Add(30*time.Second), []string{owner})
+	if err != nil || len(jobs) != 2 {
+		t.Fatalf("ClaimDue = %d, %v", len(jobs), err)
+	}
+	var job1, job2 Job
+	for _, j := range jobs {
+		if j.ID == job1ID {
+			job1 = j
+		} else if j.ID == job2ID {
+			job2 = j
+		}
+	}
+
+	// Simulate takeover: another worker now holds job1 with a different lease token.
+	if _, err := db.ExecContext(ctx, `UPDATE reminder_jobs SET lease_token = 'worker-2', lease_until = $1 WHERE id = $2`,
+		now.Add(time.Minute), job1ID); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate expiry: job2's lease expired before dispatchOne runs.
+	if _, err := db.ExecContext(ctx, `UPDATE reminder_jobs SET lease_until = $1 WHERE id = $2`,
+		now.Add(-time.Second), job2ID); err != nil {
+		t.Fatal(err)
+	}
+
+	disp := &fakeDispatcher{outcome: OutcomeDelivered}
+	w := NewWorker(store, Config{Dispatcher: disp, Scope: []string{owner}, Now: func() time.Time { return now }})
+	if err := w.dispatchOne(ctx, job1); err != nil {
+		t.Fatalf("dispatchOne(stolen) = %v", err)
+	}
+	if err := w.dispatchOne(ctx, job2); err != nil {
+		t.Fatalf("dispatchOne(expired) = %v", err)
+	}
+	if disp.count() != 0 {
+		t.Fatalf("dispatched %d stolen/expired jobs, want 0", disp.count())
+	}
+	got1, err := store.Get(ctx, owner, job1ID)
+	if err != nil || got1.DeliveryState != StateLeased || got1.LeaseToken != "worker-2" {
+		t.Fatalf("stolen job modified: %+v, %v", got1, err)
+	}
+	got2, err := store.Get(ctx, owner, job2ID)
+	if err != nil || got2.DeliveryState != StateLeased || got2.LeaseToken != "worker-1" {
+		t.Fatalf("expired job modified: %+v, %v", got2, err)
+	}
+}
+
+type clockAdvancingDispatcher struct {
+	mu      sync.Mutex
+	advance func(time.Duration)
+	step    time.Duration
+	calls   int
+}
+
+func (d *clockAdvancingDispatcher) Send(_ context.Context, _ Notification) Outcome {
+	d.mu.Lock()
+	d.calls++
+	d.advance(d.step)
+	d.mu.Unlock()
+	return OutcomeDelivered
+}
+
+func TestPollRenewsLeaseAndHeartbeatsDuringLongBatch(t *testing.T) {
+	store, db, owner := openStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	var clockMu sync.Mutex
+	fakeNow := time.Now().UTC()
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return fakeNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		fakeNow = fakeNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	trueDeadline := fakeNow.Add(48 * time.Hour)
+	for i := 0; i < 4; i++ {
+		taskID := seedInstantTask(ctx, t, db, owner, trueDeadline)
+		if err := store.Schedule(ctx, db, owner, taskID, trueDeadline); err != nil {
+			t.Fatal(err)
+		}
+		jid := jobIDForTaskTiming(ctx, t, db, taskID, Timing2hBefore)
+		setJobDueAt(ctx, t, db, jid, fakeNow.Add(-time.Hour))
+	}
+
+	// Each job advances clock by 12s against a 20s LeaseTTL (total 48s > 20s).
+	// Without lease renewal, jobs 3 and 4 would expire before dispatch.
+	disp := &clockAdvancingDispatcher{advance: advance, step: 12 * time.Second}
+	w := NewWorker(store, Config{
+		Dispatcher: disp,
+		Scope:      []string{owner},
+		BatchSize:  10,
+		LeaseTTL:   20 * time.Second,
+		Now:        nowFn,
+	})
+	if w.Alive() {
+		t.Fatal("worker should not be alive before first poll")
+	}
+	n, err := w.poll(ctx, 10)
+	if err != nil {
+		t.Fatalf("poll = %v", err)
+	}
+	if n != 4 || disp.calls != 4 {
+		t.Fatalf("claimed=%d dispatched=%d, want 4/4", n, disp.calls)
+	}
+	if !w.Alive() {
+		t.Fatal("worker did not emit heartbeat during batch dispatch")
+	}
+}
+
+func TestClaimDueSkipsBusyOwnerWithoutDeadlock(t *testing.T) {
+	store, db, ownerA := openStore(t)
+	ownerB := randomOwner(t)
+	registerCleanup(t, db, ownerB)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	now := time.Now().UTC()
+	trueDeadline := now.Add(48 * time.Hour)
+	taskA := seedInstantTask(ctx, t, db, ownerA, trueDeadline)
+	taskB := seedInstantTask(ctx, t, db, ownerB, trueDeadline)
+	if err := store.Schedule(ctx, db, ownerA, taskA, trueDeadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Schedule(ctx, db, ownerB, taskB, trueDeadline); err != nil {
+		t.Fatal(err)
+	}
+	jobA := jobIDForTaskTiming(ctx, t, db, taskA, Timing2hBefore)
+	jobB := jobIDForTaskTiming(ctx, t, db, taskB, Timing2hBefore)
+	setJobDueAt(ctx, t, db, jobA, now.Add(-2*time.Hour))
+	setJobDueAt(ctx, t, db, jobB, now.Add(-time.Hour))
+
+	// Hold ownerA's advisory lock (simulating an API write or deletion in flight).
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, ownerA); err != nil {
+		t.Fatal(err)
+	}
+
+	// ClaimDue must skip busy ownerA without blocking and still claim ownerB.
+	claimCtx, claimCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer claimCancel()
+	jobs, err := store.ClaimDue(claimCtx, now, 10, "tok-1", now.Add(30*time.Second), []string{ownerA, ownerB})
+	if err != nil {
+		t.Fatalf("ClaimDue with busy ownerA failed: %v", err)
+	}
+	if len(jobs) != 1 || jobs[0].ID != jobB || jobs[0].UserID != ownerB {
+		t.Fatalf("claimed = %+v, want only ownerB job %s", jobs, jobB)
+	}
+
+	// OwnerA's in-flight transaction can still update its reminder job cleanly.
+	if err := store.Suppress(ctx, tx, ownerA, taskA, SuppressCompleted); err != nil {
+		t.Fatalf("suppress ownerA in locked tx: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}

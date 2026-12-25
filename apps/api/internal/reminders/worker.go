@@ -3,7 +3,6 @@ package reminders
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"errors"
 	"log"
 	"sync/atomic"
@@ -291,15 +290,26 @@ func (w *Worker) poll(ctx context.Context, limit int) (int, error) {
 		return 0, nil
 	}
 	now := w.now()
-	jobs, err := w.store.ClaimDue(ctx, now, limit, rand.Text(), now.Add(w.cfg.LeaseTTL), w.cfg.Scope)
+	leaseToken := rand.Text()
+	leaseUntil := now.Add(w.cfg.LeaseTTL)
+	jobs, err := w.store.ClaimDue(ctx, now, limit, leaseToken, leaseUntil, w.cfg.Scope)
 	if err != nil {
 		return 0, err
 	}
+	renewAt := now.Add(w.cfg.LeaseTTL / 2)
 	n := 0
-	for _, job := range jobs {
+	for i, job := range jobs {
+		cur := w.now()
+		if !cur.Before(renewAt) {
+			if err := w.store.RenewLease(ctx, jobs[i:], leaseToken, cur, cur.Add(w.cfg.LeaseTTL)); err != nil {
+				return n, err
+			}
+			renewAt = cur.Add(w.cfg.LeaseTTL / 2)
+		}
 		if err := w.dispatchOne(ctx, job); err != nil {
 			return n, err
 		}
+		w.heartbeat()
 		n++
 	}
 	return n, nil
@@ -308,60 +318,73 @@ func (w *Worker) poll(ctx context.Context, limit int) (int, error) {
 // dispatchOne dispatches one claimed job through the adapter and records the
 // outcome atomically on the worker's lease.
 func (w *Worker) dispatchOne(ctx context.Context, job Job) error {
-	current, err := w.store.Get(ctx, job.UserID, job.ID)
+	snap, err := w.store.GetForDispatch(ctx, job.UserID, job.ID)
 	if errors.Is(err, ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	// Suppression or a takeover after lease expiry: never dispatch.
-	if current.DeliveryState != StateLeased || current.SuppressReason != "" {
+	current := snap.job
+	now := w.now()
+	// Suppression, takeover after lease expiry, or an expired lease: never dispatch.
+	if current.DeliveryState != StateLeased || current.SuppressReason != "" ||
+		job.LeaseToken == "" || current.LeaseToken != job.LeaseToken ||
+		current.LeaseUntil.IsZero() || !current.LeaseUntil.After(now) {
 		return nil
 	}
 	// Privacy guard: the task must still exist. Application deletion cascades
 	// task deletion, so the worker re-checks here and marks the job
 	// suppressed instead of dispatching a reminder for a deleted account.
-	var title string
-	err = w.store.DB.QueryRowContext(ctx, `SELECT title FROM tasks WHERE id = $1 AND user_id = $2`, current.TaskID, current.UserID).Scan(&title)
-	if errors.Is(err, sql.ErrNoRows) {
-		return w.store.RecordDelivery(ctx, current.ID, current.LeaseToken, Transition{
+	if !snap.taskFound {
+		return w.store.recordDeliveryForOwner(ctx, current.UserID, current.ID, job.LeaseToken, Transition{
 			State: StateSuppressed, Reason: SuppressDeleted, Note: "task deleted",
 		})
 	}
-	if err != nil {
-		return err
-	}
-	if enabled, err := w.store.RemindersEnabled(ctx, current.UserID); err != nil {
-		return err
-	} else if !enabled {
-		return w.store.RecordDelivery(ctx, current.ID, current.LeaseToken, Transition{
+	if !snap.remindersEnabled {
+		return w.store.recordDeliveryForOwner(ctx, current.UserID, current.ID, job.LeaseToken, Transition{
 			State: StateSuppressed, Reason: SuppressDisabled, Note: "reminders disabled",
 		})
 	}
 	// Deadline guard: never send a reminder past its deadline. Exact jobs
 	// compare against the stored instant; approximate jobs compare the local
 	// calendar day, because their date-only task has no true cutoff instant.
-	now := w.now()
 	if deadlinePassed(current, now) {
-		return w.store.RecordDelivery(ctx, current.ID, current.LeaseToken, Transition{
+		return w.store.recordDeliveryForOwner(ctx, current.UserID, current.ID, job.LeaseToken, Transition{
 			State: StateSuppressed, Reason: SuppressDeadlinePassed, Note: "deadline passed before dispatch",
 		})
 	}
-	outcome := w.dispatcher.Send(ctx, Notification{
-		ID:             current.ID,
-		UserID:         current.UserID,
-		TaskID:         current.TaskID,
-		DueAt:          current.DueAt,
-		TrueDeadline:   current.TrueDeadline,
-		DueDay:         current.DueDay,
-		ReminderZone:   current.ReminderZone,
-		ReminderTiming: current.ReminderTiming,
-		Title:          title,
-		Version:        current.DeliveryVersion,
-	})
+	n := Notification{
+		ID:              current.ID,
+		UserID:          current.UserID,
+		TaskID:          current.TaskID,
+		DueAt:           current.DueAt,
+		TrueDeadline:    current.TrueDeadline,
+		DueDay:          current.DueDay,
+		ReminderZone:    current.ReminderZone,
+		ReminderTiming:  current.ReminderTiming,
+		Title:           snap.taskTitle,
+		Version:         current.DeliveryVersion,
+		verifiedVersion: true,
+	}
+	if snap.hasPayload {
+		p := snap.payload
+		n.cachedPayload = &p
+		n.payloadCreatedAt = snap.payloadCreatedAt
+	}
+	var outcome Outcome
+	var retryAfter time.Duration
+	if dd, ok := w.dispatcher.(interface {
+		SendWithResult(context.Context, Notification) DispatchResult
+	}); ok {
+		res := dd.SendWithResult(ctx, n)
+		outcome, retryAfter = res.Outcome, res.RetryAfter
+	} else {
+		outcome = w.dispatcher.Send(ctx, n)
+	}
 	recordDispatchFailure(current, outcome)
-	return w.store.RecordDelivery(ctx, current.ID, current.LeaseToken, w.applyOutcome(current, outcome))
+	return w.store.recordDeliveryForOwner(ctx, current.UserID, current.ID, job.LeaseToken,
+		w.applyOutcomeWithDelay(current, outcome, retryAfter))
 }
 
 func recordDispatchFailure(job Job, outcome Outcome) {
@@ -414,6 +437,10 @@ func (w *Worker) RecordCallback(ctx context.Context, userID, notificationID stri
 // timeouts and permanent provider errors schedule retries or move the job to
 // the terminal state.
 func (w *Worker) applyOutcome(job Job, outcome Outcome) Transition {
+	return w.applyOutcomeWithDelay(job, outcome, 0)
+}
+
+func (w *Worker) applyOutcomeWithDelay(job Job, outcome Outcome, minDelay time.Duration) Transition {
 	now := w.now()
 	switch outcome {
 	case OutcomeDelivered:
@@ -422,21 +449,26 @@ func (w *Worker) applyOutcome(job Job, outcome Outcome) Transition {
 		return Transition{State: StateAccepted, Note: "accepted"}
 	case OutcomeUncertain:
 		return w.retryTransition(job, now, StateUncertain,
-			"dispatch timed out or returned an ambiguous result; delivery may or may not have happened")
+			"dispatch timed out or returned an ambiguous result; delivery may or may not have happened", minDelay)
 	case OutcomePermanent:
 		return Transition{State: StatePermanentFailed, Note: "permanent provider failure; not retried"}
 	default:
-		return w.retryTransition(job, now, StateFailed, "dispatch failed")
+		return w.retryTransition(job, now, StateFailed, "dispatch failed", minDelay)
 	}
 }
 
 // retryTransition applies the retry limit: the failure that follows the
-// limit moves the job to exhausted; otherwise the retry delay is recorded.
-func (w *Worker) retryTransition(job Job, now time.Time, state, note string) Transition {
+// limit moves the job to exhausted; otherwise the retry delay is recorded,
+// honoring minDelay (e.g. provider Retry-After) as a floor.
+func (w *Worker) retryTransition(job Job, now time.Time, state, note string, minDelay time.Duration) Transition {
 	if attempts := job.RetryCount + 1; attempts > w.cfg.MaxRetries {
 		return Transition{State: StateExhausted, RetryCount: attempts, Note: note + "; retry limit reached"}
 	} else {
-		at := now.Add(w.backoff(attempts))
+		delay := w.backoff(attempts)
+		if minDelay > delay {
+			delay = minDelay
+		}
+		at := now.Add(delay)
 		return Transition{State: state, RetryCount: attempts, RetryAt: &at, Note: note}
 	}
 }

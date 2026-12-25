@@ -63,6 +63,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -518,12 +519,159 @@ func (s *Store) Get(ctx context.Context, userID, id string) (Job, error) {
 	return job, nil
 }
 
+// dispatchSnapshot holds the pre-send safety re-check read in one round trip:
+// the fresh job row, task existence/title, owner notification preference, and
+// any frozen payload for the current delivery_version.
+type dispatchSnapshot struct {
+	job              Job
+	taskFound        bool
+	taskTitle        string
+	remindersEnabled bool
+	hasPayload       bool
+	payload          Payload
+	payloadCreatedAt time.Time
+}
+
+// GetForDispatch reads the job row together with its task title, owner
+// notification setting, and any persisted first-attempt payload in one query.
+func (s *Store) GetForDispatch(ctx context.Context, userID, id string) (dispatchSnapshot, error) {
+	var snap dispatchSnapshot
+	var job Job
+	var suppress, leaseToken, callbackKey, note, providerEmailID sql.NullString
+	var leaseUntil, retryAt sql.NullTime
+	var providerVersion sql.NullInt64
+	var reminderTiming, trueDeadline sql.NullString
+	var taskTitle, payloadRecipient, payloadSubject, payloadText sql.NullString
+	var payloadCreatedAt sql.NullTime
+	err := s.DB.QueryRowContext(ctx, `SELECT rj.id, rj.user_id, rj.task_id, rj.due_at, rj.true_deadline, rj.reminder_timing,
+			COALESCE(to_char(rj.due_day, 'YYYY-MM-DD'), ''), COALESCE(rj.reminder_zone, ''), rj.delivery_state,
+			rj.suppress_reason, rj.lease_token, rj.lease_until, rj.retry_count, rj.retry_at, rj.callback_key,
+			rj.delivery_note, rj.delivery_version, rj.provider_email_id, rj.provider_version, rj.updated_at,
+			t.title,
+			COALESCE(s.reminders_enabled, true),
+			p.recipient, p.subject, p.text_body, p.created_at
+		FROM reminder_jobs rj
+		LEFT JOIN tasks t ON t.id = rj.task_id AND t.user_id = rj.user_id
+		LEFT JOIN user_notification_settings s ON s.user_id = rj.user_id
+		LEFT JOIN reminder_delivery_payloads p ON p.job_id = rj.id AND p.delivery_version = rj.delivery_version
+		WHERE rj.user_id = $1 AND rj.id = $2`, userID, id).
+		Scan(&job.ID, &job.UserID, &job.TaskID, &job.DueAt, &trueDeadline, &reminderTiming,
+			&job.DueDay, &job.ReminderZone, &job.DeliveryState,
+			&suppress, &leaseToken, &leaseUntil, &job.RetryCount, &retryAt,
+			&callbackKey, &note, &job.DeliveryVersion, &providerEmailID,
+			&providerVersion, &job.UpdatedAt,
+			&taskTitle, &snap.remindersEnabled,
+			&payloadRecipient, &payloadSubject, &payloadText, &payloadCreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return dispatchSnapshot{}, ErrNotFound
+	}
+	if err != nil {
+		return dispatchSnapshot{}, err
+	}
+	job.SuppressReason = suppress.String
+	job.LeaseToken = leaseToken.String
+	job.CallbackKey = callbackKey.String
+	job.DeliveryNote = note.String
+	job.ProviderEmailID = providerEmailID.String
+	job.ProviderVersion = int(providerVersion.Int64)
+	if leaseUntil.Valid {
+		job.LeaseUntil = leaseUntil.Time
+	}
+	if retryAt.Valid {
+		at := retryAt.Time
+		job.RetryAt = &at
+	}
+	if trueDeadline.Valid {
+		if parsed, err := time.Parse(time.RFC3339Nano, trueDeadline.String); err == nil {
+			job.TrueDeadline = parsed
+		}
+	}
+	job.ReminderTiming = ReminderTiming(reminderTiming.String)
+	snap.job = job
+	snap.taskFound = taskTitle.Valid
+	snap.taskTitle = taskTitle.String
+	if payloadRecipient.Valid && payloadCreatedAt.Valid {
+		snap.hasPayload = true
+		snap.payload = Payload{
+			Recipient: payloadRecipient.String,
+			Subject:   payloadSubject.String,
+			Text:      payloadText.String,
+		}
+		snap.payloadCreatedAt = payloadCreatedAt.Time
+	}
+	return snap, nil
+}
+
 // ClaimDue atomically leases due jobs and returns them: state 'leased' with
 // the caller's lease token. Jobs are claimable while due_at is at or past
 // now, not retry-pending, and either unscoped or within the given scope;
 // expired-lease jobs are re-claimed so a crashed worker's jobs are recovered
 // by another worker with the same notification identity.
+//
+// To avoid AB-BA deadlocks with account_deletion_guard (which takes per-owner
+// advisory locks on UPDATE while API/deletion transactions take owner locks
+// before row locks), ClaimDue acquires non-blocking owner advisory locks in
+// deterministic order before locking any reminder_jobs rows and skips busy
+// owners.
 func (s *Store) ClaimDue(ctx context.Context, now time.Time, limit int, token string, leaseUntil time.Time, scope []string) ([]Job, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	candLimit := limit * 2
+	if candLimit < 50 {
+		candLimit = 50
+	}
+	candQuery := `SELECT u, pg_try_advisory_xact_lock(hashtext(u)::bigint)
+		FROM (
+			SELECT DISTINCT user_id AS u
+			FROM (
+				SELECT user_id FROM reminder_jobs
+				WHERE delivery_state IN ('scheduled', 'leased', 'failed', 'uncertain')
+					AND due_at <= $1
+					AND (retry_at IS NULL OR retry_at <= $1)
+					AND (delivery_state <> 'leased' OR lease_until IS NULL OR lease_until <= $1)`
+	candArgs := []any{now}
+	if len(scope) > 0 {
+		candArgs = append(candArgs, scope)
+		candQuery += fmt.Sprintf(` AND user_id = ANY($%d::text[])`, len(candArgs))
+	}
+	candArgs = append(candArgs, candLimit)
+	candQuery += fmt.Sprintf(`
+				ORDER BY due_at ASC, id ASC LIMIT $%d
+			) c
+			ORDER BY user_id ASC
+		) owners`, len(candArgs))
+
+	candRows, err := tx.QueryContext(ctx, candQuery, candArgs...)
+	if err != nil {
+		return nil, err
+	}
+	lockedOwners := make([]string, 0)
+	for candRows.Next() {
+		var owner string
+		var locked bool
+		if err := candRows.Scan(&owner, &locked); err != nil {
+			_ = candRows.Close()
+			return nil, err
+		}
+		if locked {
+			lockedOwners = append(lockedOwners, owner)
+		}
+	}
+	if err := candRows.Err(); err != nil {
+		_ = candRows.Close()
+		return nil, err
+	}
+	if err := candRows.Close(); err != nil {
+		return nil, err
+	}
+	if len(lockedOwners) == 0 {
+		return []Job{}, nil
+	}
+
 	query := `UPDATE reminder_jobs
 		SET delivery_state = '` + StateLeased + `', lease_token = $2, lease_until = $3, updated_at = now()
 		WHERE id IN (
@@ -531,39 +679,103 @@ func (s *Store) ClaimDue(ctx context.Context, now time.Time, limit int, token st
 			WHERE delivery_state IN ('scheduled', 'leased', 'failed', 'uncertain')
 				AND due_at <= $1
 				AND (retry_at IS NULL OR retry_at <= $1)
-				AND (delivery_state <> 'leased' OR lease_until IS NULL OR lease_until <= $1)`
-	args := []any{now, token, leaseUntil}
-	if len(scope) > 0 {
-		args = append(args, scope)
-		query += fmt.Sprintf(` AND user_id = ANY($%d::text[])`, len(args))
-	}
-	args = append(args, limit)
-	query += fmt.Sprintf(`
-				ORDER BY due_at ASC, id ASC LIMIT $%d FOR UPDATE SKIP LOCKED)
-		RETURNING id, user_id, task_id, due_at, lease_token, lease_until`, len(args))
-	rows, err := s.DB.QueryContext(ctx, query, args...)
+				AND (delivery_state <> 'leased' OR lease_until IS NULL OR lease_until <= $1)
+				AND user_id = ANY($4::text[])
+			ORDER BY due_at ASC, id ASC LIMIT $5 FOR UPDATE SKIP LOCKED)
+		RETURNING id, user_id, task_id, due_at, lease_token, lease_until`
+	rows, err := tx.QueryContext(ctx, query, now, token, leaseUntil, lockedOwners, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	jobs := []Job{}
 	for rows.Next() {
 		var job Job
 		if err := rows.Scan(&job.ID, &job.UserID, &job.TaskID, &job.DueAt, &job.LeaseToken, &job.LeaseUntil); err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
 		jobs = append(jobs, job)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return jobs, nil
+}
+
+// RenewLease extends lease_until for still-active jobs held by token so a
+// serial batch cannot outlive its lease. Already-expired or taken-over leases
+// are never renewed, and busy owners are skipped non-blockingly.
+func (s *Store) RenewLease(ctx context.Context, jobs []Job, token string, now, leaseUntil time.Time) error {
+	if len(jobs) == 0 || token == "" {
+		return nil
+	}
+	ownerSet := make(map[string]struct{}, len(jobs))
+	owners := make([]string, 0, len(jobs))
+	jobIDs := make([]string, 0, len(jobs))
+	for _, j := range jobs {
+		jobIDs = append(jobIDs, j.ID)
+		if _, ok := ownerSet[j.UserID]; !ok {
+			ownerSet[j.UserID] = struct{}{}
+			owners = append(owners, j.UserID)
+		}
+	}
+	sort.Strings(owners)
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	lockedOwners := make([]string, 0, len(owners))
+	for _, owner := range owners {
+		var locked bool
+		if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(hashtext($1)::bigint)`, owner).Scan(&locked); err != nil {
+			return err
+		}
+		if locked {
+			lockedOwners = append(lockedOwners, owner)
+		}
+	}
+	if len(lockedOwners) == 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE reminder_jobs
+		SET lease_until = $1, updated_at = now()
+		WHERE id = ANY($2::uuid[])
+			AND user_id = ANY($3::text[])
+			AND delivery_state = '`+StateLeased+`'
+			AND lease_token = $4
+			AND lease_until > $5`,
+		leaseUntil, jobIDs, lockedOwners, token, now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RecordDelivery applies a dispatch outcome to a job whose lease is still
 // ours (delivery_state = 'leased'). When the job was suppressed or re-claimed
 // in the meantime, nothing is written.
 func (s *Store) RecordDelivery(ctx context.Context, jobID, token string, tr Transition) error {
+	var userID string
+	err := s.DB.QueryRowContext(ctx, `SELECT user_id FROM reminder_jobs WHERE id = $1`, jobID).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.recordDeliveryForOwner(ctx, userID, jobID, token, tr)
+}
+
+func (s *Store) recordDeliveryForOwner(ctx context.Context, userID, jobID, token string, tr Transition) error {
 	var suppress, retryAt any
 	if tr.Reason != "" {
 		suppress = tr.Reason
@@ -571,12 +783,22 @@ func (s *Store) RecordDelivery(ctx context.Context, jobID, token string, tr Tran
 	if tr.RetryAt != nil {
 		retryAt = *tr.RetryAt
 	}
-	_, err := s.DB.ExecContext(ctx, `UPDATE reminder_jobs
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := lockReminderOwner(ctx, tx, userID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE reminder_jobs
 		SET delivery_state = $2, suppress_reason = $5, retry_count = $3, retry_at = $4,
 			delivery_note = $6, lease_token = NULL, lease_until = NULL, updated_at = now()
 		WHERE id = $1 AND lease_token = $7 AND delivery_state = '`+StateLeased+`'`,
-		jobID, tr.State, tr.RetryCount, retryAt, suppress, tr.Note, token)
-	return err
+		jobID, tr.State, tr.RetryCount, retryAt, suppress, tr.Note, token); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SetProviderEmailID persists the provider email id the worker received from
@@ -596,8 +818,22 @@ func (s *Store) SetProviderEmailID(ctx context.Context, jobID string, version in
 		return err
 	}
 	defer tx.Rollback()
-	// One statement both guards the live write and returns the owner for the
-	// durable history entry. No row means a stale version or state.
+	// Acquire the owner and provider locks before locking reminder_jobs rows,
+	// matching processWebhookEvent and account deletion lock order.
+	var ownerID string
+	err = tx.QueryRowContext(ctx, `SELECT user_id FROM reminder_jobs WHERE id = $1`, jobID).Scan(&ownerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("reminders: provider mapping rejected: job %s is not claimable at version %d", jobID, version)
+	}
+	if err != nil {
+		return err
+	}
+	if err := lockReminderOwner(ctx, tx, ownerID); err != nil {
+		return err
+	}
+	if err := lockProviderEmail(ctx, tx, emailID); err != nil {
+		return err
+	}
 	var userID string
 	err = tx.QueryRowContext(ctx, `UPDATE reminder_jobs
 		SET provider_email_id = $2, provider_version = $3
@@ -656,23 +892,28 @@ func (s *Store) GetDeliveryPayloadWithTimestamp(ctx context.Context, jobID strin
 
 // SaveDeliveryPayload persists p as the first-attempt payload of a
 // (job, version). Concurrent attempts race on the primary key: the first
-// insert wins and every caller receives the winning row, so retries can never
-// send a different body under the same idempotency key.
+// insert wins and every caller receives the winning row in one round trip, so
+// retries can never send a different body under the same idempotency key.
 func (s *Store) SaveDeliveryPayload(ctx context.Context, jobID string, version int, p Payload) (Payload, error) {
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO reminder_delivery_payloads
-		(job_id, delivery_version, recipient, subject, text_body)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (job_id, delivery_version) DO NOTHING`,
-		jobID, version, p.Recipient, p.Subject, p.Text)
-	if err != nil {
-		return Payload{}, err
-	}
-	winner, ok, err := s.GetDeliveryPayload(ctx, jobID, version)
-	if err != nil {
-		return Payload{}, err
-	}
-	if !ok {
+	var winner Payload
+	err := s.DB.QueryRowContext(ctx, `WITH ins AS (
+			INSERT INTO reminder_delivery_payloads (job_id, delivery_version, recipient, subject, text_body)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (job_id, delivery_version) DO NOTHING
+			RETURNING recipient, subject, text_body
+		)
+		SELECT recipient, subject, text_body FROM ins
+		UNION ALL
+		SELECT recipient, subject, text_body FROM reminder_delivery_payloads
+		WHERE job_id = $1 AND delivery_version = $2
+		LIMIT 1`,
+		jobID, version, p.Recipient, p.Subject, p.Text).
+		Scan(&winner.Recipient, &winner.Subject, &winner.Text)
+	if errors.Is(err, sql.ErrNoRows) {
 		return Payload{}, errors.New("reminders: delivery payload disappeared after insert")
+	}
+	if err != nil {
+		return Payload{}, err
 	}
 	return winner, nil
 }
@@ -703,7 +944,30 @@ func (s *Store) GetByProviderEmail(ctx context.Context, emailID string) (Job, er
 // evidence); repeated or reordered callbacks with equal or weaker targets
 // are ignored.
 func (s *Store) RecordCallback(ctx context.Context, jobID, eventEmailID string, tr Transition) (bool, error) {
-	return applyCallback(ctx, s.DB, jobID, eventEmailID, tr)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var ownerID string
+	err = tx.QueryRowContext(ctx, `SELECT user_id FROM reminder_jobs WHERE id = $1`, jobID).Scan(&ownerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := lockReminderOwner(ctx, tx, ownerID); err != nil {
+		return false, err
+	}
+	applied, err := applyCallback(ctx, tx, jobID, eventEmailID, tr)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return applied, nil
 }
 
 // callbackState is the read half of the guarded callback write.
@@ -1068,8 +1332,18 @@ func (s *Store) RemindersEnabled(ctx context.Context, userID string) (bool, erro
 
 // SetRemindersEnabled upserts the user's notification preference.
 func (s *Store) SetRemindersEnabled(ctx context.Context, userID string, enabled bool) error {
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO user_notification_settings (user_id, reminders_enabled, updated_at)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := lockReminderOwner(ctx, tx, userID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO user_notification_settings (user_id, reminders_enabled, updated_at)
 		VALUES ($1, $2, now())
-		ON CONFLICT (user_id) DO UPDATE SET reminders_enabled = $2, updated_at = now()`, userID, enabled)
-	return err
+		ON CONFLICT (user_id) DO UPDATE SET reminders_enabled = $2, updated_at = now()`, userID, enabled); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

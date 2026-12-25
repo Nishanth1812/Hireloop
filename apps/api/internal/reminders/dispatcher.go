@@ -16,6 +16,13 @@ type Dispatcher interface {
 // Outcome is what the dispatcher reports for one send.
 type Outcome string
 
+// DispatchResult carries the outcome of one dispatch along with an optional
+// provider-requested minimum retry delay (for example Retry-After on HTTP 429).
+type DispatchResult struct {
+	Outcome    Outcome
+	RetryAfter time.Duration
+}
+
 const (
 	// OutcomeDelivered: the adapter confirmed delivery.
 	OutcomeDelivered Outcome = "delivered"
@@ -48,6 +55,12 @@ type Notification struct {
 	ReminderTiming ReminderTiming // Which advance reminder this is
 	Title          string
 	Version        int
+
+	// Populated by dispatchOne from its pre-send snapshot to avoid re-reading
+	// the job and payload rows inside ResendDispatcher.
+	verifiedVersion  bool
+	cachedPayload    *Payload
+	payloadCreatedAt time.Time
 }
 
 // Payload is the complete outbound message for one (job, version). It is

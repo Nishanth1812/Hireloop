@@ -102,40 +102,60 @@ func NewResendDispatcher(store dispatcherStore, sender resendSend, from string, 
 const maxIdempotencyAge = 24 * time.Hour
 
 func (d *ResendDispatcher) Send(ctx context.Context, n Notification) Outcome {
+	return d.SendWithResult(ctx, n).Outcome
+}
+
+// SendWithResult dispatches one notification and preserves any provider-supplied
+// Retry-After delay so the worker can honor it as a minimum retry delay.
+func (d *ResendDispatcher) SendWithResult(ctx context.Context, n Notification) DispatchResult {
 	if d == nil || d.sender == nil || d.resolve == nil {
-		return OutcomePermanent
+		return DispatchResult{Outcome: OutcomePermanent}
 	}
-	job, err := d.store.Get(ctx, n.UserID, n.ID)
-	if err != nil || job.DeliveryVersion != n.Version {
-		// The job was reactivated since the worker claimed it: sending
-		// under the stale version would reuse an old idempotency key.
-		return OutcomeFailed
+	jobID, userID, version := n.ID, n.UserID, n.Version
+	var p Payload
+	var createdAt time.Time
+	var ok bool
+	if n.verifiedVersion {
+		if n.cachedPayload != nil {
+			p = *n.cachedPayload
+			createdAt = n.payloadCreatedAt
+			ok = true
+		}
+	} else {
+		job, err := d.store.Get(ctx, n.UserID, n.ID)
+		if err != nil || job.DeliveryVersion != n.Version {
+			// The job was reactivated since the worker claimed it: sending
+			// under the stale version would reuse an old idempotency key.
+			return DispatchResult{Outcome: OutcomeFailed}
+		}
+		jobID, userID, version = job.ID, job.UserID, job.DeliveryVersion
+		var perr error
+		p, createdAt, ok, perr = d.store.GetDeliveryPayloadWithTimestamp(ctx, jobID, version)
+		if perr != nil {
+			return DispatchResult{Outcome: OutcomeFailed}
+		}
 	}
 	// The first attempt of a version fixes the complete payload: the verified
 	// primary email is resolved once and the message is persisted. Every retry
 	// reuses those exact bytes, so a changed task title or a changed Clerk
 	// recipient cannot turn a same-key retry into an idempotency conflict.
-	p, createdAt, ok, err := d.store.GetDeliveryPayloadWithTimestamp(ctx, job.ID, job.DeliveryVersion)
-	if err != nil {
-		return OutcomeFailed
-	}
 	isRetry := ok
 	if !ok {
-		to, err := d.resolve(ctx, job.UserID)
+		to, err := d.resolve(ctx, userID)
 		if err != nil {
 			if errors.Is(err, ErrNoVerifiedEmail) {
-				return OutcomePermanent
+				return DispatchResult{Outcome: OutcomePermanent}
 			}
-			return OutcomeFailed
+			return DispatchResult{Outcome: OutcomeFailed}
 		}
 		p = Payload{
 			Recipient: to,
 			Subject:   buildReminderSubject(n.Title, n.ReminderTiming),
 			Text:      buildReminderText(n.Title, n.TrueDeadline, n.ReminderTiming, n.DueDay, n.ReminderZone),
 		}
-		p, err = d.store.SaveDeliveryPayload(ctx, job.ID, job.DeliveryVersion, p)
+		p, err = d.store.SaveDeliveryPayload(ctx, jobID, version, p)
 		if err != nil {
-			return OutcomeFailed
+			return DispatchResult{Outcome: OutcomeFailed}
 		}
 		// First attempt: record the time for idempotency expiry checks on retries.
 		createdAt = time.Now()
@@ -145,12 +165,12 @@ func (d *ResendDispatcher) Send(ctx context.Context, n Notification) Outcome {
 	// would generate a new provider email id, breaking correlation. Be honest:
 	// return uncertain so the job stays retryable and a webhook can resolve it.
 	if isRetry && time.Since(createdAt) > maxIdempotencyAge {
-		return OutcomeUncertain
+		return DispatchResult{Outcome: OutcomeUncertain}
 	}
 	// The id is per version: a reschedule bumps the version, so the
 	// rescheduled job's dispatches use new keys while retries of this
 	// dispatch keep this one.
-	key := fmt.Sprintf("job:%s:v%d", job.ID, job.DeliveryVersion)
+	key := fmt.Sprintf("job:%s:v%d", jobID, version)
 	msg := resend.Message{
 		From:    d.from,
 		To:      []string{p.Recipient},
@@ -162,17 +182,17 @@ func (d *ResendDispatcher) Send(ctx context.Context, n Notification) Outcome {
 		// The mapping write also reconciles webhooks that arrived early. Do
 		// not swallow its error: retry under the same key so Resend returns
 		// the same email id and the mapping (and reconciliation) is retried.
-		if err := d.store.SetProviderEmailID(ctx, job.ID, job.DeliveryVersion, result.MessageID); err != nil {
-			return OutcomeFailed
+		if err := d.store.SetProviderEmailID(ctx, jobID, version, result.MessageID); err != nil {
+			return DispatchResult{Outcome: OutcomeFailed}
 		}
-		return OutcomeAccepted
+		return DispatchResult{Outcome: OutcomeAccepted}
 	}
 	switch result.Status {
 	case resend.StatusRetryable:
-		return OutcomeFailed
+		return DispatchResult{Outcome: OutcomeFailed, RetryAfter: result.RetryAfter}
 	case resend.StatusAmbiguous:
-		return OutcomeUncertain
+		return DispatchResult{Outcome: OutcomeUncertain}
 	default: // StatusPermanent
-		return OutcomePermanent
+		return DispatchResult{Outcome: OutcomePermanent}
 	}
 }

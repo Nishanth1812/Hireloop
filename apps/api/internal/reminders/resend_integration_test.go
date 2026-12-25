@@ -542,3 +542,60 @@ func TestAcceptedThenSuppressedWebhookIsTerminal(t *testing.T) {
 		t.Fatalf("late delivered after suppressed = %v, %v", applied, err)
 	}
 }
+
+func TestWorkerHonorsRetryAfterMinimumDelayOn429(t *testing.T) {
+	store, db, owner := openStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	trueDeadline := now.Add(48 * time.Hour)
+	taskID := seedInstantTask(ctx, t, db, owner, trueDeadline)
+	if err := store.Schedule(ctx, db, owner, taskID, trueDeadline); err != nil {
+		t.Fatal(err)
+	}
+	jobID := jobIDForTaskTiming(ctx, t, db, taskID, Timing2hBefore)
+	setJobDueAt(ctx, t, db, jobID, now.Add(-time.Hour))
+
+	sender := &captureSender{queue: []captureSenderEntry{
+		{result: resend.Result{Status: resend.StatusRetryable, RetryAfter: 2 * time.Minute}},
+		{result: resend.Result{Status: resend.StatusRetryable, RetryAfter: 10 * time.Second}},
+	}}
+	dispatcher := NewResendDispatcher(store, sender, "hireloop@example.com",
+		func(_ context.Context, _ string) (string, error) { return "student@example.com", nil })
+	w := NewWorker(store, Config{
+		Dispatcher:  dispatcher,
+		Scope:       []string{owner},
+		BatchSize:   5,
+		BackoffBase: 30 * time.Second,
+		BackoffMax:  5 * time.Minute,
+		Now:         func() time.Time { return now },
+	})
+
+	// Retry-After (2m) > backoff (30s): must wait at least 2m.
+	if _, err := w.poll(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+	job, err := store.Get(ctx, owner, jobID)
+	if err != nil || job.DeliveryState != StateFailed || job.RetryAt == nil {
+		t.Fatalf("after 429 = %+v, %v", job, err)
+	}
+	if delay := job.RetryAt.Sub(now); delay < 2*time.Minute {
+		t.Fatalf("retry delay = %v, want >= 2m from Retry-After", delay)
+	}
+
+	// Retry-After (10s) < backoff (60s for attempt 2): keep larger backoff.
+	if _, err := db.ExecContext(ctx, `UPDATE reminder_jobs SET retry_at = $1 WHERE id = $2`, now.Add(-time.Second), jobID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.poll(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+	job, err = store.Get(ctx, owner, jobID)
+	if err != nil || job.DeliveryState != StateFailed || job.RetryAt == nil {
+		t.Fatalf("after second 429 = %+v, %v", job, err)
+	}
+	if delay := job.RetryAt.Sub(now); delay < time.Minute {
+		t.Fatalf("retry delay = %v, want >= 1m backoff when Retry-After is smaller", delay)
+	}
+}
