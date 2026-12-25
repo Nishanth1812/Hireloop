@@ -325,3 +325,74 @@ func TestStoredJobURLKeepsTrailingPunctuation(t *testing.T) {
 		t.Fatal("distinct stored job URLs collapsed")
 	}
 }
+
+func forwardedEvidence(t *testing.T, content string) Evidence {
+	t.Helper()
+	evidence, err := Parse(Input{Content: content, SourceType: SourceTypeForwarded}, time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evidence
+}
+
+func TestManuallyForwardedMessageIsTheEvidence(t *testing.T) {
+	candidates := []Candidate{{ID: "a1", Company: "Acme Robotics", Role: "Backend Engineer", JobID: "REQ-4471", URL: "https://jobs.acme.com/4471", AppliedOn: "2026-12-01"}}
+	body := "Hi, your interview for REQ-4471 at Acme Robotics is on 2027-01-10. See https://jobs.acme.com/4471"
+	for name, content := range map[string]string{
+		"gmail":        "Subject: Fwd: Interview\nFrom: me@gmail.com\n\n---------- Forwarded message ---------\nFrom: Recruiter <hr@acme.com>\nDate: Fri, 25 Dec 2026 at 10:00\nSubject: Interview\nTo: <me@gmail.com>\n\n" + body,
+		"gmail + note": "Subject: Fwd: Interview\nFrom: me@gmail.com\n\nSent from my phone\n\n---------- Forwarded message ---------\nFrom: hr@acme.com <hr@acme.com>\nDate: 24 December 2026\nSubject: Interview\n\n" + body,
+		"apple":        "Subject: Fwd: Interview\nFrom: me@icloud.com\n\nBegin forwarded message:\n\nFrom: Recruiter <hr@acme.com>\nSubject: Interview\nDate: 24 December 2026 at 10:00:00 GMT\nTo: me@icloud.com\n\n" + body,
+		"outlook":      "Subject: FW: Interview\nFrom: me@outlook.com\n\nFrom: Recruiter <hr@acme.com>\nSent: 24 December 2026 10:00\nTo: me@outlook.com\nSubject: Interview\n\n" + body,
+		"french gmail": "Subject: Fwd: Interview\nFrom: me@gmail.com\n\n---------- Message transféré ---------\nDe : Recruiter <hr@acme.com>\nDate: 24 December 2026\nObjet : Interview\n\n" + body,
+	} {
+		draft := BuildDraft(forwardedEvidence(t, content), candidates)
+		if draft.Confidence != ConfidenceHigh || draft.EventType != EventInterview || draft.Deadline.Date != "2027-01-10" {
+			t.Errorf("%s: draft = %+v", name, draft)
+		}
+	}
+}
+
+func TestForwardedMessageKeepsNewestTextRules(t *testing.T) {
+	candidates := []Candidate{{ID: "a1", Company: "Acme Robotics", Role: "Backend Engineer", JobID: "REQ-4471", URL: "https://jobs.acme.com/4471"}}
+	// What the user wrote above the forward still wins over the old message.
+	draft := BuildDraft(forwardedEvidence(t, "Subject: Fwd: x\nFrom: me@gmail.com\n\nREQ-4471 interview is on 2027-01-12.\n\n---------- Forwarded message ---------\nFrom: hr@acme.com\n\nREQ-4471 interview is on 2027-01-10."), candidates)
+	if draft.Deadline.Date != "2027-01-12" {
+		t.Errorf("own text lost to the forward: %+v", draft)
+	}
+	// A reply's quoted history is not a forward.
+	draft = BuildDraft(forwardedEvidence(t, "Subject: Re: x\nFrom: hr@acme.com\n\nThanks, noted.\n\n-----Original Message-----\nFrom: me@gmail.com\n\nREQ-4471 interview is on 2027-01-10."), candidates)
+	if draft.Deadline.Precision != "none" || len(draft.Matches) != 0 {
+		t.Errorf("quoted reply history was used: %+v", draft)
+	}
+	// The forwarded sender is checked for lookalikes, not the user's address.
+	draft = BuildDraft(forwardedEvidence(t, "Subject: Fwd: x\nFrom: me@gmail.com\n\n---------- Forwarded message ---------\nFrom: HR <hr@jobs.acme.com.evil.test>\n\nREQ-4471 interview is on 2027-01-10."), candidates)
+	if draft.Confidence == ConfidenceHigh {
+		t.Errorf("lookalike forwarded sender reached high confidence: %+v", draft)
+	}
+}
+
+func TestNearbyDateAloneIsNotAMatch(t *testing.T) {
+	evidence := matchEvidence("Thanks for applying to Initech. We will be in touch.")
+	evidence.DateHeader = "Fri, 25 Dec 2026 10:00:00 +0000"
+	draft := BuildDraft(evidence, []Candidate{{ID: "a1", Company: "Acme Robotics", Role: "Backend Engineer", AppliedOn: "2026-12-20"}})
+	if draft.Kind != KindNew || len(draft.Matches) != 0 {
+		t.Fatalf("draft = %+v", draft)
+	}
+}
+
+func TestEventWordsDoNotMatchInsideOtherWords(t *testing.T) {
+	for text, want := range map[string]string{
+		"your application for the reporter position":            EventUpdate,
+		"we review applications locally":                        EventUpdate,
+		"our offerings are described here":                      EventUpdate,
+		"nous devons reporter l'entretien":                      EventReschedule,
+		"we are pleased to offer you the role":                  EventOffer,
+		"can we schedule a call":                                EventInterview,
+		"you have been offered the position":                    EventOffer,
+		"reporter role: your interview is confirmed for monday": EventInterview,
+	} {
+		if got := detectEvent(text); got != want {
+			t.Errorf("detectEvent(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
