@@ -192,3 +192,16 @@ test("ticking consent saves it as enabled even though the token arrives later", 
   await settle();
   expect(sent[1]).toEqual({ enabled: false });
 });
+
+test("a suggestion names its evidence by title, not by id", async () => {
+  const base = globalThis.fetch;
+  const request = suggestionRequest();
+  request.suggestions[0].suggestion.evidence_refs = ["e1", "unknown-ref"];
+  globalThis.fetch = async (path, options = {}) => {
+    if (String(path).startsWith("/api/resume/evidence")) return Response.json({ count: 1, items: [{ id: "e1", title: "Infra project", description: "", skills: [] }] });
+    if (String(path).includes("/tailoring/requests")) return Response.json({ items: [request] });
+    return base(path, options);
+  };
+  await act(async () => root.render(<TailoringPanel applicationId="application-1" getToken={getToken} />));
+  expect(container.textContent).toContain("Evidence: Infra project, unknown-ref");
+});

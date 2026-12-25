@@ -92,9 +92,13 @@ const csvFields: CSVImportField[] = [
   { key: "notes", label: "Notes" },
 ];
 
-// The preview envelope reports validity, not per-field reasons. Show the row's
-// raw values alongside an honest statement rather than inventing a reason.
+// Used when the preview marks a row invalid without naming the values.
 const invalidCSVRowMessage = "This row has invalid values; check the mapped columns.";
+
+function csvRowError(invalid: string[] = []): string {
+  if (invalid.length === 0) return invalidCSVRowMessage;
+  return `Check: ${invalid.map((key) => csvFields.find((field) => field.key === key)?.label ?? key).join(", ")}.`;
+}
 
 function messageFrom(error: unknown) {
   return error instanceof Error ? error.message : "Something went wrong. Please try again.";
@@ -172,6 +176,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
   // Capture-only intake is keyed by session too: a sign-out or account switch
   // discards any open panel and its pasted content.
   const [intakeOpen, setIntakeOpen] = useState(false);
+  const [captureCount, setCaptureCount] = useState(0);
   // The review inbox is keyed by session too: an open decision can never be
   // carried into another account when sessions switch.
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -347,7 +352,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
       rows: response.rows.map((row) => ({
         rowIndex: row.raw_row_number,
         values: { ...row.application },
-        validationErrors: row.valid ? [] : [invalidCSVRowMessage],
+        validationErrors: row.valid ? [] : [csvRowError(row.invalid_fields)],
         // Preserve server order for display only. The decision fingerprint is
         // the server's opaque match_key, never recomputed from these ids.
         possibleMatches: row.possible_matches.map((match) => ({ id: match.id, label: match.label })),
@@ -377,7 +382,9 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
 
   // Intake capture and reads resolve the token per call, just like CSV import.
   async function captureIntake(payload: IntakeCapturePayload): Promise<IntakeEvidence> {
-    return captureIntakeEvidence(await sessionToken(), payload);
+    const captured = await captureIntakeEvidence(await sessionToken(), payload);
+    setCaptureCount((count) => count + 1);
+    return captured;
   }
 
   const listIntake = useCallback(async (): Promise<IntakeEvidence[]> =>
@@ -758,7 +765,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
       // A fresh read proves the new state persisted and removes the action
       // from the open Today view instead of trusting a local mutation.
       setTaskReloadKey((key) => key + 1);
-      setNotice(status === "done" ? `Completed “${task.title}”.` : `Cancelled “${task.title}”.`);
+      setNotice(`${status === "done" ? "Completed" : status === "open" ? "Reopened" : "Cancelled"} “${task.title}”.`);
     } catch (caught) {
       setError(messageFrom(caught));
     } finally {
@@ -820,6 +827,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
       onEdit={editReview}
       onApprove={approveReview}
       onDismiss={dismissReview}
+      refreshKey={captureCount}
       onCommitted={() => { reload(); restartTasks(); }}
     />
   ) : null;
@@ -904,9 +912,10 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     onCancelTaskEdit={() => setTaskDraft(null)}
     onCompleteTask={(task) => void changeTaskStatus(task, "done")}
     onCancelTask={(task) => void changeTaskStatus(task, "cancelled")}
+    onReopenTask={(task) => void changeTaskStatus(task, "open")}
     onExport={(task) => void exportTaskIcs(task)}
     csvImportOpen={csvImportOpen}
-    onOpenCsvImport={() => setCsvImportOpen(true)}
+    onOpenCsvImport={() => setCsvImportOpen((open) => !open)}
     csvImportPanel={csvImportPanel}
     intakeOpen={intakeOpen}
     onOpenIntake={() => setIntakeOpen((open) => !open)}

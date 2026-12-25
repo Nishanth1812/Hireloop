@@ -19,6 +19,8 @@ export interface ReviewInboxProps {
   onEdit: (id: string, patch: ReviewProposalPatch) => Promise<ReviewProposal>;
   onApprove: (id: string) => Promise<ReviewProposal>;
   onDismiss: (id: string) => Promise<ReviewProposal>;
+  /** Changes when something new was captured, so the inbox reads again. */
+  refreshKey?: number;
   /** Reload applications and Today after a committed decision. */
   onCommitted: () => void;
 }
@@ -160,7 +162,7 @@ function TaskChoice({ id, applicationID, eventType, value, automatic, onListTask
  * dismissal need a second, explicit click before a request is sent.
  */
 export function ReviewInboxPanel({
-  applications, onListApplications, onListTasks, onListEvidence, onListProposals, onPrepare, onEdit, onApprove, onDismiss, onCommitted,
+  applications, onListApplications, onListTasks, onListEvidence, onListProposals, onPrepare, onEdit, onApprove, onDismiss, onCommitted, refreshKey,
 }: ReviewInboxProps) {
   const [allApplications, setAllApplications] = useState<Application[] | null>(null);
   const [applicationsError, setApplicationsError] = useState("");
@@ -204,7 +206,7 @@ export function ReviewInboxPanel({
       }
     })();
     return () => { cancelled = true; };
-  }, [cursor, pageIndex, reloadKey, onListProposals, onListEvidence]);
+  }, [cursor, pageIndex, reloadKey, refreshKey, onListProposals, onListEvidence]);
 
   useEffect(() => {
     if (!onListApplications) return;

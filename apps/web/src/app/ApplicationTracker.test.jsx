@@ -668,6 +668,28 @@ test("completing and cancelling tasks remove them from open Today and persist af
   expect(container.querySelector('[data-testid="today"]').textContent).toContain("Submit assessment");
 });
 
+test("reopening a task sends it back to open", async () => {
+  const patches = [];
+  globalThis.fetch = async (url, options) => {
+    if (options.method === "PATCH") { patches.push(JSON.parse(options.body)); return Response.json(openTask()); }
+    return url.startsWith("/api/tasks") ? taskResponse([openTask()]) : Response.json(page());
+  };
+  session = account("a");
+  await render();
+  await act(async () => { await dashboardProps.onReopenTask(openTask({ status: "done" })); });
+  expect(patches).toEqual([{ status: "open" }]);
+});
+
+test("the Import CSV button closes its panel again", async () => {
+  session = account("a");
+  globalThis.fetch = async (url) => (url.startsWith("/api/tasks") ? taskResponse() : response());
+  await render();
+  await act(async () => { dashboardProps.onOpenCsvImport(); });
+  expect(dashboardProps.csvImportOpen).toBe(true);
+  await act(async () => { dashboardProps.onOpenCsvImport(); });
+  expect(dashboardProps.csvImportOpen).toBe(false);
+});
+
 test("Today walks keyset pages without repeating rows and previous returns to the earlier cursor", async () => {
   const urls = [];
   globalThis.fetch = async (url) => {

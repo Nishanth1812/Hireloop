@@ -288,8 +288,8 @@ test("approving a date-only deadline saves the browser zone first, so it is remi
   const dated = { ...proposal, deadline: { due_precision: "date", due_date: "2026-12-10", due_local: "", time_zone: "", reminder_zone: "" } };
   await render({
     onListProposals: async () => ({ items: [dated], page_size: 25, next_cursor: null }),
-    onEdit: async (id, patch) => { order.push(patch); return dated; },
-    onApprove: async (id) => { order.push("approve"); return dated; },
+    onEdit: async (id, patch) => { order.push(patch); return { ...dated, id }; },
+    onApprove: async () => { order.push("approve"); return dated; },
   });
   await click("Approve");
   await click("Confirm approval");
@@ -343,4 +343,13 @@ test("a failed application read is announced, can be retried and keeps the curre
   await click("Retry");
   expect(container.querySelector('[role="alert"]')).toBeNull();
   expect(container.querySelector("#review-app-p1").textContent).toContain("Engineer at Acme");
+});
+
+test("a new capture makes the open inbox read again", async () => {
+  let reads = 0;
+  const onListProposals = async () => { reads += 1; return { items: [], page_size: 25, next_cursor: null }; };
+  const onListEvidence = async () => [];
+  await render({ onListProposals, onListEvidence, refreshKey: 0 });
+  await render({ onListProposals, onListEvidence, refreshKey: 1 });
+  expect(reads).toBe(2);
 });

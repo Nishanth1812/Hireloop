@@ -145,3 +145,8 @@ test("invalid preference input is refused before any request", async () => {
   expect(container.textContent).toContain("Minimum salary must be a whole number");
   expect(calls.prefs).toHaveLength(0);
 });
+
+test("an unavailable discovery API says so once", async () => {
+  await render({ load: async () => { throw new DiscoveryHTTPError(503, "unavailable"); } });
+  expect(container.querySelectorAll('[role="alert"]').length).toBe(1);
+});

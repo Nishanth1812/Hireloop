@@ -111,7 +111,7 @@ export function ContactsPanel({ applicationId, getToken }: Props) {
         <div className="field"><label htmlFor="contact-name">Name</label><input id="contact-name" maxLength={120} required {...field("name")} /></div>
         <div className="field"><label htmlFor="contact-title">Role or title (optional)</label><input id="contact-title" maxLength={120} {...field("title")} /></div>
         <div className="field"><label htmlFor="contact-email">Email (optional)</label><input id="contact-email" type="email" maxLength={254} {...field("email")} /></div>
-        <div className="field"><label htmlFor="contact-link">Profile link (optional)</label><input id="contact-link" type="url" maxLength={2048} {...field("link")} /></div>
+        <div className="field"><label htmlFor="contact-link">Profile link (optional)</label><input id="contact-link" type="url" pattern="[Hh][Tt][Tt][Pp][Ss]?://.*" title="Start with http:// or https://" maxLength={2048} {...field("link")} /></div>
         <div className="field"><label htmlFor="contact-notes">Notes (optional)</label><textarea id="contact-notes" rows={3} maxLength={1000} {...field("notes")} /></div>
         <div className="resume-actions">
           <button className="button primary" type="submit" disabled={busy}>{editingId ? "Save contact" : "Add contact"}</button>

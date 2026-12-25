@@ -17,6 +17,7 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
   const [masterUpdatedAt, setMasterUpdatedAt] = useState("");
   const [masterSections, setMasterSections] = useState<ResumeSections | null>(null);
   const [evidenceText, setEvidenceText] = useState<string[]>([]);
+  const [evidenceTitles, setEvidenceTitles] = useState<Record<string, string>>({});
   const [versions, setVersions] = useState<TailoredVersion[]>([]);
   const [requests, setRequests] = useState<TailoringRequest[]>([]);
   const [jobText, setJobText] = useState("");
@@ -46,6 +47,7 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
     // leaves the match based on the master résumé alone.
     const evidence = await listResumeEvidence(token, 100).catch(() => null);
     setEvidenceText(evidence ? evidence.items.flatMap((item) => [item.title, item.description, ...item.skills]) : []);
+    setEvidenceTitles(Object.fromEntries((evidence?.items ?? []).map((item) => [item.id, item.title])));
     setRequests(nextRequests.items);
     setVersions(nextVersions.items);
   }, [applicationId, getToken]);
@@ -200,7 +202,7 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
         {item.suggestion.original && <p><strong>Current:</strong> {item.suggestion.original}</p>}
         <p><strong>Suggested:</strong> {item.suggestion.proposed}</p>
         <p>{item.suggestion.reason}</p>
-        <p><strong>Evidence:</strong> {item.suggestion.evidence_refs.join(", ")}</p>
+        <p><strong>Evidence:</strong> {item.suggestion.evidence_refs.map((ref) => evidenceTitles[ref] ?? ref).join(", ")}</p>
         <p><strong>Matched job keywords:</strong> {item.suggestion.matched_keywords.join(", ") || "None"} · Confidence: {item.suggestion.confidence} (advisory)</p>
         {item.decision ? <p role="status">Decision: {item.decision.decision}{item.decision.edited_proposed ? ` — ${item.decision.edited_proposed}` : ""}</p> : <>
           <label htmlFor={`suggestion-edit-${item.id}`}>Edit suggested text before accepting (optional)</label>
