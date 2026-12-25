@@ -214,17 +214,13 @@ func safeSuggestionText(s string, max int, required bool) bool {
 func words(s string) []string {
 	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 }
-func containsWords(text, phrase string) bool {
-	a, b := words(text), words(phrase)
-	if len(b) == 0 {
-		return false
-	}
-	for i := 0; i+len(b) <= len(a); i++ {
-		if strings.Join(a[i:i+len(b)], " ") == strings.Join(b, " ") {
-			return true
-		}
-	}
-	return false
+// joinedWords tokenizes a text once for repeated containsWords calls.
+func joinedWords(s string) string { return " " + strings.Join(words(s), " ") + " " }
+
+// containsWords reports whether phrase occurs as whole words in a joinedWords text.
+func containsWords(joined, phrase string) bool {
+	b := words(phrase)
+	return len(b) > 0 && strings.Contains(joined, " "+strings.Join(b, " ")+" ")
 }
 
 // ValidateBatch rejects an entire batch on any invalid or ungrounded suggestion.
@@ -234,6 +230,7 @@ func ValidateBatch(batch SuggestionBatch, master Sections, evidence map[string]E
 	if batch.Suggestions == nil || len(batch.Suggestions) > 50 {
 		return invalid()
 	}
+	jobWords := joinedWords(job)
 	for _, s := range batch.Suggestions {
 		add := false
 		switch s.Type {
@@ -316,8 +313,9 @@ func ValidateBatch(batch SuggestionBatch, master Sections, evidence map[string]E
 		if !grounded {
 			return invalid()
 		}
+		sourceWords := joinedWords(source)
 		for _, keyword := range s.MatchedKeywords {
-			if !safeSuggestionText(keyword, 100, true) || !containsWords(job, keyword) || !containsWords(source, keyword) {
+			if !safeSuggestionText(keyword, 100, true) || !containsWords(jobWords, keyword) || !containsWords(sourceWords, keyword) {
 				return invalid()
 			}
 		}

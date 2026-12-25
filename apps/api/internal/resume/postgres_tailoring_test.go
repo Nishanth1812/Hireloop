@@ -205,6 +205,59 @@ func TestPostgresTailoringEstimateConsentBudgetAndGeneration(t *testing.T) {
 	if _, err := store.BeginTailoringGeneration(ctx, owner, staleEstimate.ID, true); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale master estimate = %v", err)
 	}
+	listed, err := store.ListTailoringRequests(ctx, owner, applicationID)
+	if err != nil || len(listed) != 2 || listed[0].ID != staleRequest.ID || len(listed[0].Suggestions) != len(staleRequest.Suggestions) || len(listed[1].Suggestions) != 3 {
+		t.Fatalf("listed requests = %+v, err=%v", listed, err)
+	}
+
+	// A process that dies between Begin and Finish must not keep its units.
+	dead := makeEstimate()
+	before, err := store.AIBudget(ctx, owner, month)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetAIBudget(ctx, owner, month, before.SpentUnits+dead.Units); err != nil {
+		t.Fatal(err)
+	}
+	deadGeneration, err := store.BeginTailoringGeneration(ctx, owner, dead.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held, err := store.AIBudget(ctx, owner, month); err != nil || held.SpentUnits != before.SpentUnits+dead.Units {
+		t.Fatalf("a running generation must keep its reservation: %+v, err=%v", held, err)
+	}
+	age := func() {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `UPDATE public.resume_ai_calls SET used_at=now()-interval '1 hour' WHERE user_id=$1 AND outcome='pending'`, owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age()
+	next := makeEstimate()
+	if _, err := store.BeginTailoringGeneration(ctx, owner, next.ID, true); err != nil {
+		t.Fatalf("begin after a dead reservation: %v", err)
+	}
+	if _, err := store.FinishTailoringGeneration(ctx, owner, deadGeneration, ProviderResponse{}, SuggestionBatch{}, "failed"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("finishing an expired reservation = %v", err)
+	}
+	age()
+	if freed, err := store.AIBudget(ctx, owner, month); err != nil || freed.SpentUnits != before.SpentUnits {
+		t.Fatalf("budget read must expire the reservation: %+v, err=%v", freed, err)
+	}
+
+	// A database failure while reading consent is not "consent required".
+	unconsented := makeEstimate()
+	if _, err := db.ExecContext(ctx, `ALTER TABLE public.resume_provider_consents RENAME COLUMN enabled TO enabled_off`); err != nil {
+		t.Fatal(err)
+	}
+	_, beginErr := store.BeginTailoringGeneration(ctx, owner, unconsented.ID, true)
+	if _, err := db.ExecContext(ctx, `ALTER TABLE public.resume_provider_consents RENAME COLUMN enabled_off TO enabled`); err != nil {
+		t.Fatal(err)
+	}
+	if beginErr == nil || errors.Is(beginErr, ErrConsentRequired) {
+		t.Fatalf("database failure = %v", beginErr)
+	}
+
 	if _, err := store.SetAIBudget(ctx, owner, month, 0); err != nil {
 		t.Fatal(err)
 	}
