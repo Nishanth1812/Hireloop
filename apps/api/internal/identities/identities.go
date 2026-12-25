@@ -57,7 +57,7 @@ func ResolveOwnerSubject(ctx context.Context, db *sql.DB, ownerID string) (strin
 	}
 	var subject string
 	err := db.QueryRowContext(ctx,
-		`SELECT clerk_subject FROM public.user_identities WHERE supabase_user_id = $1`, ownerID).Scan(&subject)
+		`SELECT clerk_subject FROM public.user_identities WHERE supabase_user_id::text = $1`, ownerID).Scan(&subject)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ownerID, nil
 	}
