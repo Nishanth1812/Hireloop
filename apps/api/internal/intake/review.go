@@ -1118,8 +1118,7 @@ func ExportProposals(ctx context.Context, tx *sql.Tx, owners []string) ([]Propos
 	if len(owners) == 0 {
 		return []Proposal{}, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+proposalColumns+` FROM public.intake_proposals p
-		JOIN public.intake_evidence e ON e.id = p.evidence_id AND e.user_id = p.user_id
+	rows, err := tx.QueryContext(ctx, `SELECT `+proposalColumns+proposalFrom+`
 		WHERE p.user_id = ANY($1::text[]) AND e.retention_until > now() ORDER BY p.created_at, p.id`, owners)
 	if err != nil {
 		return nil, err
@@ -1131,6 +1130,8 @@ func ExportProposals(ctx context.Context, tx *sql.Tx, owners []string) ([]Propos
 			rows.Close()
 			return nil, err
 		}
+		// Tasks are exported on their own; this view is not repeated here.
+		proposal.TaskTitle, proposal.TaskDue = "", ""
 		result = append(result, proposal)
 	}
 	err = rows.Err()
