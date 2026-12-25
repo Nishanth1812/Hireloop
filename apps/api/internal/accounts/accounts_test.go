@@ -649,6 +649,65 @@ func TestExportEmptyAccountIsValid(t *testing.T) {
 	}
 }
 
+func TestExportComputesApplicationEmailVerified(t *testing.T) {
+	db := testDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	owner := "clerk_email_ver_" + time.Now().UTC().Format("20060102150405.000000000")
+	otherOwner := owner + "_other"
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		_, _ = db.ExecContext(cleanupCtx, `DELETE FROM applications WHERE user_id IN ($1, $2)`, owner, otherOwner)
+		_, _ = db.ExecContext(cleanupCtx, `DELETE FROM application_email_identities WHERE user_id IN ($1, $2)`, owner, otherOwner)
+	})
+
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO application_email_identities (user_id, email_address, label, verified_at)
+		 VALUES ($1, 'verified@example.test', 'Work', now()),
+		        ($1, 'unverified@example.test', 'Personal', NULL),
+		        ($2, 'other-owner@example.test', 'Other', now())`,
+		owner, otherOwner); err != nil {
+		t.Fatalf("seed identities: %v", err)
+	}
+	apps := []struct {
+		company string
+		email   any
+		want    bool
+	}{
+		{"VerifiedCo", "Verified@Example.test", true},
+		{"UnverifiedCo", "unverified@example.test", false},
+		{"OtherOwnerCo", "other-owner@example.test", false},
+		{"NoEmailCo", nil, false},
+	}
+	for _, a := range apps {
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO applications (user_id, company, role, status, application_email) VALUES ($1, $2, 'Eng', 'applied', $3)`,
+			owner, a.company, a.email); err != nil {
+			t.Fatalf("seed app %s: %v", a.company, err)
+		}
+	}
+
+	store := &Store{DB: db, VerifiedEmail: stubEmail("primary@example.test")}
+	export, err := store.Export(ctx, owner)
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	if len(export.Applications) != len(apps) {
+		t.Fatalf("exported %d apps, want %d", len(export.Applications), len(apps))
+	}
+	gotByCompany := map[string]bool{}
+	for _, a := range export.Applications {
+		gotByCompany[a.Company] = a.ApplicationEmailVerified
+	}
+	for _, a := range apps {
+		if got := gotByCompany[a.company]; got != a.want {
+			t.Errorf("%s ApplicationEmailVerified = %v, want %v", a.company, got, a.want)
+		}
+	}
+}
+
 func TestExportOmitsExpiredIntakeEvidence(t *testing.T) {
 	db := testDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

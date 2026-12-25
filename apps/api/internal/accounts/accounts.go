@@ -587,13 +587,21 @@ func ownersFor(subject, supabaseID string) []string {
 	return owners
 }
 
-// exportApplications scans the same owner-scoped projection the API uses.
+// exportApplications scans the same owner-scoped projection the API uses,
+// joining verified email identities in one query rather than per row.
 func exportApplications(ctx context.Context, tx *sql.Tx, owners []string) ([]applications.Application, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, company, role, status,
-		COALESCE(source, ''), COALESCE(address, ''), COALESCE(url, ''),
-		COALESCE(channel, ''), COALESCE(job_id, ''), COALESCE(applied_on::text, ''),
-		COALESCE(application_email, ''), COALESCE(notes, '')
-		FROM applications WHERE user_id = ANY($1::text[]) ORDER BY created_at DESC, id DESC`, owners)
+	rows, err := tx.QueryContext(ctx, `SELECT a.id, a.company, a.role, a.status,
+		COALESCE(a.source, ''), COALESCE(a.address, ''), COALESCE(a.url, ''),
+		COALESCE(a.channel, ''), COALESCE(a.job_id, ''), COALESCE(a.applied_on::text, ''),
+		COALESCE(a.application_email, ''), COALESCE(a.notes, ''),
+		(i.id IS NOT NULL)
+		FROM applications a
+		LEFT JOIN public.application_email_identities i
+			ON i.user_id = a.user_id
+			AND i.verified_at IS NOT NULL
+			AND lower(btrim(i.email_address)) = lower(btrim(COALESCE(a.application_email, '')))
+		WHERE a.user_id = ANY($1::text[])
+		ORDER BY a.created_at DESC, a.id DESC`, owners)
 	if err != nil {
 		return nil, err
 	}
@@ -602,7 +610,8 @@ func exportApplications(ctx context.Context, tx *sql.Tx, owners []string) ([]app
 	for rows.Next() {
 		var a applications.Application
 		if err := rows.Scan(&a.ID, &a.Company, &a.Role, &a.Status, &a.Source, &a.Address,
-			&a.URL, &a.Channel, &a.JobID, &a.AppliedOn, &a.ApplicationEmail, &a.Notes); err != nil {
+			&a.URL, &a.Channel, &a.JobID, &a.AppliedOn, &a.ApplicationEmail, &a.Notes,
+			&a.ApplicationEmailVerified); err != nil {
 			return nil, err
 		}
 		result = append(result, a)
