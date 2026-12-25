@@ -16,14 +16,10 @@ import (
 const discoveryJSONBodyLimit = 16 << 10
 
 // registerDiscoveryRoutes wires the owner-scoped discovery API. The owner comes
-// only from authenticate. A nil store keeps every route closed with 503, so the
+// only from the verified session. A nil store keeps every route closed with 503, so the
 // feature is inert unless the process is configured with a store.
-func registerDiscoveryRoutes(mux *http.ServeMux, authenticate func(http.ResponseWriter, *http.Request) (user, bool), store discovery.Store) {
-	mux.HandleFunc("GET /api/discovery", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+func registerDiscoveryRoutes(private func(string, ownerHandler), store discovery.Store) {
+	private("GET /api/discovery", func(w http.ResponseWriter, r *http.Request, u user) {
 		if store == nil {
 			discoveryUnavailable(w)
 			return
@@ -35,11 +31,7 @@ func registerDiscoveryRoutes(mux *http.ServeMux, authenticate func(http.Response
 		}
 		writeJSONNoStore(w, http.StatusOK, page)
 	})
-	mux.HandleFunc("GET /api/discovery/preferences", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/discovery/preferences", func(w http.ResponseWriter, r *http.Request, u user) {
 		if store == nil {
 			discoveryUnavailable(w)
 			return
@@ -51,11 +43,7 @@ func registerDiscoveryRoutes(mux *http.ServeMux, authenticate func(http.Response
 		}
 		writeJSONNoStore(w, http.StatusOK, prefs)
 	})
-	mux.HandleFunc("PUT /api/discovery/preferences", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("PUT /api/discovery/preferences", func(w http.ResponseWriter, r *http.Request, u user) {
 		if store == nil {
 			discoveryUnavailable(w)
 			return
@@ -96,11 +84,7 @@ func registerDiscoveryRoutes(mux *http.ServeMux, authenticate func(http.Response
 	})
 	// Saving is an explicit user action that only creates a SAVED tracker entry.
 	// The body must carry confirm=true; the listing ID comes from the path.
-	mux.HandleFunc("POST /api/discovery/listings/{id}/save", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/discovery/listings/{id}/save", func(w http.ResponseWriter, r *http.Request, u user) {
 		if store == nil {
 			discoveryUnavailable(w)
 			return
