@@ -1,0 +1,1 @@
+ALTER TABLE public.user_identities DISABLE ROW LEVEL SECURITY;
