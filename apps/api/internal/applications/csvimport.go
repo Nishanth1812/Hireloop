@@ -154,7 +154,8 @@ func ParseCSVImport(r io.Reader, opts CSVImportOptions) (CSVImportResult, error)
 			return CSVImportResult{}, fmt.Errorf("malformed CSV: %w", err)
 		}
 		if len(record) != len(header) {
-			return CSVImportResult{}, fmt.Errorf("inconsistent column count: row has %d columns, header has %d", len(record), len(header))
+			line, _ := reader.FieldPos(0)
+			return CSVImportResult{}, fmt.Errorf("inconsistent column count on line %d: %d columns, header has %d", line, len(record), len(header))
 		}
 		if isEmptyRecord(record) {
 			continue

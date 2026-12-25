@@ -73,6 +73,7 @@ type csvPreviewRow struct {
 	RawRowNumber    int                             `json:"raw_row_number"`
 	Application     applications.Input              `json:"application"`
 	Valid           bool                            `json:"valid"`
+	InvalidFields   []string                        `json:"invalid_fields,omitempty"`
 	PossibleMatches []applications.CSVPossibleMatch `json:"possible_matches"`
 	MatchKey        string                          `json:"match_key"`
 }
@@ -145,8 +146,9 @@ func writeCSVHeaders(w http.ResponseWriter, r *http.Request) {
 	}
 	headers, err := applications.ParseCSVHeaders(strings.NewReader(req.Content), delimiter)
 	if err != nil {
-		// Parser errors describe the submitted data; never log the data itself.
-		http.Error(w, "invalid CSV", http.StatusBadRequest)
+		// Parser errors name a line of the caller's own file. They go back to the
+		// caller and are never logged.
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if headers == nil {
@@ -171,7 +173,7 @@ func writeCSVPreview(w http.ResponseWriter, r *http.Request, csvStore csvImportS
 		FieldMapping: req.FieldMapping,
 	})
 	if err != nil {
-		http.Error(w, "invalid CSV", http.StatusBadRequest)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -201,7 +203,8 @@ func writeCSVPreview(w http.ResponseWriter, r *http.Request, csvStore csvImportS
 		// Validate a copy so the preview keeps the exact parsed values while
 		// still using the authoritative application validation rules.
 		candidate := parsed.Application
-		valid := candidate.Valid()
+		invalid := candidate.InvalidFields()
+		valid := len(invalid) == 0
 		if valid {
 			validCount++
 		}
@@ -209,6 +212,7 @@ func writeCSVPreview(w http.ResponseWriter, r *http.Request, csvStore csvImportS
 			RawRowNumber:    parsed.RawRowNumber,
 			Application:     parsed.Application,
 			Valid:           valid,
+			InvalidFields:   invalid,
 			PossibleMatches: []applications.CSVPossibleMatch{},
 		}
 		if i < len(matches) && matches[i] != nil {
