@@ -89,6 +89,34 @@ func TestLateRescheduleAndCancellationFindTheTaskAfterRetention(t *testing.T) {
 	}
 }
 
+// A newer task of the same application must not steal an update meant for the
+// task a confirmed interview created, and the inbox names the chosen task.
+func TestUpdateTargetsTheConfirmedTaskNotTheNewestOne(t *testing.T) {
+	store, db, owner := openSupersessionStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	applicationID := addApplication(t, ctx, db, owner, "Acme", "REQ-930")
+	first := proposeText(t, ctx, store, owner, "Subject: Interview\n\nREQ-930 interview on 2126-12-01.")
+	first, err := store.ApproveProposal(ctx, owner, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Tasks.Create(ctx, owner, tasks.Input{ApplicationID: applicationID, Title: "Prepare portfolio", DuePrecision: "date", DueDate: "2126-12-05"}); err != nil {
+		t.Fatal(err)
+	}
+	cancelled := proposeText(t, ctx, store, owner, "Subject: Cancelled\n\nREQ-930 please cancel the interview.")
+	if cancelled.TaskID != first.TaskID || cancelled.SupersedesEventID != first.EventID {
+		t.Fatalf("cancellation = %+v, want task %s", cancelled, first.TaskID)
+	}
+	page, err := store.ListProposals(ctx, owner, ProposalFilter{})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("list = %+v, %v", page, err)
+	}
+	if got := page.Items[0]; got.TaskTitle != first.Title || got.TaskDue != "2126-12-01" {
+		t.Fatalf("task named %q due %q, want %q due 2126-12-01", got.TaskTitle, got.TaskDue, first.Title)
+	}
+}
+
 // Ambiguous, reassigned and hand-made task cases: the reviewer names the
 // application or task, and nothing outside their own account can be named.
 func TestReviewerChoosesTheTaskToChange(t *testing.T) {
@@ -106,15 +134,18 @@ func TestReviewerChoosesTheTaskToChange(t *testing.T) {
 	}
 	first := newTask(firstApp, "Interview at Acme", "2126-12-01")
 	interview := newTask(secondApp, "Interview at Beta", "2126-12-02")
-	newest := newTask(secondApp, "Send references", "2126-12-03")
+	newTask(secondApp, "Send references", "2126-12-03")
 
 	proposal := proposeText(t, ctx, store, owner, "Subject: Cancelled\n\nREQ-920 please cancel the interview.")
 	if proposal.TaskID != first.ID || proposal.SupersedesEventID != "" {
 		t.Fatalf("hand-made task was not offered: %+v", proposal)
 	}
 	proposal, err := store.EditProposal(ctx, owner, proposal.ID, ReviewInput{ApplicationID: &secondApp})
-	if err != nil || proposal.TaskID != newest.ID {
-		t.Fatalf("reassigned = %+v, %v; want task %s", proposal, err, newest.ID)
+	if err != nil || proposal.TaskID != "" {
+		t.Fatalf("reassigned = %+v, %v; want no task, two could be meant", proposal, err)
+	}
+	if _, err := store.ApproveProposal(ctx, owner, proposal.ID); !errors.Is(err, ErrInvalidReview) {
+		t.Fatalf("approved a cancellation with no task chosen: %v", err)
 	}
 	if len(proposal.Matches) == 0 {
 		t.Error("edit response lost its matches")

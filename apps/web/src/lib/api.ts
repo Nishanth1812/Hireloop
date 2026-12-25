@@ -882,6 +882,9 @@ export type ReviewProposal = {
   event_id?: string;
   /** Before a decision, the task a reschedule or cancellation would change. */
   task_id?: string;
+  /** That task as it is now: its title and current deadline. */
+  task_title?: string;
+  task_due?: string;
   /** Existing event this proposal would supersede, when one was identified. */
   supersedes_event_id?: string;
   created_at: string;
