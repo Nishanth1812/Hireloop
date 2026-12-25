@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -892,6 +893,7 @@ func New(d Deps) http.Handler {
 		}
 		state, err := accounts.AttemptDeletion(r.Context(), accountStore, clerkDeleter, u.Subject)
 		if err != nil {
+			log.Printf("event=account_deletion_failed error=%q", err)
 			http.Error(w, "account deletion unavailable", http.StatusServiceUnavailable)
 			return
 		}
