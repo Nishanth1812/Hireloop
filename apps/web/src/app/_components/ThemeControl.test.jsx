@@ -113,3 +113,16 @@ test("toggle is focusable and activates on click", () => {
   act(() => button.click());
   expect(document.documentElement.dataset.theme).toBe("light");
 });
+
+test("blocked storage leaves the toggle working", () => {
+  const original = localStorage;
+  globalThis.localStorage = { getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); } };
+  try {
+    const { button } = render();
+    const before = document.documentElement.dataset.theme;
+    act(() => button.click());
+    expect(document.documentElement.dataset.theme).not.toBe(before);
+  } finally {
+    globalThis.localStorage = original;
+  }
+});

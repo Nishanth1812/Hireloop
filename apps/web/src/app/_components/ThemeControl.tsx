@@ -41,19 +41,24 @@ function MoonIcon() {
   );
 }
 
+// Storage can be blocked or throw; the choice then lasts only for this page.
+function savedTheme(): string | null {
+  try { return localStorage.getItem("hireloop-theme"); } catch { return null; }
+}
+
 export function ThemeControl() {
   const [theme, setTheme] = useState<Theme>();
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const saved = localStorage.getItem("hireloop-theme");
+    const saved = savedTheme();
     const apply = (next: Theme) => {
       document.documentElement.dataset.theme = next;
       setTheme(next);
     };
     apply(resolveTheme(saved, media.matches));
     const onSystemChange = (event: MediaQueryListEvent) => {
-      if (followsSystemTheme(localStorage.getItem("hireloop-theme"))) apply(event.matches ? "dark" : "light");
+      if (followsSystemTheme(savedTheme())) apply(event.matches ? "dark" : "light");
     };
     media.addEventListener("change", onSystemChange);
     return () => media.removeEventListener("change", onSystemChange);
@@ -62,7 +67,7 @@ export function ThemeControl() {
   function toggleTheme() {
     if (!theme) return;
     const next = theme === "dark" ? "light" : "dark";
-    localStorage.setItem("hireloop-theme", next);
+    try { localStorage.setItem("hireloop-theme", next); } catch { /* not remembered */ }
     document.documentElement.dataset.theme = next;
     setTheme(next);
   }
