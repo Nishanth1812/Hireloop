@@ -140,3 +140,13 @@ func TestApplyTailoringSuggestionsRejectsAReorderThatNamesNothing(t *testing.T) 
 		}
 	}
 }
+
+func TestRenderTailoredPDFMarksUnsupportedCharacters(t *testing.T) {
+	pdf, err := RenderTailoredPDF(Sections{Summary: "Café 東京 team"}.Normalize())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(pdf, []byte("Caf\xe9 ?? team")) {
+		t.Fatalf("unsupported characters vanished: %q", pdf)
+	}
+}

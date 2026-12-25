@@ -342,6 +342,7 @@ func TestJobFetchMaxConcurrencyFromEnv(t *testing.T) {
 		want  int
 	}{
 		{name: "override", value: "2", want: 2},
+		{name: "capped", value: "1000000000", want: maxJobFetchConcurrency},
 		{name: "empty", value: "", want: defaultJobFetchMaxConcurrency},
 		{name: "not a number", value: "many", want: defaultJobFetchMaxConcurrency},
 		{name: "zero", value: "0", want: defaultJobFetchMaxConcurrency},
@@ -353,5 +354,21 @@ func TestJobFetchMaxConcurrencyFromEnv(t *testing.T) {
 				t.Fatalf("jobFetchMaxConcurrency() = %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDecodeJobTextAcceptsLegacyCharsets(t *testing.T) {
+	latin1 := []byte("Ing\xe9nieur")
+	for _, charset := range []string{"ISO-8859-1", "windows-1252", ""} {
+		got, err := decodeJobText(latin1, charset)
+		if err != nil || got != "Ingénieur" {
+			t.Fatalf("charset %q: %q, %v", charset, got, err)
+		}
+	}
+	if got, err := decodeJobText([]byte("Ingénieur"), ""); err != nil || got != "Ingénieur" {
+		t.Fatalf("UTF-8 text changed: %q, %v", got, err)
+	}
+	if _, err := decodeJobText(latin1, "no-such-charset"); !errors.Is(err, ErrJobFetchRejected) {
+		t.Fatalf("unknown charset: %v", err)
 	}
 }

@@ -61,6 +61,19 @@ func validateFetchURL(source SourceConfig, raw string) error {
 	return nil
 }
 
+// dialAny tries each already validated address until one connects.
+func dialAny(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), network, port string, ips []net.IP) (net.Conn, error) {
+	var failure error
+	for _, ip := range ips {
+		conn, err := dial(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		failure = err
+	}
+	return nil, failure
+}
+
 func safeHTTPClient(source SourceConfig, lookup ipLookup) *http.Client {
 	allowed := make(map[string]bool, len(source.AllowedHosts))
 	for _, host := range source.AllowedHosts {
@@ -83,7 +96,7 @@ func safeHTTPClient(source SourceConfig, lookup ipLookup) *http.Client {
 				}
 			}
 			dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+			return dialAny(ctx, dialer.DialContext, network, port, ips)
 		},
 		TLSHandshakeTimeout:    5 * time.Second,
 		ResponseHeaderTimeout:  5 * time.Second,

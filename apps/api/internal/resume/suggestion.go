@@ -214,6 +214,7 @@ func safeSuggestionText(s string, max int, required bool) bool {
 func words(s string) []string {
 	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 }
+
 // joinedWords tokenizes a text once for repeated containsWords calls.
 func joinedWords(s string) string { return " " + strings.Join(words(s), " ") + " " }
 

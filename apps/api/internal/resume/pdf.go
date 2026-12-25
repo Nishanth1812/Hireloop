@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
-	"golang.org/x/text/transform"
 )
 
 const pdfLinesPerPage = 48
@@ -91,9 +89,12 @@ func pdfPageContent(lines []string) []byte {
 		if index > 0 {
 			content.WriteString("T*\n")
 		}
-		encoded, _, _ := transform.Bytes(encoding.ReplaceUnsupported(charmap.Windows1252.NewEncoder()), []byte(line))
 		content.WriteByte('(')
-		for _, value := range encoded {
+		for _, r := range line {
+			value, ok := charmap.Windows1252.EncodeRune(r)
+			if !ok {
+				value = '?'
+			}
 			if value == '(' || value == ')' || value == '\\' {
 				content.WriteByte('\\')
 			}
