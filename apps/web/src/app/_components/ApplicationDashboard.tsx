@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import Link from "next/link";
 import { SignOutButton } from "@clerk/nextjs";
-import type { Application, ApplicationFilters, ApplicationPage, EmailIdentity, Task, TaskPage } from "@/lib/api";
+import { STAGE_CHOICES, stageLabel, type Application, type ApplicationFilters, type ApplicationPage, type EmailIdentity, type Task, type TaskPage } from "@/lib/api";
 import type { TodayView } from "@/lib/tasks";
 import { ApplicationCaptureForm } from "./ApplicationCaptureForm";
 import { ApplicationEditForm } from "./ApplicationEditForm";
@@ -150,6 +150,9 @@ export function ApplicationDashboard({
           <div><strong>{total}</strong><span>Total</span></div>
           <div><strong>{result.counts.saved}</strong><span>Saved</span></div>
           <div><strong>{result.counts.applied}</strong><span>Applied</span></div>
+          {STAGE_CHOICES.slice(2).filter((stage) => result.counts[stage] > 0).map((stage) => (
+            <div key={stage}><strong>{result.counts[stage]}</strong><span>{stageLabel(stage)}</span></div>
+          ))}
         </div>
         <button
           className="button primary add-application-cta"
@@ -178,7 +181,7 @@ export function ApplicationDashboard({
         <button
           className="button quiet intake-cta"
           type="button"
-          disabled={captureUnavailable}
+          disabled={captureUnavailable && !intakeOpen}
           aria-expanded={intakeOpen}
           aria-controls="intake-panel-container"
           aria-describedby={captureUnavailable ? "intake-disabled" : undefined}
@@ -189,7 +192,7 @@ export function ApplicationDashboard({
         <button
           className="button quiet review-cta"
           type="button"
-          disabled={captureUnavailable}
+          disabled={captureUnavailable && !reviewOpen}
           aria-expanded={reviewOpen}
           aria-controls="review-panel-container"
           aria-describedby={captureUnavailable ? "review-disabled" : undefined}
@@ -200,7 +203,7 @@ export function ApplicationDashboard({
         <button
           className="button quiet resume-cta"
           type="button"
-          disabled={captureUnavailable}
+          disabled={captureUnavailable && !resumeOpen}
           aria-expanded={resumeOpen}
           aria-controls="resume-panel-container"
           aria-describedby={captureUnavailable ? "resume-disabled" : undefined}
@@ -211,7 +214,7 @@ export function ApplicationDashboard({
         <button
           className="button quiet evidence-cta"
           type="button"
-          disabled={captureUnavailable}
+          disabled={captureUnavailable && !evidenceOpen}
           aria-expanded={evidenceOpen}
           aria-controls="evidence-panel-container"
           aria-describedby={captureUnavailable ? "evidence-disabled" : undefined}
@@ -222,7 +225,7 @@ export function ApplicationDashboard({
         <button
           className="button quiet discovery-cta"
           type="button"
-          disabled={captureUnavailable}
+          disabled={captureUnavailable && !discoveryOpen}
           aria-expanded={discoveryOpen}
           aria-controls="discovery-panel-container"
           aria-describedby={captureUnavailable ? "discovery-disabled" : undefined}
@@ -346,6 +349,7 @@ export function ApplicationDashboard({
         )}
         {taskDraft && (
           <TaskForm
+            key={taskDraft.task?.id ?? taskDraft.application.id}
             application={taskDraft.application}
             task={taskDraft.task}
             applications={result.items}

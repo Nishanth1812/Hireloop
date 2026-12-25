@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useClerk, useSession } from "@clerk/nextjs";
+import dynamic from "next/dynamic";
 import {
   CSVImportRejectedError,
   createApplication,
@@ -20,6 +21,7 @@ import {
   listIntakeEvidence,
   getNotificationSettings,
   invalidateAccountCache,
+  listAllApplications,
   listApplications,
   listTasks,
   patchApplication,
@@ -45,17 +47,20 @@ import { browserTimeZone, localDeadlineIssue } from "@/lib/tasks";
 import type { TodayView } from "@/lib/tasks";
 import { ApplicationDashboard } from "./_components/ApplicationDashboard";
 import type { TaskDraft } from "./_components/ApplicationDashboard";
-import { CSVImportReview } from "./_components/CSVImportReview";
 import type {
   CSVImportConfirmPayload, CSVImportField, CSVImportHeadersRequest, CSVImportPreview, CSVImportPreviewRequest, CSVImportResult,
 } from "./_components/CSVImportReview";
-import { IntakePanel } from "./_components/IntakePanel";
-import { ReviewInboxPanel } from "./_components/ReviewInboxPanel";
-import { MasterResumePanel } from "./_components/MasterResumePanel";
-import { EvidenceLibraryPanel } from "./_components/EvidenceLibraryPanel";
-import { DiscoveryPanel } from "./_components/DiscoveryPanel";
 import { listDiscovery, saveDiscoveryListing, saveDiscoveryPreferences } from "@/lib/discovery";
 import { SignInPanel } from "./_components/SignInPanel";
+
+// Closed by default, so their code loads only when first opened.
+const loadingPanel = () => <p className="loading" role="status">Loading…</p>;
+const CSVImportReview = dynamic(() => import("./_components/CSVImportReview").then((module) => module.CSVImportReview), { loading: loadingPanel });
+const IntakePanel = dynamic(() => import("./_components/IntakePanel").then((module) => module.IntakePanel), { loading: loadingPanel });
+const ReviewInboxPanel = dynamic(() => import("./_components/ReviewInboxPanel").then((module) => module.ReviewInboxPanel), { loading: loadingPanel });
+const MasterResumePanel = dynamic(() => import("./_components/MasterResumePanel").then((module) => module.MasterResumePanel), { loading: loadingPanel });
+const EvidenceLibraryPanel = dynamic(() => import("./_components/EvidenceLibraryPanel").then((module) => module.EvidenceLibraryPanel), { loading: loadingPanel });
+const DiscoveryPanel = dynamic(() => import("./_components/DiscoveryPanel").then((module) => module.DiscoveryPanel), { loading: loadingPanel });
 
 const noFilters: ApplicationFilters = { q: "", status: "", channel: "" };
 
@@ -174,11 +179,12 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
 
-  async function sessionToken(): Promise<string> {
+  // Stable identities: panels list these as effect dependencies.
+  const sessionToken = useCallback(async (): Promise<string> => {
     const token = await session?.getToken();
     if (!token) throw new Error("Your session is unavailable. Please sign in again.");
     return token;
-  }
+  }, [session]);
 
   useEffect(() => {
     if (!session) return;
@@ -372,16 +378,15 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     return captureIntakeEvidence(await sessionToken(), payload);
   }
 
-  async function listIntake(): Promise<IntakeEvidence[]> {
-    return (await listIntakeEvidence(await sessionToken())).items;
-  }
+  const listIntake = useCallback(async (): Promise<IntakeEvidence[]> =>
+    (await listIntakeEvidence(await sessionToken())).items, [sessionToken]);
 
   // Review reads and decisions resolve the session token per call. Only after
   // an approved decision do the application and Today feeds reload: a review
   // on its own changes no application data.
-  async function listReviews(cursor: string | null): Promise<ReviewProposalPage> {
-    return listIntakeProposals(await sessionToken(), cursor);
-  }
+  const listReviews = useCallback(async (cursor: string | null): Promise<ReviewProposalPage> =>
+    listIntakeProposals(await sessionToken(), cursor), [sessionToken]);
+  const listReviewApplications = useCallback(async () => listAllApplications(await sessionToken()), [sessionToken]);
 
   async function prepareReview(evidenceID: string): Promise<ReviewProposal> {
     return prepareIntakeProposal(await sessionToken(), evidenceID);
@@ -408,17 +413,15 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     return extractResumeSections(await sessionToken(), input);
   }
 
-  async function resumeLoadMaster(): Promise<ResumeMaster | null> {
-    return getResumeMaster(await sessionToken());
-  }
+  const resumeLoadMaster = useCallback(async (): Promise<ResumeMaster | null> =>
+    getResumeMaster(await sessionToken()), [sessionToken]);
 
   async function resumeSave(sections: ResumeSections, expectedUpdatedAt: string): Promise<ResumeMaster> {
     return saveResumeMaster(await sessionToken(), sections, expectedUpdatedAt);
   }
 
-  async function evidenceList(limit: number): Promise<EvidenceList> {
-    return listResumeEvidence(await sessionToken(), limit);
-  }
+  const evidenceList = useCallback(async (limit: number): Promise<EvidenceList> =>
+    listResumeEvidence(await sessionToken(), limit), [sessionToken]);
 
   async function evidenceCreate(input: EvidenceInput): Promise<EvidenceItem> {
     return createResumeEvidence(await sessionToken(), input);
@@ -802,6 +805,7 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
   const reviewPanel = reviewOpen ? (
     <ReviewInboxPanel
       applications={result.items}
+      onListApplications={listReviewApplications}
       onListEvidence={listIntake}
       onListProposals={listReviews}
       onPrepare={prepareReview}
@@ -897,19 +901,19 @@ function SessionTracker({ session, onAccountDeletionAccepted }: {
     onOpenCsvImport={() => setCsvImportOpen(true)}
     csvImportPanel={csvImportPanel}
     intakeOpen={intakeOpen}
-    onOpenIntake={() => setIntakeOpen(true)}
+    onOpenIntake={() => setIntakeOpen((open) => !open)}
     intakePanel={intakePanel}
     reviewOpen={reviewOpen}
-    onOpenReview={() => setReviewOpen(true)}
+    onOpenReview={() => setReviewOpen((open) => !open)}
     reviewPanel={reviewPanel}
     resumeOpen={resumeOpen}
-    onOpenResume={() => setResumeOpen(true)}
+    onOpenResume={() => setResumeOpen((open) => !open)}
     resumePanel={resumePanel}
     evidenceOpen={evidenceOpen}
-    onOpenEvidence={() => setEvidenceOpen(true)}
+    onOpenEvidence={() => setEvidenceOpen((open) => !open)}
     evidencePanel={evidencePanel}
     discoveryOpen={discoveryOpen}
-    onOpenDiscovery={() => setDiscoveryOpen(true)}
+    onOpenDiscovery={() => setDiscoveryOpen((open) => !open)}
     discoveryPanel={discoveryPanel}
   />;
 }

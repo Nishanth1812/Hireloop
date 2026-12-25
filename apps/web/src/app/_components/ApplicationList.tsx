@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { STAGE_CHOICES, stageLabel, type Application, type ApplicationFilters, type ApplicationPage } from "@/lib/api";
+import { STAGE_CHOICES, isWebURL, stageLabel, type Application, type ApplicationFilters, type ApplicationPage } from "@/lib/api";
 
 function formatDate(value: string) {
   // applied_on is date-only. Render it in UTC so no timezone can shift the day
@@ -92,7 +92,7 @@ export function ApplicationList({ result, filters, page, hasPrevious, hasNext, l
                 {application.address && <span className="application-meta">{application.address}</span>}
                 {application.notes && <span className="application-meta application-notes">{application.notes}</span>}
               </Link>
-              {application.url && (
+              {isWebURL(application.url) && (
                 <span className="application-meta">
                   <a className="application-link" href={application.url} target="_blank" rel="noreferrer noopener" aria-label={`Job posting for ${application.role} at ${application.company}`}>Job posting</a>
                 </span>
