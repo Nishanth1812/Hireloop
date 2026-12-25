@@ -272,34 +272,9 @@ func confirmCSVImport(ctx context.Context, db *sql.DB, userID, operationID strin
 		return CSVImportOutcome{}, err
 	}
 
-	ids := make([]string, 0, len(selected))
-	for _, row := range selected {
-		var id string
-		// Empty optional values become SQL NULL, matching Create. The row and
-		// its creation event commit together, so the ledger is never missing.
-		var appliedOn, channel any
-		if row.Application.AppliedOn != "" {
-			appliedOn = row.Application.AppliedOn
-		}
-		if row.Application.Channel != "" {
-			channel = row.Application.Channel
-		}
-		err := tx.QueryRowContext(ctx, `INSERT INTO applications
-			(user_id, company, role, status, source, address, url, channel, job_id, applied_on, application_email, notes)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
-			userID, row.Application.Company, row.Application.Role, row.Application.Status,
-			row.Application.Source, row.Application.Address, row.Application.URL,
-			channel, row.Application.JobID, appliedOn, row.Application.ApplicationEmail,
-			row.Application.Notes).Scan(&id)
-		if err != nil {
-			return CSVImportOutcome{}, fmt.Errorf("csv import: create application: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO application_events
-			(user_id, application_id, event_type, to_status) VALUES ($1, $2, $3, $4)`,
-			userID, id, EventCreated, row.Application.Status); err != nil {
-			return CSVImportOutcome{}, fmt.Errorf("csv import: creation event: %w", err)
-		}
-		ids = append(ids, id)
+	ids, err := insertCSVRows(ctx, tx, userID, selected)
+	if err != nil {
+		return CSVImportOutcome{}, err
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -311,6 +286,52 @@ func confirmCSVImport(ctx context.Context, db *sql.DB, userID, operationID strin
 		return CSVImportOutcome{}, err
 	}
 	return CSVImportOutcome{OperationID: operationID, IDs: ids, Replayed: false}, nil
+}
+
+// insertCSVRows writes the selected applications and their creation events in
+// two statements and returns the new ids in selection order. The ids are made
+// here because INSERT ... RETURNING does not promise input order.
+func insertCSVRows(ctx context.Context, tx *sql.Tx, userID string, selected []CSVImportSelectedRow) ([]string, error) {
+	const fields = 11
+	ids := make([]string, len(selected))
+	columns := make([][]string, fields)
+	for i := range columns {
+		columns[i] = make([]string, len(selected))
+	}
+	for i, row := range selected {
+		id, err := NewCSVImportOperationID()
+		if err != nil {
+			return nil, err
+		}
+		ids[i] = id
+		in := row.Application
+		for column, value := range [fields]string{in.Company, in.Role, in.Status, in.Source, in.Address, in.URL,
+			in.Channel, in.JobID, in.AppliedOn, in.ApplicationEmail, in.Notes} {
+			columns[column][i] = value
+		}
+	}
+	args := []any{userID, ids}
+	for _, column := range columns {
+		args = append(args, column)
+	}
+	// Empty optional values become SQL NULL, matching Create. Rows and their
+	// creation events commit together, so the ledger is never missing.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO applications
+		(user_id, id, company, role, status, source, address, url, channel, job_id, applied_on, application_email, notes)
+		SELECT $1, r.id, r.company, r.role, r.status, r.source, r.address, r.url,
+			NULLIF(r.channel, ''), r.job_id, NULLIF(r.applied_on, '')::date, r.application_email, r.notes
+		FROM unnest($2::uuid[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[],
+			$9::text[], $10::text[], $11::text[], $12::text[], $13::text[])
+			AS r(id, company, role, status, source, address, url, channel, job_id, applied_on, application_email, notes)`,
+		args...); err != nil {
+		return nil, fmt.Errorf("csv import: create applications: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO application_events (user_id, application_id, event_type, to_status)
+		SELECT $1, r.id, $2, r.status FROM unnest($3::uuid[], $4::text[]) AS r(id, status)`,
+		userID, EventCreated, ids, columns[2]); err != nil {
+		return nil, fmt.Errorf("csv import: creation events: %w", err)
+	}
+	return ids, nil
 }
 
 // csvVerifyReviewMatches recomputes every acknowledgement from the current

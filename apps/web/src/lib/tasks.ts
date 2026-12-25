@@ -158,7 +158,7 @@ function offsetMinutes(instant: Date, zone: string): number | null {
     if (name === "GMT") return 0;
     const match = /^GMT([+-])(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(name);
     if (!match) return null;
-    const minutes = Number(match[2]) * 60 + Number(match[3]) + Number(match[4] ?? 0);
+    const minutes = Number(match[2]) * 60 + Number(match[3]) + Number(match[4] ?? 0) / 60;
     return match[1] === "-" ? -minutes : minutes;
   } catch {
     return null;

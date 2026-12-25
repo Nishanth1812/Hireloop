@@ -56,8 +56,10 @@ func ResolveOwnerSubject(ctx context.Context, db *sql.DB, ownerID string) (strin
 		return "", errors.New("identities: owner id required")
 	}
 	var subject string
-	err := db.QueryRowContext(ctx,
-		`SELECT clerk_subject FROM public.user_identities WHERE supabase_user_id = $1`, ownerID).Scan(&subject)
+	// Native owners are Clerk subjects, not UUIDs. Casting only a UUID keeps
+	// them from failing the query and lets the lookup use its index.
+	err := db.QueryRowContext(ctx, `SELECT clerk_subject FROM public.user_identities
+		WHERE supabase_user_id = CASE WHEN $1::text ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN $1::uuid END`, ownerID).Scan(&subject)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ownerID, nil
 	}

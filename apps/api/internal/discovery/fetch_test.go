@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -50,5 +51,29 @@ func TestSafeClientRejectsRedirectToUnlistedHost(t *testing.T) {
 	to := &http.Request{URL: toURL}
 	if err := client.CheckRedirect(to, []*http.Request{from}); err == nil {
 		t.Fatal("redirect to an unlisted host was allowed")
+	}
+}
+
+func TestDialAnyMovesToTheNextAddressAfterAFailure(t *testing.T) {
+	ips := []net.IP{net.ParseIP("2001:4860:4860::8888"), net.ParseIP("8.8.8.8")}
+	var tried []string
+	dial := func(working string) func(context.Context, string, string) (net.Conn, error) {
+		return func(_ context.Context, _, address string) (net.Conn, error) {
+			tried = append(tried, address)
+			if address != working {
+				return nil, errors.New("unreachable")
+			}
+			client, server := net.Pipe()
+			_ = server.Close()
+			return client, nil
+		}
+	}
+	conn, err := dialAny(context.Background(), dial("8.8.8.8:443"), "tcp", "443", ips)
+	if err != nil || len(tried) != 2 {
+		t.Fatalf("tried %v, err = %v", tried, err)
+	}
+	_ = conn.Close()
+	if _, err := dialAny(context.Background(), dial(""), "tcp", "443", ips); err == nil {
+		t.Fatal("no address connected but no error was returned")
 	}
 }

@@ -76,11 +76,6 @@ func newScopedIntakeLimiter(policy IntakePolicy, purpose string, shared intake.R
 	}
 }
 
-func (l *intakeLimiter) allow(owner string) bool {
-	allowed, err := l.allowRequest(context.Background(), owner, nil)
-	return err == nil && allowed
-}
-
 func (l *intakeLimiter) allowRequest(ctx context.Context, owner string, key []byte) (bool, error) {
 	if l.limit <= 0 {
 		return true, nil

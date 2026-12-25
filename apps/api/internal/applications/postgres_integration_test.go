@@ -1130,3 +1130,42 @@ func TestPostgresDeleteSuppressesQueuedReminderJobs(t *testing.T) {
 		t.Fatalf("claim after delete = %+v, %v", jobs, err)
 	}
 }
+
+// An approval or account deletion takes the owner lock and then the row. Patch
+// must use the same order, or the two deadlock.
+func TestApplicationPatchTakesTheOwnerLockBeforeTheRow(t *testing.T) {
+	store, db, owner := openIntegrationStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	id := insertSeedRow(ctx, t, db, owner, "Acme", "Engineer", "applied", time.Now())
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := LockOwner(ctx, tx, owner); err != nil {
+		t.Fatal(err)
+	}
+	patched := make(chan error, 1)
+	go func() {
+		status := StatusInterviewing
+		_, err := store.Patch(ctx, owner, id, PatchInput{Status: &status})
+		patched <- err
+	}()
+	// Wait until the patch is blocked on the owner lock.
+	for waiting := 0; waiting == 0; time.Sleep(20 * time.Millisecond) {
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM applications WHERE id = $1 FOR UPDATE NOWAIT`, id); err != nil {
+		t.Fatalf("the waiting patch already holds the row: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-patched; err != nil {
+		t.Fatal(err)
+	}
+}

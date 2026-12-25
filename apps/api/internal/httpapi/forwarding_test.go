@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"hireloop/api/internal/intake"
 	"hireloop/api/internal/monitoring"
 	"log"
@@ -111,12 +112,75 @@ func (s *forwardCapture) Create(_ context.Context, owner string, input intake.In
 type forwardReview struct {
 	intakeReviewStore
 	owner string
+	err   error
 }
 
 func (s *forwardReview) Propose(_ context.Context, owner, id string) (intake.Proposal, error) {
 	s.owner = owner
-	return intake.Proposal{ID: "proposal", Status: "proposed"}, nil
+	return intake.Proposal{ID: "proposal", Status: "proposed"}, s.err
 }
+
+// The mail worker bounces on 404 but retries on 401, so the two must differ.
+func TestForwardedMailToAnUnknownRecipientIsNotFound(t *testing.T) {
+	key := []byte("01234567890123456789012345678901")
+	known, unknown := "f1-"+strings.Repeat("a", 52), "f1-"+strings.Repeat("b", 52)
+	for _, recipient := range []string{unknown + "@in.example.com", known + "@other.example.com", "someone@in.example.com"} {
+		body := []byte(`{"recipient":"` + recipient + `","content":"hello"}`)
+		f := newForwarding(&forwardAliases{hash: intake.HashAliasToken(known)}, "in.example.com", []string{base64.StdEncoding.EncodeToString(key)})
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		mac := hmac.New(sha256.New, key)
+		mac.Write([]byte(ts + "."))
+		mac.Write(body)
+		request := httptest.NewRequest(http.MethodPost, "/internal/intake/email", bytes.NewReader(body))
+		request.Header.Set("X-Hireloop-Timestamp", ts)
+		request.Header.Set("X-Hireloop-Signature", "v1="+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+		response := httptest.NewRecorder()
+		f.receive(response, request, &forwardCapture{}, &forwardReview{}, true)
+		if response.Code != http.StatusNotFound {
+			t.Errorf("%s: status = %d, want 404", recipient, response.Code)
+		}
+	}
+}
+
+func TestForwardedMailAgainAfterItsReviewIsNotAFailure(t *testing.T) {
+	key := []byte("01234567890123456789012345678901")
+	token := "f1-" + strings.Repeat("a", 52)
+	body := []byte(`{"recipient":"` + token + `@in.example.com","content":"hello"}`)
+	for want, err := range map[int]error{
+		http.StatusOK:                 intake.ErrEvidenceReviewed,
+		http.StatusServiceUnavailable: errors.New("database down"),
+	} {
+		f := newForwarding(&forwardAliases{hash: intake.HashAliasToken(token)}, "in.example.com", []string{base64.StdEncoding.EncodeToString(key)})
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		mac := hmac.New(sha256.New, key)
+		mac.Write([]byte(ts + "."))
+		mac.Write(body)
+		r := httptest.NewRequest("POST", "/internal/intake/email", bytes.NewReader(body))
+		r.Header.Set("X-Hireloop-Timestamp", ts)
+		r.Header.Set("X-Hireloop-Signature", "v1="+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+		w := httptest.NewRecorder()
+		f.receive(w, r, &forwardCapture{}, &forwardReview{err: err}, true)
+		if w.Code != want {
+			t.Errorf("%v: status = %d, want %d", err, w.Code, want)
+		}
+	}
+}
+
+type existingAlias struct{ forwardAliases }
+
+func (*existingAlias) Create(context.Context, string) (intake.Alias, string, error) {
+	return intake.Alias{}, "", intake.ErrAliasExists
+}
+
+func TestSecondForwardingAliasIsAConflict(t *testing.T) {
+	f := newForwarding(&existingAlias{}, "in.example.com", []string{base64.StdEncoding.EncodeToString([]byte("01234567890123456789012345678901"))})
+	w := httptest.NewRecorder()
+	f.alias(w, httptest.NewRequest("POST", "/", nil), "owner", "create")
+	if w.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", w.Code)
+	}
+}
+
 func TestForwardReceiveResolvesOwnerAndCreatesProposal(t *testing.T) {
 	key := []byte("01234567890123456789012345678901")
 	token := "f1-" + strings.Repeat("a", 52)

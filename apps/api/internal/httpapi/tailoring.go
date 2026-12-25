@@ -60,6 +60,10 @@ func writeJobSnapshotCreate(w http.ResponseWriter, r *http.Request, store snapsh
 			resumeFailure(w, resume.ErrStoreUnavailable)
 			return
 		}
+		if !applications.ValidID(in.ApplicationID) {
+			resumeFailure(w, resume.ErrInvalid)
+			return
+		}
 		application, readErr := apps.Get(r.Context(), owner, in.ApplicationID)
 		if readErr != nil {
 			resumeFailure(w, readErr)

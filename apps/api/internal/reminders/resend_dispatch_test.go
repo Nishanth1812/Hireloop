@@ -40,7 +40,7 @@ func (s *dispatchStore) GetDeliveryPayloadWithTimestamp(_ context.Context, jobID
 	if !ok {
 		return Payload{}, time.Time{}, false, nil
 	}
-	t, _ := s.payloadTimes[k]
+	t := s.payloadTimes[k]
 	return p, t, true, nil
 }
 
@@ -336,5 +336,48 @@ func TestResendDispatcherIdempotencyExpiry(t *testing.T) {
 	// The sender should NOT have been called again (we don't retry with expired key)
 	if sender.calls() != 1 {
 		t.Fatalf("sender called %d times, want 1 (no retry with expired key)", sender.calls())
+	}
+}
+
+type countingDispatchStore struct {
+	*dispatchStore
+	getCalls     int
+	payloadCalls int
+}
+
+func (s *countingDispatchStore) Get(ctx context.Context, userID, id string) (Job, error) {
+	s.getCalls++
+	return s.dispatchStore.Get(ctx, userID, id)
+}
+
+func (s *countingDispatchStore) GetDeliveryPayloadWithTimestamp(ctx context.Context, jobID string, version int) (Payload, time.Time, bool, error) {
+	s.payloadCalls++
+	return s.dispatchStore.GetDeliveryPayloadWithTimestamp(ctx, jobID, version)
+}
+
+func TestResendDispatcherSkipsRedundantReadsWhenPreverified(t *testing.T) {
+	store := &countingDispatchStore{dispatchStore: newDispatchStore("owner-1")}
+	sender := &captureSender{queue: []captureSenderEntry{
+		{result: resend.Result{Status: resend.StatusAccepted, MessageID: "email-fast"}},
+	}}
+	dispatcher := NewResendDispatcher(store, sender, "hireloop@example.com",
+		func(_ context.Context, _ string) (string, error) { return "student@example.com", nil })
+
+	cached := Payload{Recipient: "student@example.com", Subject: "Cached", Text: "Cached body"}
+	dueAt := store.jobs["job-1"].DueAt
+	n := Notification{
+		ID: "job-1", UserID: "owner-1", TaskID: "task-1",
+		DueAt: dueAt, TrueDeadline: dueAt, ReminderTiming: TimingAtDeadline,
+		Title: "Interview", Version: 1,
+		verifiedVersion:  true,
+		cachedPayload:    &cached,
+		payloadCreatedAt: time.Now(),
+	}
+	res := dispatcher.SendWithResult(context.Background(), n)
+	if res.Outcome != OutcomeAccepted {
+		t.Fatalf("outcome = %q, want accepted", res.Outcome)
+	}
+	if store.getCalls != 0 || store.payloadCalls != 0 {
+		t.Fatalf("redundant store reads: get=%d payload=%d, want 0/0", store.getCalls, store.payloadCalls)
 	}
 }

@@ -489,3 +489,34 @@ test("a reviewed update is shown as a confirmed note, not a stage change", async
   expect(container.textContent).toContain("Confirmed from review: interview: Review interview update");
   expect(container.textContent).not.toContain("Stage changed");
 });
+
+test("re-rendering the record does not make the tailoring panel refetch", async () => {
+  await render();
+  const tailoringReads = () => requests.filter((request) => request.url.startsWith("/api/resume")).length;
+  const before = tailoringReads();
+  expect(before).toBeGreaterThan(0);
+  await render();
+  expect(tailoringReads()).toBe(before);
+});
+
+test("an over-long stage note is stopped before the API and a non-web link is not rendered", async () => {
+  responder = (url, options) => {
+    if (url === "/api/applications/app-1" && !options.method) return Response.json(application({ url: "javascript:alert(1)" }));
+    return defaultResponder(url, options);
+  };
+  await render();
+  expect([...container.querySelectorAll("a")].some((link) => link.textContent === "Job posting")).toBe(false);
+  const select = container.querySelector("#detail-status");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(browser.HTMLSelectElement.prototype, "value").set.call(select, "applied");
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const note = container.querySelector("#detail-stage-note");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(browser.HTMLTextAreaElement.prototype, "value").set.call(note, "é".repeat(300));
+    note.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { note.closest("form").dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true })); });
+  expect(container.querySelector('[role="alert"]').textContent).toMatch(/too long/);
+  expect(requests.some((request) => request.options.method === "PATCH")).toBe(false);
+});

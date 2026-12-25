@@ -31,7 +31,7 @@ func TestAliasLifecycle(t *testing.T) {
 	if got, err := store.Resolve(ctx, hash); err != nil || got != owner {
 		t.Fatalf("resolve %q: %v", got, err)
 	}
-	if _, _, err := store.Create(ctx, owner); err == nil {
+	if _, _, err := store.Create(ctx, owner); !errors.Is(err, ErrAliasExists) {
 		t.Fatal("duplicate active alias accepted")
 	}
 	if got, err := store.Active(ctx, owner); err != nil || got.ID != a.ID {

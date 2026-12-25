@@ -95,3 +95,58 @@ func TestRenderTailoredPDFContainsEscapedSelectableText(t *testing.T) {
 		t.Fatal("PDF text is missing a Unicode map for accessible extraction")
 	}
 }
+
+func reorderChoice(section, original, ref string) DecidedSuggestion {
+	return DecidedSuggestion{Suggestion: Suggestion{Type: SuggestReorder, Section: section, Original: original, Proposed: original, EvidenceRefs: []string{ref}}, Decision: "accepted"}
+}
+
+func TestApplyTailoringSuggestionsResolvesRefsAgainstTheOriginalOrder(t *testing.T) {
+	master := Sections{
+		Experience: []Entry{
+			{Title: "Google", Details: []string{"search work"}},
+			{Title: "Acme", Details: []string{"old work", "Go services"}},
+		},
+		Skills: []string{"C", "Go", "SQL"}, Other: []string{"first", "second"},
+	}.Normalize()
+	got, err := ApplyTailoringSuggestions(master, []DecidedSuggestion{
+		reorderChoice("experience", "Acme", "experience[1].title"),
+		reorderChoice("experience", "Go services", "experience[1].details[1]"),
+		reorderChoice("skills", "Go", "skills[1]"),
+		reorderChoice("skills", "SQL", "skills[2]"),
+		reorderChoice("other", "second", "other[1]"),
+		{Suggestion: Suggestion{Type: SuggestAddBullet, Section: "experience", Proposed: "Acme bullet", EvidenceRefs: []string{"experience[1].title"}}, Decision: "accepted"},
+		{Suggestion: Suggestion{Type: SuggestRewriteBullet, Section: "experience", Original: "Go services", Proposed: "reliable Go services", EvidenceRefs: []string{"experience[1].details[1]"}}, Decision: "accepted"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Entry{
+		{Title: "Acme", Details: []string{"reliable Go services", "old work", "Acme bullet"}},
+		{Title: "Google", Details: []string{"search work"}},
+	}
+	if !reflect.DeepEqual(got.Experience, Sections{Experience: want}.Normalize().Experience) {
+		t.Fatalf("experience = %#v", got.Experience)
+	}
+	if !reflect.DeepEqual(got.Skills, []string{"SQL", "Go", "C"}) || !reflect.DeepEqual(got.Other, []string{"second", "first"}) {
+		t.Fatalf("skills = %v, other = %v", got.Skills, got.Other)
+	}
+}
+
+func TestApplyTailoringSuggestionsRejectsAReorderThatNamesNothing(t *testing.T) {
+	master := Sections{Skills: []string{"Go"}}.Normalize()
+	for _, ref := range []string{"skills[4]", "other[0]", "experience[0].title"} {
+		if _, err := ApplyTailoringSuggestions(master, []DecidedSuggestion{reorderChoice("skills", "Go", ref)}); err != ErrConflict {
+			t.Fatalf("ref %s: err = %v", ref, err)
+		}
+	}
+}
+
+func TestRenderTailoredPDFMarksUnsupportedCharacters(t *testing.T) {
+	pdf, err := RenderTailoredPDF(Sections{Summary: "Café 東京 team"}.Normalize())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(pdf, []byte("Caf\xe9 ?? team")) {
+		t.Fatalf("unsupported characters vanished: %q", pdf)
+	}
+}

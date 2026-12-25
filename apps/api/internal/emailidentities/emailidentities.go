@@ -50,11 +50,22 @@ type Identity struct {
 	VerifiedAt   *time.Time `json:"verified_at,omitempty"`
 }
 
+// SendReservation identifies the quota slot and challenge reserved by
+// StartVerification so a definite send failure can release it without
+// disturbing concurrent or newer sends.
+type SendReservation struct {
+	SendID     int64
+	IdentityID string
+	CodeHash   []byte
+	PrevSentAt *time.Time
+}
+
 // Store contains the owner-scoped persistence operations needed by Service.
 type Store interface {
 	List(context.Context, string) ([]Identity, error)
 	Get(context.Context, string, string) (Identity, error)
-	StartVerification(context.Context, string, string, string, []byte) (Identity, error)
+	StartVerification(context.Context, string, string, string, []byte) (Identity, SendReservation, error)
+	ReleaseVerification(context.Context, string, SendReservation) error
 	Verify(context.Context, string, string, string) (Identity, error)
 }
 
@@ -144,7 +155,7 @@ func (s *Service) start(ctx context.Context, owner, email, label string) (Identi
 		return Identity{}, ErrUnavailable
 	}
 	digest := hashCode(code)
-	identity, err := s.store.StartVerification(ctx, owner, email, label, digest[:])
+	identity, reservation, err := s.store.StartVerification(ctx, owner, email, label, digest[:])
 	if err != nil {
 		return Identity{}, err
 	}
@@ -154,6 +165,13 @@ func (s *Service) start(ctx context.Context, owner, email, label string) (Identi
 	}
 	result, err := s.sender.Send(ctx, "email-identity-"+hex.EncodeToString(digest[:]), message)
 	if err != nil || result.Status != resend.StatusAccepted {
+		// Release the reserved quota only on definite non-delivery; ambiguous
+		// outcomes (such as timeouts) keep the reservation.
+		if result.Status == resend.StatusRetryable || result.Status == resend.StatusPermanent {
+			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = s.store.ReleaseVerification(releaseCtx, owner, reservation)
+			cancel()
+		}
 		reason := "provider_rejected"
 		if err != nil {
 			reason = "provider_error"

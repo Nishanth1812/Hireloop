@@ -328,22 +328,9 @@ func Deduplicate(items []Listing) []Listing {
 		current.Keywords = uniqueSorted(append(current.Keywords, item.Keywords...))
 		current.Attributions = uniqueAttributions(append(current.Attributions, item.Attributions...))
 		if item.FreshnessAt.After(current.FreshnessAt) {
-			current.SourceID = item.SourceID
-			current.SourceName = item.SourceName
-			current.Title = item.Title
-			current.Company = item.Company
-			current.Location = item.Location
-			current.RemotePolicy = item.RemotePolicy
-			current.SalaryMin = item.SalaryMin
-			current.SalaryMax = item.SalaryMax
-			current.SalaryCurrency = item.SalaryCurrency
-			current.VisaSponsorship = item.VisaSponsorship
-			current.PostedAt = item.PostedAt
-			current.FetchedAt = item.FetchedAt
-			current.FreshnessAt = item.FreshnessAt
-			current.FreshnessSLA = item.FreshnessSLA
-			current.ListingURL = item.ListingURL
-			current.ContentHash = item.ContentHash
+			// Replace the whole listing so its id always belongs to its source.
+			item.DuplicateCount, item.Keywords, item.Attributions = current.DuplicateCount, current.Keywords, current.Attributions
+			*current = item
 		}
 	}
 	sort.SliceStable(result, func(i, j int) bool {

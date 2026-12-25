@@ -38,24 +38,73 @@ test("posts signed plain text and omits attachment bytes and markup", async () =
   expect(input.rejected()).toBe("");
 });
 
-test("rejects oversized mail and API failures", async () => {
+const plain = "From: test@example.test\r\nContent-Type: text/plain\r\n\r\nHello";
+const answer = (status: number) => async () => new Response(null, { status });
+
+test("rejects permanent failures with a generic reason and no retry", async () => {
   const tooLarge = email("x".repeat(5 * 1024 * 1024 + 1));
-  await expect(forwardEmail(tooLarge.message, env)).rejects.toThrow(/5 MiB/);
+  await forwardEmail(tooLarge.message, env);
   expect(tooLarge.rejected()).toMatch(/5 MiB/);
-  const failed = email("From: test@example.test\r\nContent-Type: text/plain\r\n\r\nHello");
-  await expect(forwardEmail(failed.message, env, async () => new Response(null, { status: 503 }))).rejects.toThrow(/503/);
-  expect(failed.rejected()).toMatch(/503/);
+  const empty = email("From: test@example.test\r\nContent-Type: text/plain\r\n\r\n");
+  await forwardEmail(empty.message, env, answer(201));
+  expect(empty.rejected()).toMatch(/no supported text/);
+  for (const status of [400, 404, 413]) {
+    const refused = email(plain);
+    await forwardEmail(refused.message, env, answer(status));
+    expect(refused.rejected()).toBe("Forwarded email could not be accepted.");
+  }
 });
 
-test("rejects an API URL without HTTPS before forwarding mail", async () => {
-  const input = email("From: test@example.test\r\nContent-Type: text/plain\r\n\r\nHello");
-  let requests = 0;
-  await expect(forwardEmail(input.message, { ...env, HIRELOOP_API_URL: "http://api.example.test" }, async () => {
-    requests++;
+test("leaves temporary failures for the sender to retry", async () => {
+  const failures: Array<typeof fetch> = [
+    answer(401), answer(408), answer(429), answer(500), answer(503),
+    async () => { throw new TypeError("network"); },
+    async () => { throw new DOMException("timed out", "TimeoutError"); },
+  ] as Array<typeof fetch>;
+  for (const failure of failures) {
+    const input = email(plain);
+    await expect(forwardEmail(input.message, env, failure)).rejects.toThrow();
+    expect(input.rejected()).toBe("");
+  }
+});
+
+test("treats an already received email as delivered and bounds the wait", async () => {
+  const input = email(plain);
+  let signal: AbortSignal | undefined | null;
+  await forwardEmail(input.message, env, async (_url, init) => {
+    signal = init?.signal;
+    return new Response(null, { status: 409 });
+  });
+  expect(input.rejected()).toBe("");
+  expect(signal).toBeInstanceOf(AbortSignal);
+});
+
+test("does not bounce mail or call the API when the worker is misconfigured", async () => {
+  for (const broken of [
+    { HIRELOOP_API_URL: "http://api.example.test" }, { HIRELOOP_API_URL: "" },
+    { HIRELOOP_FORWARDING_SECRET: btoa("short") }, { HIRELOOP_FORWARDING_DOMAIN: "" },
+  ]) {
+    const input = email(plain);
+    let requests = 0;
+    await expect(forwardEmail(input.message, { ...env, ...broken }, async () => {
+      requests++;
+      return new Response(null, { status: 201 });
+    })).rejects.toThrow();
+    expect(input.rejected()).toBe("");
+    expect(requests).toBe(0);
+  }
+});
+
+test("decoded headers cannot add header lines", async () => {
+  // "Hi\r\nFrom: forged@example.test" as an encoded word.
+  const input = email(`From: a@example.test\r\nSubject: =?utf-8?B?${btoa("Hi\r\nFrom: forged@example.test")}?=\r\nContent-Type: text/plain\r\n\r\nHello`);
+  let content = "";
+  await forwardEmail(input.message, env, async (url, init) => {
+    content = JSON.parse(await new Request(url, init).text()).content;
     return new Response(null, { status: 201 });
-  })).rejects.toThrow(/HTTPS/);
-  expect(input.rejected()).toMatch(/HTTPS/);
-  expect(requests).toBe(0);
+  });
+  expect(content.split("\n")[0]).toBe("Subject: Hi From: forged@example.test");
+  expect(content).not.toContain("\r");
 });
 
 test("accepts a large HTML email and forwards only its bounded text", async () => {
@@ -77,7 +126,16 @@ test("accepts a large HTML email and forwards only its bounded text", async () =
   expect(body).not.toContain(inlineImage.slice(0, 100));
 });
 
-test("rejects forwarded text over 100 KiB even when the raw size is allowed", async () => {
-  const input = email(`From: a@example.test\r\nContent-Type: text/plain\r\n\r\n${"word ".repeat(30 * 1024)}`);
-  await expect(forwardEmail(input.message, env, async () => new Response(null, { status: 201 }))).rejects.toThrow(/text exceeds the 100 KiB/);
+test("truncates text over 100 KiB on a character boundary instead of bouncing it", async () => {
+  const input = email(`From: a@example.test\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${"€ word ".repeat(20 * 1024)}`);
+  let content = "";
+  await forwardEmail(input.message, env, async (url, init) => {
+    content = JSON.parse(await new Request(url, init).text()).content;
+    return new Response(null, { status: 201 });
+  });
+  expect(input.rejected()).toBe("");
+  const size = new TextEncoder().encode(content).byteLength;
+  expect(size).toBeLessThanOrEqual(100 * 1024);
+  expect(size).toBeGreaterThan(100 * 1024 - 4);
+  expect(content).not.toContain("\ufffd");
 });

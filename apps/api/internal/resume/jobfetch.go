@@ -14,6 +14,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/htmlindex"
 
 	"hireloop/api/internal/netguard"
 )
@@ -33,7 +36,10 @@ var (
 	ErrJobFetchBusy     = errors.New("job URL fetch is busy")
 )
 
-const defaultJobFetchMaxConcurrency = 4
+const (
+	defaultJobFetchMaxConcurrency = 4
+	maxJobFetchConcurrency        = 64
+)
 
 // HIRELOOP_JOB_FETCH_MAX_CONCURRENCY overrides the global in-process job-fetch limit (default 4).
 func jobFetchMaxConcurrency() int {
@@ -45,7 +51,7 @@ func jobFetchMaxConcurrency() int {
 	if err != nil || n < 1 {
 		return defaultJobFetchMaxConcurrency
 	}
-	return n
+	return min(n, maxJobFetchConcurrency)
 }
 
 var jobFetchSemaphore = make(chan struct{}, jobFetchMaxConcurrency())
@@ -229,7 +235,7 @@ func (f *JobFetcher) fetch(ctx context.Context, rawURL string) (string, error) {
 		if response.StatusCode != http.StatusOK {
 			return "", jobFetchError{reason: "unexpected response status"}
 		}
-		mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+		mediaType, params, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 		if err != nil || (mediaType != "text/plain" && mediaType != "text/html") {
 			return "", jobFetchError{reason: "unsupported content type"}
 		}
@@ -237,7 +243,10 @@ func (f *JobFetcher) fetch(ctx context.Context, rawURL string) (string, error) {
 		if err != nil || len(body) > MaxJobFetchBodyBytes {
 			return "", jobFetchError{reason: "response body exceeded limits"}
 		}
-		text := string(body)
+		text, err := decodeJobText(body, params["charset"])
+		if err != nil {
+			return "", err
+		}
 		if mediaType == "text/html" {
 			text = extractJobHTML(text)
 		}
@@ -246,6 +255,26 @@ func (f *JobFetcher) fetch(ctx context.Context, rawURL string) (string, error) {
 		}
 		return text, nil
 	}
+}
+
+// decodeJobText returns the body as UTF-8. Older job boards still serve legacy
+// charsets, often without naming one, where Windows-1252 is the web's default.
+func decodeJobText(body []byte, charset string) (string, error) {
+	if charset == "" {
+		if utf8.Valid(body) {
+			return string(body), nil
+		}
+		charset = "windows-1252"
+	}
+	decoder, err := htmlindex.Get(charset)
+	if err != nil {
+		return "", jobFetchError{reason: "unsupported character set"}
+	}
+	decoded, err := decoder.NewDecoder().Bytes(body)
+	if err != nil {
+		return "", jobFetchError{reason: "response could not be decoded"}
+	}
+	return string(decoded), nil
 }
 
 func parseJobFetchURL(raw string) (*url.URL, error) {

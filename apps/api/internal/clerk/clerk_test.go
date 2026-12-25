@@ -607,6 +607,302 @@ func TestExpiredKeyRefreshesBeforeLongerRateLimit(t *testing.T) {
 	}
 }
 
+func TestCanceledCallerDoesNotPoisonSharedJWKSFetch(t *testing.T) {
+	key := mustKey(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var fetches atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fetches.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		_, _ = w.Write(jwksPayload("kid-1", &key.PublicKey))
+	}))
+	defer server.Close()
+
+	v, err := NewVerifier(server.URL, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.client.Transport = server.Client().Transport
+
+	token := signToken(t, key, time.Now(), map[string]any{"iss": server.URL}, "kid-1")
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	errA := make(chan error, 1)
+	go func() {
+		_, err := v.Verify(ctxA, token)
+		errA <- err
+	}()
+	<-started
+
+	// Second caller joins the same in-flight fetch.
+	errB := make(chan error, 1)
+	go func() {
+		_, err := v.Verify(context.Background(), token)
+		errB <- err
+	}()
+
+	// First caller disconnects while the fetch is still running.
+	cancelA()
+	select {
+	case err := <-errA:
+		if err == nil {
+			t.Fatal("canceled caller unexpectedly succeeded")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled caller did not return promptly while fetch was blocked")
+	}
+
+	// Let the shared fetch finish; caller B must succeed on the same fetch.
+	close(release)
+	if err := <-errB; err != nil {
+		t.Fatalf("second caller failed after first caller canceled: %v", err)
+	}
+	if n := fetches.Load(); n != 1 {
+		t.Fatalf("JWKS fetches = %d, want 1 shared fetch", n)
+	}
+	// Subsequent caller uses the populated cache without another fetch.
+	if _, err := v.Verify(context.Background(), token); err != nil {
+		t.Fatalf("subsequent caller failed: %v", err)
+	}
+	if n := fetches.Load(); n != 1 {
+		t.Fatalf("JWKS fetches after cache hit = %d, want 1", n)
+	}
+}
+
+func TestFailedJWKSFetchUsesShortBoundedBackoffAndPreservesValidCachedKeys(t *testing.T) {
+	key1 := mustKey(t)
+	key2 := mustKey(t)
+	var fail atomic.Bool
+	var fetches atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches.Add(1)
+		if fail.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write(jwksPayload("kid-1", &key1.PublicKey))
+	}))
+	defer server.Close()
+
+	v, err := NewVerifier(server.URL, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.client.Transport = server.Client().Transport
+	v.SetKeyRefresh(time.Minute, time.Hour)
+	var clockMu sync.Mutex
+	fakeNow := time.Now()
+	v.SetNow(func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return fakeNow
+	})
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		fakeNow = fakeNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	token1 := signToken(t, key1, fakeNow, map[string]any{"iss": server.URL}, "kid-1")
+	if _, err := v.Verify(context.Background(), token1); err != nil {
+		t.Fatalf("initial verify = %v", err)
+	}
+
+	// Move past refreshInterval (still well inside keyTTL) and fail JWKS.
+	advance(2 * time.Minute)
+	fail.Store(true)
+	tokenUnknown := signToken(t, key2, fakeNow, map[string]any{"iss": server.URL}, "kid-unknown")
+	if _, err := v.Verify(context.Background(), tokenUnknown); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("unknown kid during outage = %v, want ErrUnavailable", err)
+	}
+	if fetches.Load() != 2 {
+		t.Fatalf("fetches = %d, want 2", fetches.Load())
+	}
+
+	// Immediate spam does not hammer Clerk during the short failure backoff.
+	for i := 0; i < 10; i++ {
+		if _, err := v.Verify(context.Background(), tokenUnknown); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("spam attempt %d = %v, want ErrUnavailable", i, err)
+		}
+	}
+	if fetches.Load() != 2 {
+		t.Fatalf("fetches during failure backoff = %d, want 2", fetches.Load())
+	}
+
+	// Still-valid cached key continues working while refreshes are failing.
+	if _, err := v.Verify(context.Background(), token1); err != nil {
+		t.Fatalf("cached valid key failed during JWKS outage: %v", err)
+	}
+
+	// Advance by a short interval (much less than the 1m refreshInterval);
+	// recovery should happen promptly instead of staying blocked for 1 minute.
+	fail.Store(false)
+	advance(5 * time.Second)
+	if _, err := v.Verify(context.Background(), tokenUnknown); err == nil || errors.Is(err, ErrUnavailable) {
+		t.Fatalf("after recovery unknown kid = %v, want non-unavailable rejection", err)
+	}
+	if fetches.Load() != 3 {
+		t.Fatalf("fetches after short backoff recovery = %d, want 3", fetches.Load())
+	}
+}
+
+func TestJWKSClientRefusesRedirects(t *testing.T) {
+	key := mustKey(t)
+	var targetHits atomic.Int32
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		_, _ = w.Write(jwksPayload("kid-1", &key.PublicKey))
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	v, err := NewVerifier(redirector.URL, redirector.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.client.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+
+	token := signToken(t, key, time.Now(), map[string]any{"iss": redirector.URL}, "kid-1")
+	if _, err := v.Verify(context.Background(), token); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("redirected JWKS verify = %v, want ErrUnavailable", err)
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("redirect target hits = %d, want 0", targetHits.Load())
+	}
+}
+
+func TestRefreshEvictsRemovedKeysAndKeyLoaded(t *testing.T) {
+	key1 := mustKey(t)
+	key2 := mustKey(t)
+	var useOnlyKey2 atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		keys := []jwk{{
+			Kty: "RSA", Kid: "kid-2",
+			N: base64.RawURLEncoding.EncodeToString(key2.N.Bytes()),
+			E: base64.RawURLEncoding.EncodeToString(bigEndianUint32(uint32(key2.E))),
+		}}
+		if !useOnlyKey2.Load() {
+			keys = append(keys, jwk{
+				Kty: "RSA", Kid: "kid-1",
+				N: base64.RawURLEncoding.EncodeToString(key1.N.Bytes()),
+				E: base64.RawURLEncoding.EncodeToString(bigEndianUint32(uint32(key1.E))),
+			})
+		}
+		b, _ := json.Marshal(map[string]any{"keys": keys})
+		_, _ = w.Write(b)
+	}))
+	defer server.Close()
+
+	v, err := NewVerifier(server.URL, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.client.Transport = server.Client().Transport
+	v.SetKeyRefresh(time.Second, time.Hour)
+	now := time.Now()
+	v.SetNow(func() time.Time { return now })
+
+	tok1 := signToken(t, key1, now, map[string]any{"iss": server.URL}, "kid-1")
+	tok2 := signToken(t, key2, now, map[string]any{"iss": server.URL}, "kid-2")
+	if _, err := v.Verify(context.Background(), tok1); err != nil {
+		t.Fatalf("initial kid-1 verify = %v", err)
+	}
+	if _, err := v.Verify(context.Background(), tok2); err != nil {
+		t.Fatalf("initial kid-2 verify = %v", err)
+	}
+
+	// Remove kid-1 from JWKS and trigger a refresh.
+	useOnlyKey2.Store(true)
+	now = now.Add(2 * time.Second)
+	tokUnknown := signToken(t, key1, now, map[string]any{"iss": server.URL}, "kid-trigger")
+	_, _ = v.Verify(context.Background(), tokUnknown)
+
+	if _, err := v.Verify(context.Background(), tok1); err == nil {
+		t.Fatal("removed kid-1 was still accepted after refresh")
+	}
+	v.keysMu.RLock()
+	_, stillInLoaded := v.keyLoaded["kid-1"]
+	v.keysMu.RUnlock()
+	if stillInLoaded {
+		t.Fatal("removed kid-1 remained in keyLoaded map after refresh")
+	}
+	if _, err := v.Verify(context.Background(), tok2); err != nil {
+		t.Fatalf("retained kid-2 verify = %v", err)
+	}
+}
+
+func TestCachedKeyDoesNotBlockDuringInflightRefresh(t *testing.T) {
+	key1 := mustKey(t)
+	key2 := mustKey(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var fetches atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fetches.Add(1) == 2 {
+			close(started)
+			<-release
+		}
+		_, _ = w.Write(jwksPayload("kid-1", &key1.PublicKey))
+	}))
+	defer server.Close()
+
+	v, err := NewVerifier(server.URL, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.client.Transport = server.Client().Transport
+	v.SetKeyRefresh(time.Second, time.Hour)
+	var clockMu sync.Mutex
+	now := time.Now()
+	v.SetNow(func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	})
+
+	tok1 := signToken(t, key1, now, map[string]any{"iss": server.URL}, "kid-1")
+	if _, err := v.Verify(context.Background(), tok1); err != nil {
+		t.Fatal(err)
+	}
+
+	clockMu.Lock()
+	now = now.Add(2 * time.Second)
+	clockMu.Unlock()
+
+	doneUnknown := make(chan struct{})
+	go func() {
+		defer close(doneUnknown)
+		tokUnknown := signToken(t, key2, now, map[string]any{"iss": server.URL}, "kid-missing")
+		_, _ = v.Verify(context.Background(), tokUnknown)
+	}()
+	<-started
+
+	// While refresh is blocked on the network, valid cached kid-1 must verify immediately.
+	verified := make(chan error, 1)
+	go func() {
+		_, err := v.Verify(context.Background(), tok1)
+		verified <- err
+	}()
+	select {
+	case err := <-verified:
+		if err != nil {
+			t.Fatalf("cached key verify during inflight refresh = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cached key verification blocked on in-flight JWKS network fetch")
+	}
+
+	close(release)
+	<-doneUnknown
+}
+
 type atomicValue struct {
 	mu  sync.Mutex
 	val interface{}

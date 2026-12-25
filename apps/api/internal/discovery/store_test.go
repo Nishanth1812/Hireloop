@@ -146,6 +146,9 @@ func TestPostgresSaveToTrackerIsAtomicAndIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(second.Attribution) != 1 || second.Attribution[0].ListingURL != item.ListingURL {
+		t.Fatalf("replayed save lost its attribution: %+v", second)
+	}
 	if first.Application.ID == "" || first.Application.ID != second.Application.ID || first.AlreadySaved || !second.AlreadySaved {
 		t.Fatalf("save results = first %+v, second %+v", first, second)
 	}
@@ -165,3 +168,82 @@ func TestPostgresSaveToTrackerIsAtomicAndIdempotent(t *testing.T) {
 }
 
 func ctxBackground() context.Context { return context.Background() }
+
+func TestPostgresPublishBatchesAndPrunesUnseenUnsavedListings(t *testing.T) {
+	db := discoveryDB(t)
+	owner, sourceID := discoveryOwner(t), "fixture_"+discoveryOwner(t)
+	t.Cleanup(func() { cleanupDiscoverySource(t, db, owner, sourceID) })
+	store := PostgresStore{DB: db}
+	config := compliantSource(sourceID)
+	// A sub-second SLA must still be storable.
+	config.Compliance.FreshnessSLA = time.Millisecond
+	now := time.Now().UTC().Truncate(time.Second)
+	listing := func(title string, fetched time.Time) Listing {
+		return Listing{Title: title, Company: "Acme", ListingURL: "https://jobs.example.test/" + title, FetchedAt: fetched, FreshnessAt: fetched}
+	}
+	old := now.Add(-(listingRetentionDays + 1) * 24 * time.Hour)
+	if err := store.Publish(ctxBackground(), config, []Listing{listing("kept", old), listing("kept", old)}); err != nil {
+		t.Fatal(err)
+	}
+	// The first publish was already past retention, so publish again and age rows in place.
+	if err := store.Publish(ctxBackground(), config, []Listing{listing("kept", now), listing("gone", now), listing("recent", now)}); err != nil {
+		t.Fatal(err)
+	}
+	var keptID string
+	if err := db.QueryRow(`SELECT id FROM discovery_listings WHERE source_id=$1 AND title='kept'`, sourceID).Scan(&keptID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveToTracker(ctxBackground(), owner, keptID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE discovery_listings SET fetched_at=$2 WHERE source_id=$1 AND title IN ('kept','gone')`, sourceID, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Publish(ctxBackground(), config, nil); err != nil {
+		t.Fatal(err)
+	}
+	var titles string
+	if err := db.QueryRow(`SELECT string_agg(title, ',' ORDER BY title) FROM discovery_listings WHERE source_id=$1`, sourceID).Scan(&titles); err != nil {
+		t.Fatal(err)
+	}
+	if titles != "kept,recent" {
+		t.Fatalf("listings after prune = %q", titles)
+	}
+}
+
+func TestPostgresListShowsOnlySponsoringRolesWhenVisaIsRequired(t *testing.T) {
+	db := discoveryDB(t)
+	owner, sourceID := discoveryOwner(t), "fixture_"+discoveryOwner(t)
+	t.Cleanup(func() { cleanupDiscoverySource(t, db, owner, sourceID) })
+	store := PostgresStore{DB: db}
+	now := time.Now().UTC().Truncate(time.Second)
+	var items []Listing
+	for _, visa := range []VisaPolicy{VisaYes, VisaNo, VisaUnspecified} {
+		items = append(items, Listing{Title: "Role " + string(visa), Company: "Acme", VisaSponsorship: visa, ListingURL: "https://jobs.example.test/" + string(visa), FetchedAt: now, FreshnessAt: now})
+	}
+	if err := store.Publish(ctxBackground(), compliantSource(sourceID), items); err != nil {
+		t.Fatal(err)
+	}
+	// Other tests share the database, so count only this source's listings.
+	count := func() (total int) {
+		page, err := store.List(ctxBackground(), owner, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range page.Items {
+			if item.SourceID == sourceID {
+				total++
+			}
+		}
+		return total
+	}
+	if got := count(); got != 3 {
+		t.Fatalf("listings without the filter = %d", got)
+	}
+	if _, err := store.SavePreferences(ctxBackground(), owner, "", Preferences{VisaRequired: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(); got != 1 {
+		t.Fatalf("listings with the filter = %d", got)
+	}
+}

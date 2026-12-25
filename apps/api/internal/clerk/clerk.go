@@ -42,6 +42,18 @@ import (
 // invalid token maps to 401 (fail closed).
 var ErrUnavailable = errors.New("clerk: verification unavailable")
 
+const (
+	defaultJWKSFetchTimeout = 5 * time.Second
+	jwksFailBackoffBase     = 2 * time.Second
+	jwksFailBackoffMax      = 15 * time.Second
+)
+
+type jwksFetch struct {
+	done chan struct{}
+	keys map[string]*rsa.PublicKey
+	err  error
+}
+
 // User is a verified Clerk identity.
 //
 // ID is the Clerk subject (sub, e.g. "user_2..."). For new Clerk signups the
@@ -78,6 +90,7 @@ type Verifier struct {
 	keys      map[string]*rsa.PublicKey
 	keyLoaded map[string]time.Time
 	keysMu    sync.RWMutex
+	inflight  *jwksFetch
 
 	now       func() time.Time
 	clockSkew time.Duration
@@ -91,9 +104,13 @@ type Verifier struct {
 	// not retained indefinitely. Zero disables automatic aging.
 	keyTTL time.Duration
 
-	// lastFetch and lastFetchErr track the most recent ordinary refresh attempt.
-	lastFetch    time.Time
-	lastFetchErr error
+	// lastFetch tracks the most recent successful JWKS fetch. Failure state is
+	// tracked separately so transient errors retry with a short bounded backoff
+	// while still-valid cached keys remain usable.
+	lastFetch        time.Time
+	lastFetchErr     error
+	lastFailAt       time.Time
+	consecutiveFails int
 	// lastSigFailFetch is the time of the last forced JWKS refresh triggered
 	// by a signature failure. It bounds forced refreshes.
 	lastSigFailFetch time.Time
@@ -129,9 +146,15 @@ func NewVerifier(issuer, jwksURL string) (*Verifier, error) {
 	}
 
 	return &Verifier{
-		issuer:          issuer,
-		jwksURL:         jwksURL,
-		client:          &http.Client{Timeout: 5 * time.Second},
+		issuer:  issuer,
+		jwksURL: jwksURL,
+		client: &http.Client{
+			Timeout: defaultJWKSFetchTimeout,
+			// Signing keys must come only from the validated issuer origin.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 		now:             time.Now,
 		clockSkew:       0,
 		refreshInterval: time.Minute,
@@ -330,67 +353,140 @@ func (v *Verifier) publicKey(ctx context.Context, kid string) (*rsa.PublicKey, e
 }
 
 // refreshJWKS fetches Clerk's JWKS and replaces the cached keys, honoring the
-// minimum refresh interval. If a fetch is not yet due and keys are cached, the
-// cached keys are returned without a network request. A successful fetch
-// replaces the cache entirely, so keys removed from JWKS (revoked or rotated)
-// are evicted. The returned boolean reports whether a network fetch occurred.
+// minimum refresh interval on success and a shorter bounded backoff on failure.
+// Only one network fetch is in flight at a time and keysMu is never held across
+// network I/O; concurrent callers wait for the shared result and may exit early
+// if their own context ends. A successful fetch replaces both keys and
+// keyLoaded, evicting removed kids immediately.
 func (v *Verifier) refreshJWKS(ctx context.Context) (map[string]*rsa.PublicKey, bool, error) {
+	if ctx.Err() != nil {
+		return nil, false, ErrUnavailable
+	}
 	v.keysMu.Lock()
-	defer v.keysMu.Unlock()
 	now := v.now()
-	if !v.lastFetch.IsZero() && now.Sub(v.lastFetch) < v.refreshInterval {
-		if v.lastFetchErr != nil {
-			return nil, false, v.lastFetchErr
+	if call := v.inflight; call != nil {
+		v.keysMu.Unlock()
+		keys, err := waitForFetch(ctx, call)
+		return keys, false, err
+	}
+	if v.lastFetchErr != nil {
+		if !v.lastFailAt.IsZero() && now.Sub(v.lastFailAt) < v.failBackoff() {
+			err := v.lastFetchErr
+			v.keysMu.Unlock()
+			return nil, false, err
 		}
+	} else if !v.lastFetch.IsZero() && now.Sub(v.lastFetch) < v.refreshInterval {
 		if v.keyTTL <= 0 || now.Sub(v.lastFetch) < v.keyTTL {
-			return v.keys, false, nil
+			keys := v.keys
+			v.keysMu.Unlock()
+			return keys, false, nil
 		}
 	}
-	v.lastFetch = now
-	fetched, err := v.fetchJWKS(ctx)
-	if err != nil {
-		v.lastFetchErr = err
-		return nil, false, err
-	}
-	v.lastFetchErr = nil
-	now = v.now()
-	v.keys = fetched
-	if v.keyLoaded == nil {
-		v.keyLoaded = make(map[string]time.Time, len(fetched))
-	}
-	for kid := range fetched {
-		v.keyLoaded[kid] = now
-	}
-	v.lastFetch = now
-	return fetched, true, nil
+	call := v.startFetchLocked(ctx, false)
+	v.keysMu.Unlock()
+	keys, err := waitForFetch(ctx, call)
+	return keys, err == nil, err
 }
 
 // forceFetchJWKS refreshes the JWKS cache regardless of the refresh interval.
 // It is used once after a signature failure to pick up a rotated signing key.
-// The lock gates refresh attempts, including failures, across all callers.
+// Concurrent callers share the single in-flight fetch without holding keysMu
+// across network I/O.
 func (v *Verifier) forceFetchJWKS(ctx context.Context) (map[string]*rsa.PublicKey, error) {
+	if ctx.Err() != nil {
+		return nil, ErrUnavailable
+	}
 	v.keysMu.Lock()
-	defer v.keysMu.Unlock()
 	now := v.now()
-	if !v.lastSigFailFetch.IsZero() && now.Sub(v.lastSigFailFetch) < v.refreshInterval {
-		return v.keys, nil
+	if call := v.inflight; call != nil {
+		v.keysMu.Unlock()
+		return waitForFetch(ctx, call)
+	}
+	gate := v.refreshInterval
+	if v.lastFetchErr != nil {
+		gate = v.failBackoff()
+	}
+	if !v.lastSigFailFetch.IsZero() && now.Sub(v.lastSigFailFetch) < gate {
+		keys := v.keys
+		v.keysMu.Unlock()
+		return keys, nil
 	}
 	v.lastSigFailFetch = now
-	fetched, err := v.fetchJWKS(ctx)
-	if err != nil {
-		return nil, err
+	call := v.startFetchLocked(ctx, true)
+	v.keysMu.Unlock()
+	return waitForFetch(ctx, call)
+}
+
+func (v *Verifier) failBackoff() time.Duration {
+	if v.refreshInterval <= 0 {
+		return 0
 	}
-	now = v.now()
-	v.keys = fetched
-	if v.keyLoaded == nil {
-		v.keyLoaded = make(map[string]time.Time, len(fetched))
+	d := jwksFailBackoffBase
+	for i := 1; i < v.consecutiveFails && d < jwksFailBackoffMax; i++ {
+		d *= 2
 	}
-	for kid := range fetched {
-		v.keyLoaded[kid] = now
+	if d > jwksFailBackoffMax {
+		d = jwksFailBackoffMax
 	}
-	v.lastFetch = now
-	v.lastFetchErr = nil
-	return fetched, nil
+	if d > v.refreshInterval {
+		d = v.refreshInterval
+	}
+	return d
+}
+
+// startFetchLocked launches the single in-flight JWKS refresh detached from the
+// triggering caller's cancellation so one disconnected client cannot poison the
+// shared cache. Caller must hold v.keysMu.
+func (v *Verifier) startFetchLocked(ctx context.Context, sigFail bool) *jwksFetch {
+	call := &jwksFetch{done: make(chan struct{})}
+	v.inflight = call
+	timeout := defaultJWKSFetchTimeout
+	if v.client != nil && v.client.Timeout > 0 {
+		timeout = v.client.Timeout
+	}
+	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	go func() {
+		defer cancel()
+		fetched, err := v.fetchJWKS(fetchCtx)
+		v.keysMu.Lock()
+		now := v.now()
+		if err != nil {
+			v.lastFetchErr = err
+			v.lastFailAt = now
+			v.consecutiveFails++
+			if sigFail {
+				v.lastSigFailFetch = now
+			}
+		} else {
+			v.keys = fetched
+			loaded := make(map[string]time.Time, len(fetched))
+			for kid := range fetched {
+				loaded[kid] = now
+			}
+			v.keyLoaded = loaded
+			v.lastFetch = now
+			v.lastFetchErr = nil
+			v.lastFailAt = time.Time{}
+			v.consecutiveFails = 0
+		}
+		if v.inflight == call {
+			v.inflight = nil
+		}
+		call.keys = fetched
+		call.err = err
+		close(call.done)
+		v.keysMu.Unlock()
+	}()
+	return call
+}
+
+func waitForFetch(ctx context.Context, call *jwksFetch) (map[string]*rsa.PublicKey, error) {
+	select {
+	case <-call.done:
+		return call.keys, call.err
+	case <-ctx.Done():
+		return nil, ErrUnavailable
+	}
 }
 
 func (v *Verifier) fetchJWKS(ctx context.Context) (map[string]*rsa.PublicKey, error) {

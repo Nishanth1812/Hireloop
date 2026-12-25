@@ -15,13 +15,9 @@ import (
 const contactsBodyLimit = 16 << 10
 
 // registerContactRoutes wires the owner-scoped contacts API. The owner comes
-// only from authenticate. A nil store keeps every route closed with 503.
-func registerContactRoutes(mux *http.ServeMux, authenticate func(http.ResponseWriter, *http.Request) (user, bool), store contacts.Store) {
-	mux.HandleFunc("POST /api/applications/{id}/contacts", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+// only from the verified session. A nil store keeps every route closed with 503.
+func registerContactRoutes(private func(string, ownerHandler), store contacts.Store) {
+	private("POST /api/applications/{id}/contacts", func(w http.ResponseWriter, r *http.Request, u user) {
 		id, ok := contactPathID(w, r, store)
 		if !ok {
 			return
@@ -37,11 +33,7 @@ func registerContactRoutes(mux *http.ServeMux, authenticate func(http.ResponseWr
 		}
 		writeJSONNoStore(w, http.StatusCreated, created)
 	})
-	mux.HandleFunc("GET /api/applications/{id}/contacts", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/applications/{id}/contacts", func(w http.ResponseWriter, r *http.Request, u user) {
 		id, ok := contactPathID(w, r, store)
 		if !ok {
 			return
@@ -56,11 +48,7 @@ func registerContactRoutes(mux *http.ServeMux, authenticate func(http.ResponseWr
 			Count int                `json:"count"`
 		}{Items: items, Count: len(items)})
 	})
-	mux.HandleFunc("GET /api/contacts", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/contacts", func(w http.ResponseWriter, r *http.Request, u user) {
 		if store == nil {
 			http.Error(w, "contacts unavailable", http.StatusServiceUnavailable)
 			return
@@ -76,11 +64,7 @@ func registerContactRoutes(mux *http.ServeMux, authenticate func(http.ResponseWr
 			Truncated bool               `json:"truncated"`
 		}{Items: items, Count: len(items), Truncated: truncated})
 	})
-	mux.HandleFunc("PATCH /api/contacts/{id}", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("PATCH /api/contacts/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		id, ok := contactPathID(w, r, store)
 		if !ok {
 			return
@@ -100,11 +84,7 @@ func registerContactRoutes(mux *http.ServeMux, authenticate func(http.ResponseWr
 		}
 		writeJSONNoStore(w, http.StatusOK, updated)
 	})
-	mux.HandleFunc("DELETE /api/contacts/{id}", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("DELETE /api/contacts/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		id, ok := contactPathID(w, r, store)
 		if !ok {
 			return

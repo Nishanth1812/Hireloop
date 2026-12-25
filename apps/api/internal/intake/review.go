@@ -89,7 +89,10 @@ type Proposal struct {
 	NewRole         string   `json:"new_role"`
 	Deadline        Deadline `json:"deadline"`
 	EventID         string   `json:"event_id,omitempty"`
-	TaskID          string   `json:"task_id,omitempty"`
+	// TaskID is the task approval changed or created. Before approval it names
+	// the existing task a reschedule or cancellation would change; the reviewer
+	// can pick another one, and approval checks owner and application again.
+	TaskID string `json:"task_id,omitempty"`
 	// SupersedesEventID names an existing event from this owner and application
 	// that this proposal would replace. It is a position until approval; the
 	// store revalidates owner and application before writing the event chain.
@@ -104,6 +107,7 @@ type Proposal struct {
 // smuggled into a review.
 type ReviewInput struct {
 	ApplicationID *string `json:"application_id"`
+	TaskID        *string `json:"task_id"`
 	EventType     *string `json:"event_type"`
 	Title         *string `json:"title"`
 	DuePrecision  *string `json:"due_precision"`
@@ -317,10 +321,14 @@ func loadMatches(ctx context.Context, q queryer, proposals []Proposal) error {
 	return rows.Err()
 }
 
-func lockOwnerInTx(ctx context.Context, tx *sql.Tx, owner string) error {
-	var one int
-	return tx.QueryRowContext(ctx,
-		`SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtext($1)::bigint)) AS l`, owner).Scan(&one)
+// attachMatches loads the stored matches of one proposal in place.
+func attachMatches(ctx context.Context, q queryer, proposal *Proposal) error {
+	one := []Proposal{*proposal}
+	if err := loadMatches(ctx, q, one); err != nil {
+		return err
+	}
+	*proposal = one[0]
+	return nil
 }
 
 // Propose derives and stores one review proposal for an unexpired, not-yet-
@@ -340,7 +348,7 @@ func (s *PostgresStore) Propose(ctx context.Context, owner, evidenceID string) (
 		return Proposal{}, err
 	}
 	defer tx.Rollback()
-	if err := lockOwnerInTx(ctx, tx, owner); err != nil {
+	if err := applications.LockOwner(ctx, tx, owner); err != nil {
 		return Proposal{}, err
 	}
 
@@ -367,7 +375,7 @@ func (s *PostgresStore) Propose(ctx context.Context, owner, evidenceID string) (
 	existing, _, err = scanProposal(tx.QueryRowContext(ctx, `SELECT `+proposalColumns+proposalFrom+`
 		WHERE p.user_id = $1 AND p.evidence_id = $2`, owner, evidenceID))
 	if err == nil {
-		if err := loadMatches(ctx, tx, []Proposal{existing}); err != nil {
+		if err := attachMatches(ctx, tx, &existing); err != nil {
 			return Proposal{}, err
 		}
 		return existing, nil
@@ -392,38 +400,46 @@ func (s *PostgresStore) Propose(ctx context.Context, owner, evidenceID string) (
 	// Only a single, unambiguous match can name a prior deadline. The lookup is
 	// owner- and application-scoped; ambiguous proposals never auto-select an
 	// event, and a missing prior leaves no link (approval then creates a task).
-	supersedesEventID := ""
-	if proposedApplicationID != "" && (draft.EventType == EventReschedule || draft.EventType == EventCancellation) {
-		prior, err := findPriorUpdate(ctx, tx, owner, proposedApplicationID)
+	supersedesEventID, targetTaskID := "", ""
+	if proposedApplicationID != "" && changesTask(draft.EventType) {
+		prior, err := findPriorUpdate(ctx, tx, owner, proposedApplicationID, "")
 		if err != nil {
 			return Proposal{}, err
 		}
-		supersedesEventID = prior.EventID
+		supersedesEventID, targetTaskID = prior.EventID, prior.TaskID
 		draft.Reason = truncateBytes(prior.appendReason(draft), 1000)
 	}
 	var proposalID string
 	var created time.Time
 	err = tx.QueryRowContext(ctx, `INSERT INTO public.intake_proposals
 		(user_id, evidence_id, kind, confidence, event_type, title, reason, application_id,
-		 due_precision, due_date, due_local, time_zone, reminder_zone, supersedes_event_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		 due_precision, due_date, due_local, time_zone, reminder_zone, supersedes_event_id, task_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 		RETURNING id::text, created_at`,
 		owner, evidenceID, draft.Kind, draft.Confidence, draft.EventType, draft.Title, draft.Reason,
 		nullableText(proposedApplicationID),
 		draft.Deadline.Precision, nullableDate(draft.Deadline.Date),
 		nullableText(draft.Deadline.Local), nullableText(draft.Deadline.TimeZone),
-		nullableText(draft.Deadline.ReminderZone), nullableText(supersedesEventID)).Scan(&proposalID, &created)
+		nullableText(draft.Deadline.ReminderZone), nullableText(supersedesEventID),
+		nullableText(targetTaskID)).Scan(&proposalID, &created)
 	if err != nil {
 		return Proposal{}, err
 	}
-	for rank, match := range draft.Matches {
-		signals, err := json.Marshal(match.Signals)
-		if err != nil {
-			return Proposal{}, err
+	if len(draft.Matches) > 0 {
+		applicationIDs := make([]string, len(draft.Matches))
+		signals := make([]string, len(draft.Matches))
+		for i, match := range draft.Matches {
+			encoded, err := json.Marshal(match.Signals)
+			if err != nil {
+				return Proposal{}, err
+			}
+			applicationIDs[i], signals[i] = match.ApplicationID, string(encoded)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO public.intake_proposal_matches
-			(proposal_id, application_id, signals, rank) VALUES ($1, $2, $3::jsonb, $4)`,
-			proposalID, match.ApplicationID, string(signals), rank+1); err != nil {
+			(proposal_id, application_id, signals, rank)
+			SELECT $1, m.application_id, m.signals::jsonb, m.rank
+			FROM unnest($2::uuid[], $3::text[]) WITH ORDINALITY AS m(application_id, signals, rank)`,
+			proposalID, applicationIDs, signals); err != nil {
 			return Proposal{}, err
 		}
 	}
@@ -436,8 +452,8 @@ func (s *PostgresStore) Propose(ctx context.Context, owner, evidenceID string) (
 		Confidence: draft.Confidence, Reason: draft.Reason, EventType: draft.EventType,
 		Title: draft.Title, ApplicationID: proposedApplicationID,
 		Matches: draft.Matches, Deadline: draft.Deadline,
-		SupersedesEventID: supersedesEventID,
-		CreatedAt:         created.UTC().Format(time.RFC3339),
+		SupersedesEventID: supersedesEventID, TaskID: targetTaskID,
+		CreatedAt: created.UTC().Format(time.RFC3339),
 	}, nil
 }
 
@@ -464,51 +480,32 @@ type priorUpdate struct {
 	Deadline string
 }
 
-// findPriorUpdate selects the newest open task with a deadline for one owned
-// application. The linked event is read only when it belongs to the same owner
-// and application, so a wrong or guessed id can never enter a proposal.
-func findPriorUpdate(ctx context.Context, tx *sql.Tx, owner, applicationID string) (priorUpdate, error) {
+// changesTask reports whether approving this event changes an existing task.
+func changesTask(eventType string) bool {
+	return eventType == EventReschedule || eventType == EventCancellation
+}
+
+// findPriorUpdate describes the task a reschedule or cancellation would change:
+// the named task, or with no taskID the newest open task with a deadline. Both
+// the task and its latest confirmed event are read only within one owned
+// application, so a wrong or guessed id can never enter a proposal.
+func findPriorUpdate(ctx context.Context, tx *sql.Tx, owner, applicationID, taskID string) (priorUpdate, error) {
 	var result priorUpdate
-	var precision, date, local, eventID string
-	err := tx.QueryRowContext(ctx, `SELECT t.id::text, t.due_precision,
-		COALESCE(to_char(t.due_date, 'YYYY-MM-DD'), ''),
-		CASE WHEN t.due_precision = 'instant' AND t.due_at IS NOT NULL
-			THEN to_char(t.due_at AT TIME ZONE COALESCE(t.time_zone, 'UTC'), 'YYYY-MM-DD"T"HH24:MI')
-			ELSE '' END,
-		COALESCE((SELECT p.event_id::text FROM public.intake_proposals p
-			WHERE p.user_id = t.user_id AND p.task_id = t.id AND p.status = 'approved'
-			  AND p.event_id IS NOT NULL
-			ORDER BY p.decided_at DESC NULLS LAST, p.id DESC LIMIT 1), '')
+	err := tx.QueryRowContext(ctx, `SELECT t.id::text,
+		COALESCE(to_char(t.due_date, 'YYYY-MM-DD'),
+			to_char(t.due_at AT TIME ZONE COALESCE(t.time_zone, 'UTC'), 'YYYY-MM-DD"T"HH24:MI'), ''),
+		COALESCE((SELECT e.id::text FROM public.application_events e
+			WHERE e.user_id = t.user_id AND e.application_id = t.application_id AND e.task_id = t.id
+			ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1), '')
 		FROM public.tasks t WHERE t.user_id = $1 AND t.application_id = $2
-		  AND t.status = '`+tasks.StatusOpen+`' AND t.due_precision <> '`+tasks.PrecisionNone+`'
-		ORDER BY t.created_at DESC, t.id DESC LIMIT 1`, owner, applicationID).
-		Scan(&result.TaskID, &precision, &date, &local, &eventID)
+		  AND CASE WHEN $3::uuid IS NOT NULL THEN t.id = $3::uuid
+			ELSE t.status = '`+tasks.StatusOpen+`' AND t.due_precision <> '`+tasks.PrecisionNone+`' END
+		ORDER BY t.created_at DESC, t.id DESC LIMIT 1`, owner, applicationID, nullableText(taskID)).
+		Scan(&result.TaskID, &result.Deadline, &result.EventID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return result, nil
+		return priorUpdate{}, nil
 	}
-	if err != nil {
-		return result, err
-	}
-	switch precision {
-	case tasks.PrecisionDate:
-		result.Deadline = date
-	case tasks.PrecisionInstant:
-		result.Deadline = local
-	}
-	if eventID == "" {
-		return result, nil
-	}
-	var owned int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM public.application_events
-		WHERE user_id = $1 AND id = $2 AND application_id = $3`, owner, eventID, applicationID).Scan(&owned)
-	if errors.Is(err, sql.ErrNoRows) {
-		return result, nil
-	}
-	if err != nil {
-		return result, err
-	}
-	result.EventID = eventID
-	return result, nil
+	return result, err
 }
 
 // appendReason names the stored deadline and the proposed action using only
@@ -601,7 +598,7 @@ func (s *PostgresStore) ListProposals(ctx context.Context, owner string, filter 
 	}
 	defer tx.Rollback()
 
-	where := ` WHERE p.user_id = $1`
+	where := ` WHERE p.user_id = $1 AND e.retention_until > now()`
 	args := []any{owner}
 	if filter.Status != ProposalAll {
 		args = append(args, filter.Status)
@@ -690,8 +687,8 @@ func applyReviewInput(proposal *Proposal, in ReviewInput) error {
 		// A prior deadline belongs to a reschedule or cancellation. Changing
 		// the action to an ordinary update drops the link rather than recording
 		// a supersession the reviewer did not choose.
-		if eventType != EventReschedule && eventType != EventCancellation {
-			proposal.SupersedesEventID = ""
+		if !changesTask(eventType) {
+			proposal.SupersedesEventID, proposal.TaskID = "", ""
 		}
 		proposal.EventType = eventType
 	}
@@ -703,9 +700,16 @@ func applyReviewInput(proposal *Proposal, in ReviewInput) error {
 		// A prior event belongs to one application. Reassigning the review drops
 		// the link instead of carrying a stale deadline into another record.
 		if applicationID != proposal.ApplicationID {
-			proposal.SupersedesEventID = ""
+			proposal.SupersedesEventID, proposal.TaskID = "", ""
 		}
 		proposal.ApplicationID = applicationID
+	}
+	if in.TaskID != nil {
+		taskID := strings.TrimSpace(*in.TaskID)
+		if taskID != "" && (!applications.ValidID(taskID) || !changesTask(proposal.EventType) || proposal.ApplicationID == "") {
+			return ErrInvalidReview
+		}
+		proposal.SupersedesEventID, proposal.TaskID = "", taskID
 	}
 	if in.NewCompany != nil {
 		company := strings.TrimSpace(*in.NewCompany)
@@ -763,12 +767,12 @@ func writeProposal(ctx context.Context, tx *sql.Tx, owner string, p Proposal) er
 		status = $3, application_id = $4, new_company = $5, new_role = $6,
 		event_type = $7, title = $8, due_precision = $9, due_date = $10,
 		due_local = $11, time_zone = $12, reminder_zone = $13,
-		supersedes_event_id = $14 WHERE user_id = $1 AND id = $2`,
+		supersedes_event_id = $14, task_id = $15 WHERE user_id = $1 AND id = $2`,
 		owner, p.ID, p.Status, nullableText(p.ApplicationID), nullableText(p.NewCompany),
 		nullableText(p.NewRole), p.EventType, p.Title, p.Deadline.Precision,
 		nullableDate(p.Deadline.Date), nullableText(p.Deadline.Local),
 		nullableText(p.Deadline.TimeZone), nullableText(p.Deadline.ReminderZone),
-		nullableText(p.SupersedesEventID))
+		nullableText(p.SupersedesEventID), nullableText(p.TaskID))
 	return err
 }
 
@@ -787,13 +791,14 @@ func (s *PostgresStore) EditProposal(ctx context.Context, owner, id string, in R
 		return Proposal{}, err
 	}
 	defer tx.Rollback()
-	if err := lockOwnerInTx(ctx, tx, owner); err != nil {
+	if err := applications.LockOwner(ctx, tx, owner); err != nil {
 		return Proposal{}, err
 	}
 	proposal, err := loadProposal(ctx, tx, owner, id)
 	if err != nil {
 		return Proposal{}, err
 	}
+	before := proposal
 	if err := applyReviewInput(&proposal, in); err != nil {
 		return Proposal{}, err
 	}
@@ -808,10 +813,23 @@ func (s *PostgresStore) EditProposal(ctx context.Context, owner, id string, in R
 			return Proposal{}, err
 		}
 	}
+	// A new target needs its own prior task: the reviewer's explicit pick, or
+	// the one a fresh proposal for this application would have named.
+	retargeted := proposal.ApplicationID != before.ApplicationID || !changesTask(before.EventType)
+	if changesTask(proposal.EventType) && proposal.ApplicationID != "" && (proposal.TaskID != "" && in.TaskID != nil || in.TaskID == nil && retargeted) {
+		prior, err := findPriorUpdate(ctx, tx, owner, proposal.ApplicationID, proposal.TaskID)
+		if err != nil {
+			return Proposal{}, err
+		}
+		if in.TaskID != nil && prior.TaskID == "" {
+			return Proposal{}, ErrInvalidReview
+		}
+		proposal.TaskID, proposal.SupersedesEventID = prior.TaskID, prior.EventID
+	}
 	if err := writeProposal(ctx, tx, owner, proposal); err != nil {
 		return Proposal{}, err
 	}
-	if err := loadMatches(ctx, tx, []Proposal{proposal}); err != nil {
+	if err := attachMatches(ctx, tx, &proposal); err != nil {
 		return Proposal{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -836,7 +854,7 @@ func (s *PostgresStore) ApproveProposal(ctx context.Context, owner, id string) (
 		return Proposal{}, err
 	}
 	defer tx.Rollback()
-	if err := lockOwnerInTx(ctx, tx, owner); err != nil {
+	if err := applications.LockOwner(ctx, tx, owner); err != nil {
 		return Proposal{}, err
 	}
 	proposal, err := loadProposal(ctx, tx, owner, id)
@@ -874,8 +892,6 @@ func (s *PostgresStore) ApproveProposal(ctx context.Context, owner, id string) (
 		if err != nil {
 			return Proposal{}, err
 		}
-	} else {
-		supersedesEventID = ""
 	}
 	taskID, err := s.applyReviewState(ctx, tx, owner, applicationID, proposal)
 	if err != nil {
@@ -884,9 +900,9 @@ func (s *PostgresStore) ApproveProposal(ctx context.Context, owner, id string) (
 	note := truncateBytes(proposal.EventType+": "+proposal.Title, 400)
 	var eventID string
 	err = tx.QueryRowContext(ctx, `INSERT INTO public.application_events
-		(user_id, application_id, event_type, note, evidence_id, proposal_id, supersedes_event_id)
-		VALUES ($1, $2, 'evidence_confirmed', $3, $4, $5, $6) RETURNING id::text`,
-		owner, applicationID, note, proposal.EvidenceID, proposal.ID, nullableText(supersedesEventID)).Scan(&eventID)
+		(user_id, application_id, event_type, note, evidence_id, proposal_id, supersedes_event_id, task_id)
+		VALUES ($1, $2, 'evidence_confirmed', $3, $4, $5, $6, $7) RETURNING id::text`,
+		owner, applicationID, note, proposal.EvidenceID, proposal.ID, nullableText(supersedesEventID), taskID).Scan(&eventID)
 	if err != nil {
 		return Proposal{}, err
 	}
@@ -902,6 +918,9 @@ func (s *PostgresStore) ApproveProposal(ctx context.Context, owner, id string) (
 		owner, proposal.EvidenceID, ReviewVerified, ReviewCaptured); err != nil {
 		return Proposal{}, err
 	}
+	if err := attachMatches(ctx, tx, &proposal); err != nil {
+		return Proposal{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return Proposal{}, err
 	}
@@ -910,9 +929,6 @@ func (s *PostgresStore) ApproveProposal(ctx context.Context, owner, id string) (
 	proposal.EventID = eventID
 	proposal.TaskID = taskID
 	proposal.DecidedAt = now.UTC().Format(time.RFC3339)
-	if err := loadMatches(ctx, s.DB, []Proposal{proposal}); err != nil {
-		return Proposal{}, err
-	}
 	return proposal, nil
 }
 
@@ -935,21 +951,33 @@ func (s *PostgresStore) applyReviewState(ctx context.Context, tx *sql.Tx, owner,
 		})
 		return task.ID, mapReviewTaskErr(err)
 	}
-	if proposal.EventType != EventReschedule && proposal.EventType != EventCancellation {
+	if !changesTask(proposal.EventType) {
 		return create()
 	}
 
-	taskID := ""
-	if proposal.SupersedesEventID != "" {
+	taskID := proposal.TaskID
+	if taskID == "" && proposal.SupersedesEventID != "" {
+		// Proposals stored before a target task was recorded name only the event.
 		var err error
-		taskID, err = linkedTaskForEvent(ctx, tx, owner, applicationID, proposal.SupersedesEventID)
-		if err != nil {
+		if taskID, err = linkedTaskForEvent(ctx, tx, owner, applicationID, proposal.SupersedesEventID); err != nil {
+			return "", err
+		}
+	}
+	var status string
+	if taskID != "" {
+		err := tx.QueryRowContext(ctx, `SELECT status FROM public.tasks
+			WHERE user_id = $1 AND id = $2 AND application_id = $3`, owner, taskID, applicationID).Scan(&status)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return "", err
 		}
 	}
 	if proposal.EventType == EventCancellation {
-		if taskID == "" {
+		if status == "" {
 			return "", ErrInvalidReview
+		}
+		if status != tasks.StatusOpen {
+			// Finished work stays finished; the event still records the update.
+			return taskID, nil
 		}
 		cancelled := tasks.StatusCancelled
 		if _, err := s.Tasks.PatchInTx(ctx, tx, owner, taskID, tasks.PatchInput{Status: &cancelled}); err != nil {
@@ -957,21 +985,22 @@ func (s *PostgresStore) applyReviewState(ctx context.Context, tx *sql.Tx, owner,
 		}
 		return taskID, nil
 	}
-	if taskID != "" {
-		// A reschedule with no explicit new date must not silently clear the
-		// existing deadline and its reminders. The reviewer has to edit first.
-		if proposal.Deadline.Precision == tasks.PrecisionNone {
-			return "", ErrInvalidReview
-		}
-		_, err := s.Tasks.PatchInTx(ctx, tx, owner, taskID, deadlinePatch(proposal.Deadline))
-		if errors.Is(err, tasks.ErrNotFound) {
-			// The task disappeared in the same transaction: a new task is safer
-			// than losing the confirmed deadline entirely.
-			return create()
-		}
-		return taskID, mapReviewTaskErr(err)
+	if status == "" {
+		return create()
 	}
-	return create()
+	// A reschedule with no explicit new date must not silently clear the
+	// existing deadline and its reminders. The reviewer has to edit first.
+	if proposal.Deadline.Precision == tasks.PrecisionNone {
+		return "", ErrInvalidReview
+	}
+	patch := deadlinePatch(proposal.Deadline)
+	if status != tasks.StatusOpen {
+		// A new date on a finished task would stay hidden and never remind.
+		open := tasks.StatusOpen
+		patch.Status = &open
+	}
+	_, err := s.Tasks.PatchInTx(ctx, tx, owner, taskID, patch)
+	return taskID, mapReviewTaskErr(err)
 }
 
 func deadlinePatch(deadline Deadline) tasks.PatchInput {
@@ -988,31 +1017,17 @@ func deadlinePatch(deadline Deadline) tasks.PatchInput {
 	return patch
 }
 
-// linkedTaskForEvent finds the task a confirmed event created, and verifies it
-// still belongs to this owner and application. A missing link is not an error:
-// the caller may create a new task, but a cancellation then fails closed.
+// linkedTaskForEvent finds the task a confirmed event changed, if it still
+// belongs to this owner and application. A missing link is not an error.
 func linkedTaskForEvent(ctx context.Context, tx *sql.Tx, owner, applicationID, eventID string) (string, error) {
 	var taskID string
-	err := tx.QueryRowContext(ctx, `SELECT p.task_id::text FROM public.intake_proposals p
-		WHERE p.user_id = $1 AND p.event_id = $2 AND p.status = '`+ProposalApproved+`'
-		  AND p.task_id IS NOT NULL
-		ORDER BY p.decided_at DESC NULLS LAST, p.id DESC LIMIT 1`, owner, eventID).Scan(&taskID)
+	err := tx.QueryRowContext(ctx, `SELECT t.id::text FROM public.application_events e
+		JOIN public.tasks t ON t.id = e.task_id AND t.user_id = e.user_id AND t.application_id = e.application_id
+		WHERE e.user_id = $1 AND e.id = $2 AND e.application_id = $3`, owner, eventID, applicationID).Scan(&taskID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
-	if err != nil {
-		return "", err
-	}
-	var owned int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM public.tasks
-		WHERE user_id = $1 AND id = $2 AND application_id = $3`, owner, taskID, applicationID).Scan(&owned)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return taskID, nil
+	return taskID, err
 }
 
 func mapReviewTaskErr(err error) error {
@@ -1071,7 +1086,7 @@ func (s *PostgresStore) DismissProposal(ctx context.Context, owner, id string) (
 		return Proposal{}, err
 	}
 	defer tx.Rollback()
-	if err := lockOwnerInTx(ctx, tx, owner); err != nil {
+	if err := applications.LockOwner(ctx, tx, owner); err != nil {
 		return Proposal{}, err
 	}
 	proposal, err := loadProposal(ctx, tx, owner, id)
@@ -1087,6 +1102,9 @@ func (s *PostgresStore) DismissProposal(ctx context.Context, owner, id string) (
 	if _, err := tx.ExecContext(ctx, `UPDATE public.intake_evidence
 		SET review_status = $3 WHERE user_id = $1 AND id = $2 AND review_status = $4`,
 		owner, proposal.EvidenceID, ReviewDismissed, ReviewCaptured); err != nil {
+		return Proposal{}, err
+	}
+	if err := attachMatches(ctx, tx, &proposal); err != nil {
 		return Proposal{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1106,7 +1124,7 @@ func ExportProposals(ctx context.Context, tx *sql.Tx, owners []string) ([]Propos
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT `+proposalColumns+` FROM public.intake_proposals p
 		JOIN public.intake_evidence e ON e.id = p.evidence_id AND e.user_id = p.user_id
-		WHERE p.user_id = ANY($1::text[]) ORDER BY p.created_at, p.id`, owners)
+		WHERE p.user_id = ANY($1::text[]) AND e.retention_until > now() ORDER BY p.created_at, p.id`, owners)
 	if err != nil {
 		return nil, err
 	}

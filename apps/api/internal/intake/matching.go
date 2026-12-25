@@ -112,7 +112,19 @@ var dateLayouts = []string{
 // BuildDraft derives one proposal from evidence and the owner's applications.
 // It is pure: the same inputs always produce the same draft.
 func BuildDraft(evidence Evidence, candidates []Candidate) Draft {
-	text := strings.ToLower(strings.TrimSpace(evidence.Subject + "\n" + newestMessageText(evidence.Excerpt)))
+	body := newestMessageText(evidence.Excerpt)
+	if note, from, forwarded := forwardedMessage(evidence.Subject, evidence.Excerpt); forwarded != "" {
+		body = note
+		if detectEvent(strings.ToLower(note)) == EventUpdate && len(explicitDates(note)) == 0 {
+			// The user forwarded someone else's message and added nothing that
+			// describes an update, so the forwarded message is the evidence.
+			body = strings.TrimSpace(note + "\n" + forwarded)
+			if from != "" {
+				evidence.FromAddress = from
+			}
+		}
+	}
+	text := strings.ToLower(strings.TrimSpace(evidence.Subject + "\n" + body))
 	// Bulk-mail footers are trust markers, so they are checked on the full
 	// message; the wording of the newest message alone is not enough for them.
 	// A host that embeds a candidate's own domain, or carries a candidate's
@@ -120,13 +132,14 @@ func BuildDraft(evidence Evidence, candidates []Candidate) Draft {
 	// marker: the claimed company and the sender/link domain disagree.
 	untrusted := isUntrustedMail(evidence, text) || hasBulkFooter(strings.ToLower(evidence.Subject+"\n"+evidence.Excerpt)) ||
 		isApplicationSolicitation(text) || hasLookalikeDomain(evidence, text, candidates)
+	facts := factsOf(evidence, text)
 	matches := make([]Match, 0, len(candidates))
 	byID := make(map[string]Candidate, len(candidates))
 	for _, candidate := range candidates {
 		byID[candidate.ID] = candidate
 	}
 	for _, candidate := range candidates {
-		signals := signalsFor(evidence, text, candidate, untrusted)
+		signals := signalsFor(facts, candidate, untrusted)
 		if len(signals) == 0 {
 			continue
 		}
@@ -173,7 +186,7 @@ func BuildDraft(evidence Evidence, candidates []Candidate) Draft {
 	switch {
 	case len(matches) == 0:
 		draft.Kind, draft.Confidence = KindNew, ConfidenceNone
-		draft.Reason = "No owner-scoped application shared a requisition ID, job URL, company, title, application email or a date near the capture. Supply a company and role before a saved application can be created."
+		draft.Reason = "No owner-scoped application shared a requisition ID, job URL, company, title or application email. Supply a company and role before a saved application can be created."
 	case len(matches) == 1 && !untrusted && (strongCount(matches[0].Signals) > 0 || roleDisambiguates(matches[0], candidates, byID)):
 		draft.Kind, draft.Confidence = KindMatch, ConfidenceHigh
 		draft.Reason = "One owner-scoped application matched an exact signal: " + describe(matches[0].Signals) + "."
@@ -217,45 +230,56 @@ func strongCount(signals []Signal) int {
 	return count
 }
 
-func signalsFor(evidence Evidence, text string, candidate Candidate, untrusted bool) []Signal {
-	signals := []Signal{}
-	if id := strings.TrimSpace(candidate.JobID); !untrusted && len(id) >= 3 && containsIdentifier(text, id) {
-		signals = append(signals, Signal{Name: SignalRequisition, Detail: truncateBytes(id, 120)})
-	}
-	normalizedEvidenceURLs := map[string]bool{}
+// evidenceFacts holds what the matcher reads from the message, parsed once and
+// compared with every candidate.
+type evidenceFacts struct {
+	text    string
+	urls    map[string]bool
+	domains map[string]bool
+	date    time.Time
+	hasDate bool
+}
+
+func factsOf(evidence Evidence, text string) evidenceFacts {
+	facts := evidenceFacts{text: text, urls: map[string]bool{}, domains: evidenceDomains(evidence, text)}
 	for _, raw := range urlPattern.FindAllString(text, -1) {
 		// Sentence punctuation after a link in free text is not part of it; a
 		// stored application URL is compared exactly as saved.
 		if normalized := normalizeJobURL(strings.TrimRight(raw, ".,;:!?")); normalized != "" {
-			normalizedEvidenceURLs[normalized] = true
+			facts.urls[normalized] = true
 		}
 	}
-	if !untrusted {
-		if normalized := normalizeJobURL(candidate.URL); normalized != "" && normalizedEvidenceURLs[normalized] {
+	facts.date, facts.hasDate = evidenceDateOf(evidence)
+	return facts
+}
+
+func signalsFor(facts evidenceFacts, candidate Candidate, untrusted bool) []Signal {
+	signals := []Signal{}
+	if id := strings.TrimSpace(candidate.JobID); !untrusted && len(id) >= 3 && containsIdentifier(facts.text, id) {
+		signals = append(signals, Signal{Name: SignalRequisition, Detail: truncateBytes(id, 120)})
+	}
+	if !untrusted && len(facts.urls) > 0 {
+		if normalized := normalizeJobURL(candidate.URL); normalized != "" && facts.urls[normalized] {
 			signals = append(signals, Signal{Name: SignalJobURL, Detail: truncateBytes(normalized, 120)})
 		}
 	}
-
-	domains := evidenceDomains(evidence, text)
-	for domain := range domains {
-		candidateHost := urlHost(candidate.URL)
-		if candidateHost != "" && candidateHost == domain {
-			signals = append(signals, Signal{Name: SignalCompanyDomain, Detail: truncateBytes(domain, 120)})
-			break
-		}
+	if host := urlHost(candidate.URL); host != "" && facts.domains[host] {
+		signals = append(signals, Signal{Name: SignalCompanyDomain, Detail: truncateBytes(host, 120)})
 	}
-	if company := strings.TrimSpace(candidate.Company); len(company) >= 4 && containsFold(text, company) {
+	if company := strings.TrimSpace(candidate.Company); len(company) >= 4 && containsFold(facts.text, company) {
 		signals = append(signals, Signal{Name: SignalCompanyName, Detail: truncateBytes(company, 120)})
 	}
-	if role := strings.TrimSpace(candidate.Role); len(role) >= 4 && containsFold(text, role) {
+	if role := strings.TrimSpace(candidate.Role); len(role) >= 4 && containsFold(facts.text, role) {
 		signals = append(signals, Signal{Name: SignalTitle, Detail: truncateBytes(role, 120)})
 	}
-	if email := strings.TrimSpace(candidate.ApplicationEmail); len(email) >= 5 && containsFold(text, email) {
+	if email := strings.TrimSpace(candidate.ApplicationEmail); len(email) >= 5 && containsFold(facts.text, email) {
 		signals = append(signals, Signal{Name: SignalApplicationEmail, Detail: truncateBytes(email, 120)})
 	}
-	if evidenceDate, ok := evidenceDateOf(evidence); ok {
+	// A nearby date supports another signal but is never one by itself: every
+	// recent application would otherwise look like a match for any email.
+	if facts.hasDate && len(signals) > 0 {
 		if applied, err := time.Parse("2006-01-02", candidate.AppliedOn); err == nil {
-			days := evidenceDate.Sub(applied).Hours() / 24
+			days := facts.date.Sub(applied).Hours() / 24
 			if days < 0 {
 				days = -days
 			}
@@ -458,17 +482,21 @@ var eventRules = []struct {
 }{
 	{EventReschedule, []string{
 		"reschedul", "rebook", "postpon", "push back", "another slot", "move my interview", "move the interview", "move the call", "move the panel", "move it to", "shift our interview", "shift the interview", "interview moved", "panel moved", "call moved", "interview was moved", "interview was rescheduled", "moved from", "shifted from",
-		"reprogram", "posponer", "cambiar la fecha", "mover la entrevista", "reagendar", "adiar", "déplac", "deplac", "reporter", "décaler", "decaler", "verschieb", "verschob", "verleg", "neu termin", "改期", "改到", "改时间",
+		"reprogram", "posponer", "cambiar la fecha", "mover la entrevista", "reagendar", "adiar", "déplac", "deplac", "reporter l", "reporter not", "reporter vot", "reporter cet", "reporter à", "reporter au", "décaler", "decaler", "verschieb", "verschob", "verleg", "neu termin", "改期", "改到", "改时间",
 	}},
 	{EventCancellation, []string{"cancel", "annuler", "anular", "absagen", "abgesagt", "取消"}},
 	{EventRejection, []string{
 		"reject", "not moving forward", "not be moving forward", "not proceeding", "not be proceeding", "will not continue", "not be continuing", "no avanzaremos", "no continuaremos", "no podemos continuar", "ne pas donner suite", "ne donnerons pas suite", "refus", "nicht weiter", "nicht fortsetzen", "nicht fortgeführt", "不会继续推进", "不再继续", "很遗憾地通知",
 	}},
-	{EventOffer, []string{"offer", "oferta", "offre", "angebot", "录用"}},
+	{EventOffer, []string{"offer", "offered", "oferta", "offre", "angebot", "录用"}},
 	{EventInterview, []string{
-		"interview", "slot", "meeting", "call", "screen", "entrevista", "llamada", "reunión", "reunion", "entretien", "appel", "réunion", "gespräch", "gespraech", "vorstellungsgespräch", "vorstellungsgespraech", "面试", "面谈",
+		"interview", "slot", "meeting", "call", "calls", "screen", "entrevista", "llamada", "reunión", "reunion", "entretien", "appel", "réunion", "gespräch", "gespraech", "vorstellungsgespräch", "vorstellungsgespraech", "面试", "面谈",
 	}},
 }
+
+// wholeWords are event words that also occur inside unrelated ones, such as
+// "call" in "locally" or "offer" in "offerings".
+var wholeWords = map[string]bool{"call": true, "calls": true, "slot": true, "offer": true, "offered": true, "offre": true, "appel": true}
 
 func detectEvent(text string) string {
 	if hasRescheduleEvidence(text) {
@@ -482,7 +510,7 @@ func detectEvent(text string) string {
 			continue
 		}
 		for _, word := range rule.words {
-			if strings.Contains(text, word) {
+			if wholeWords[word] && containsIdentifier(text, word) || !wholeWords[word] && strings.Contains(text, word) {
 				return rule.event
 			}
 		}
@@ -505,7 +533,7 @@ func hasPanelEvent(text string) bool {
 func hasRescheduleEvidence(text string) bool {
 	if hasAnyPhrase(text, []string{
 		"reschedul", "rebook", "postpon", "push back", "another slot", "move my interview", "move the interview", "move the call", "move the panel", "move it to", "shift our interview", "shift the interview",
-		"reprogram", "posponer", "cambiar la fecha", "mover la entrevista", "reagendar", "adiar", "déplac", "deplac", "reporter", "décaler", "decaler", "verschieb", "verschob", "verleg", "neu termin", "改期", "改到", "改时间",
+		"reprogram", "posponer", "cambiar la fecha", "mover la entrevista", "reagendar", "adiar", "déplac", "deplac", "reporter l", "reporter not", "reporter vot", "reporter cet", "reporter à", "reporter au", "décaler", "decaler", "verschieb", "verschob", "verleg", "neu termin", "改期", "改到", "改时间",
 	}) {
 		return true
 	}
@@ -513,6 +541,59 @@ func hasRescheduleEvidence(text string) bool {
 		return false
 	}
 	return hasAnyPhrase(text, []string{"moved from", "moved to", "was moved", "shifted from", "shifted to", "was shifted", "changed from", "changed to", "verschoben auf", "verschoben vom", "改到"})
+}
+
+var (
+	forwardMarker  = regexp.MustCompile(`(?im)^[ \t>*_-]*(?:begin )?forwarded (?:message|email)\b.*$`)
+	forwardSubject = regexp.MustCompile(`(?i)^\s*(?:fwd?|wg|tr|rv|enc)\s*:`)
+	quotedSender   = regexp.MustCompile(`(?im)^[*_ ]*(?:from|de|von)[*_ ]*:(.*)$`)
+	quotedHeader   = regexp.MustCompile(`(?i)^[*_ ]*(?:date|sent|fecha|enviado|envoyé|gesendet|datum|to|para|à|an|cc|subject|asunto|objet|betreff|reply-to)[*_ ]*:`)
+	emailAddress   = regexp.MustCompile(`[^\s<>"'()\[\]:;,]+@[^\s<>"'()\[\]:;,]+`)
+)
+
+// forwardedMessage splits a message the user forwarded by hand into the note
+// above it, the original sender and the original's newest text. Its quoted header block is dropped so the original send
+// date is never read as a deadline. A reply's quoted history is not a forward:
+// without an explicit marker the subject must carry a forward prefix.
+func forwardedMessage(subject, excerpt string) (note, from, body string) {
+	text := normalizeNewlines(excerpt)
+	marker := forwardMarker.FindStringIndex(text)
+	if marker != nil {
+		note, text = text[:marker[0]], text[marker[1]:]
+	} else if !forwardSubject.MatchString(subject) {
+		return "", "", ""
+	}
+	header := quotedSender.FindStringSubmatchIndex(text)
+	if header == nil {
+		if marker == nil {
+			return "", "", ""
+		}
+		return newestMessageText(note), "", newestMessageText(text)
+	}
+	if marker == nil {
+		note = text[:header[0]]
+	}
+	from = senderAddress(text[header[2]:header[3]])
+	lines := strings.Split(text[header[1]:], "\n")
+	for len(lines) > 0 && (strings.TrimSpace(lines[0]) == "" || quotedHeader.MatchString(lines[0])) {
+		lines = lines[1:]
+	}
+	return newestMessageText(note), from, newestMessageText(strings.Join(lines, "\n"))
+}
+
+// senderAddress reduces a quoted From line to its address. Two different
+// addresses are a spoofing marker, so the raw value is kept for that check.
+func senderAddress(value string) string {
+	found := emailAddress.FindAllString(value, -1)
+	for _, address := range found {
+		if !strings.EqualFold(address, found[0]) {
+			return strings.TrimSpace(value)
+		}
+	}
+	if len(found) == 0 {
+		return ""
+	}
+	return found[0]
 }
 
 func newestMessageText(text string) string {
@@ -864,7 +945,7 @@ func hasRescheduleDateTransition(between string) bool {
 
 func hasNewRescheduleDateMarker(before string) bool {
 	return hasAnyPhrase(before, []string{
-		"reschedule for", "rescheduled for", "rebook for", "rebooked for", "move it to", "move the interview to", "moved to", "shifted to", "postponed to", "new date is", "new date will be", "reprogram", "reagendar", "cambiar la fecha", "déplac", "deplac", "reporter", "verschieb", "verschob", "au ", "nouvelle date", "nouveau rendez-vous", "verschoben auf", "neuer termin am", "nuevo horario para", "nueva fecha para",
+		"reschedule for", "rescheduled for", "rebook for", "rebooked for", "move it to", "move the interview to", "moved to", "shifted to", "postponed to", "new date is", "new date will be", "reprogram", "reagendar", "cambiar la fecha", "déplac", "deplac", "reporter l", "reporter not", "reporter vot", "reporter cet", "reporter à", "reporter au", "verschieb", "verschob", "au ", "nouvelle date", "nouveau rendez-vous", "verschoben auf", "neuer termin am", "nuevo horario para", "nueva fecha para",
 	})
 }
 

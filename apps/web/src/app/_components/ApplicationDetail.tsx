@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import Link from "next/link";
 import { SignOutButton, useSession } from "@clerk/nextjs";
 import {
-  STAGE_CHOICES, createTask, getApplication, listEvents, listTasksByApplication,
+  STAGE_CHOICES, createTask, fetchAllPages, getApplication, isWebURL, listEvents, listTasksByApplication,
   listEmailIdentities, patchApplication, stageLabel, toCategory,
   type Application, type ApplicationEvent, type ApplicationPatch, type EmailIdentity, type Task, type TaskInput,
 } from "@/lib/api";
@@ -17,32 +17,6 @@ import { ContactsPanel } from "./ContactsPanel";
 import { TailoringPanel } from "./TailoringPanel";
 
 type Session = NonNullable<ReturnType<typeof useSession>["session"]>;
-
-type CursorPage<T> = { items: T[]; next_cursor: string | null };
-// shortcut: cap detail fetches at 100 pages; increase if legitimate records exceed it.
-const MAX_DETAIL_PAGES = 100;
-
-async function fetchAllPages<T>(fetchPage: (cursor: string | null) => Promise<CursorPage<T>>): Promise<T[]> {
-  const collected: T[] = [];
-  const seenCursors = new Set<string>();
-  let cursor: string | null = null;
-  let pageCount = 0;
-  while (true) {
-    const result = await fetchPage(cursor);
-    pageCount += 1;
-    collected.push(...result.items);
-    const next = result.next_cursor;
-    if (!next) return collected;
-    if (pageCount >= MAX_DETAIL_PAGES) {
-      throw new Error(`The record could not be read completely: the API exceeded the ${MAX_DETAIL_PAGES}-page limit.`);
-    }
-    if (seenCursors.has(next)) {
-      throw new Error("The record could not be read completely: the API returned a repeated page cursor.");
-    }
-    seenCursors.add(next);
-    cursor = next;
-  }
-}
 
 function messageFrom(error: unknown) {
   return error instanceof Error ? error.message : "Something went wrong. Please try again.";
@@ -122,11 +96,12 @@ function ApplicationDetailView({ id, session }: { id: string; session: Session }
     return () => { cancelled = true; };
   }, [session]);
 
-  async function sessionToken(): Promise<string> {
+  // Stable identity: the contacts and tailoring panels list it as an effect dependency.
+  const sessionToken = useCallback(async (): Promise<string> => {
     const token = await session?.getToken();
     if (!token) throw new Error("Your session is unavailable. Please sign in again.");
     return token;
-  }
+  }, [session]);
 
   // Loads the record, its stage history (newest first) and every linked task.
   useEffect(() => {
@@ -183,6 +158,11 @@ function ApplicationDetailView({ id, session }: { id: string; session: Session }
       // Re-selecting the saved stage is not a change; write nothing.
       setStageDraft(status);
       setStageNote("");
+      return;
+    }
+    // The API limits the note by bytes, which maxLength does not count.
+    if (new TextEncoder().encode(note).length > 500) {
+      setError("This note is too long. Shorten it and try again.");
       return;
     }
     setSaving(true);
@@ -352,7 +332,7 @@ function ApplicationDetailView({ id, session }: { id: string; session: Session }
                   Applied with: {application.application_email} ({applicationEmailStatus(application.application_email, emailIdentities)})
                 </p>
               )}
-              {application.url && (
+              {isWebURL(application.url) && (
                 <p className="detail-meta">
                   <a className="application-link" href={application.url} target="_blank" rel="noreferrer noopener">Job posting</a>
                 </p>
@@ -404,6 +384,7 @@ function ApplicationDetailView({ id, session }: { id: string; session: Session }
                 </>
               )}
               <TaskForm
+                key={application.id}
                 application={application}
                 task={null}
                 applications={[application]}

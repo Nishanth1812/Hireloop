@@ -66,9 +66,14 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
   const canGenerate = !!provider?.available && !!operation?.enabled && !!estimate && !!snapshotId &&
     !!budget && budget.spent_units + estimatedCost <= budget.limit_units;
 
-  async function run(action: (token: string) => Promise<unknown>, success: string) {
+  async function refreshRequests(token: string) {
+    setRequests((await listTailoringRequests(token, applicationId)).items);
+  }
+
+  // refresh reads back only what the action can have changed.
+  async function run(action: (token: string) => Promise<unknown>, success: string, refresh?: (token: string) => Promise<unknown>) {
     setBusy(true); setError(""); setNotice("");
-    try { await action(await getToken()); await reload(); setNotice(success); }
+    try { const token = await getToken(); await action(token); await refresh?.(token); setNotice(success); }
     catch (caught) { setError(caught instanceof Error ? caught.message : "The request could not be completed."); }
     finally { setBusy(false); }
   }
@@ -108,11 +113,20 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
       return;
     }
     const estimateId = estimate.estimate_id;
-    await run(async (token) => { const result = await generateTailoring(token, estimateId, applicationId, snapshotId); setEstimate(null); setRequests((current) => [result, ...current]); }, "Suggestions generated. Review each one and choose an action.");
+    await run(
+      async (token) => { const result = await generateTailoring(token, estimateId, applicationId, snapshotId); setEstimate(null); setRequests((current) => [result, ...current]); },
+      "Suggestions generated. Review each one and choose an action.",
+      async (token) => { await Promise.all([refreshRequests(token), getAIBudget(token).then(setBudget)]); },
+    );
+  }
+
+  function decide(id: string, decision: "accepted" | "rejected" | "edited", success: string, text?: string) {
+    void run((token) => decideTailoringSuggestion(token, id, decision, text), success, refreshRequests);
   }
 
   async function saveVersion(requestId: string) {
-    await run((token) => createTailoredVersion(token, requestId), "Tailored version saved. It is separate from your master résumé.");
+    await run((token) => createTailoredVersion(token, requestId), "Tailored version saved. It is separate from your master résumé.",
+      async (token) => setVersions((await listTailoredVersions(token, applicationId)).items));
   }
 
   async function download(version: TailoredVersion, format: "markdown" | "pdf") {
@@ -122,7 +136,9 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
         ? await downloadTailoredPDF(await getToken(), version.id)
         : await downloadTailoredMarkdown(await getToken(), version.id);
       const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a"); anchor.href = url; anchor.download = `tailored-resume.${format === "pdf" ? "pdf" : "md"}`; anchor.click(); URL.revokeObjectURL(url);
+      const anchor = document.createElement("a"); anchor.href = url; anchor.download = `tailored-resume.${format === "pdf" ? "pdf" : "md"}`; anchor.click();
+      // Revoking right after the click can cancel the download.
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (caught) { setError(caught instanceof Error ? caught.message : "The export could not be downloaded."); }
   }
 
@@ -137,7 +153,10 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
     {provider?.available && <>
       <h3>Provider consent and monthly budget</h3>
       <p>{provider.id} · {provider.model}</p>
-      <label><input type="checkbox" checked={operation?.enabled ?? false} disabled={busy} onChange={(event) => void run((token) => setTailoringConsent(token, provider.id, "tailor_resume", event.target.checked), event.target.checked ? "Provider consent enabled." : "Provider consent disabled.")} /> Allow this provider to tailor my résumé for this operation</label>
+      <label><input type="checkbox" checked={operation?.enabled ?? false} disabled={busy} onChange={(event) => void run((token) => setTailoringConsent(token, provider.id, "tailor_resume", event.target.checked), event.target.checked ? "Provider consent enabled." : "Provider consent disabled.", async (token) => {
+        const next = await getTailoringProviders(token);
+        setProvider(next.providers.find((item) => item.operations.some((entry) => entry.operation === "tailor_resume")) ?? null);
+      })} /> Allow this provider to tailor my résumé for this operation</label>
       <p className="muted">Consent is saved for this provider and operation. The estimate is still required for every generation.</p>
       <form onSubmit={(event) => { event.preventDefault(); const limit = Number(budgetDraft); if (Number.isSafeInteger(limit) && limit >= 0) void run(async (token) => { const next = await setAIBudget(token, budget?.month ?? "", limit); setBudget(next); }, "Monthly budget saved."); else setError("Enter a non-negative whole number of provider units."); }}>
         <label htmlFor="tailoring-budget">Monthly budget (provider units)</label>
@@ -183,13 +202,14 @@ export function TailoringPanel({ applicationId, getToken }: { applicationId: str
           <label htmlFor={`suggestion-edit-${item.id}`}>Edit suggested text before accepting (optional)</label>
           <textarea id={`suggestion-edit-${item.id}`} rows={3} value={edits[item.id] ?? item.suggestion.proposed} onChange={(event) => setEdits((current) => ({ ...current, [item.id]: event.target.value }))} />
           <div className="resume-actions">
-            <button className="button primary" disabled={busy} onClick={() => void run((token) => decideTailoringSuggestion(token, item.id, "accepted"), "Suggestion accepted.")}>Accept</button>
-            <button className="button quiet" disabled={busy} onClick={() => void run((token) => decideTailoringSuggestion(token, item.id, "edited", edits[item.id] ?? item.suggestion.proposed), "Edited suggestion saved.")}>Save edit</button>
-            <button className="button quiet" disabled={busy} onClick={() => void run((token) => decideTailoringSuggestion(token, item.id, "rejected"), "Suggestion rejected.")}>Reject</button>
+            <button className="button primary" disabled={busy} onClick={() => decide(item.id, "accepted", "Suggestion accepted.")}>Accept</button>
+            <button className="button quiet" disabled={busy} onClick={() => decide(item.id, "edited", "Edited suggestion saved.", edits[item.id] ?? item.suggestion.proposed)}>Save edit</button>
+            <button className="button quiet" disabled={busy} onClick={() => decide(item.id, "rejected", "Suggestion rejected.")}>Reject</button>
           </div>
         </>}
       </article>)}
-      {request.suggestions.length > 0 && request.suggestions.every((item) => !!item.decision) && <button className="button primary" disabled={busy} onClick={() => void saveVersion(request.id)}>Save tailored version</button>}
+      {request.suggestions.every((item) => !!item.decision) && request.suggestions.some((item) => item.decision?.decision !== "rejected") &&
+        !versions.some((version) => version.request_id === request.id) && <button className="button primary" disabled={busy} onClick={() => void saveVersion(request.id)}>Save tailored version</button>}
     </section>)}
 
     <h3>Saved tailored versions</h3>

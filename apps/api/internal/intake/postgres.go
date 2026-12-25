@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"hireloop/api/internal/applications"
 	"hireloop/api/internal/tasks"
 )
 
@@ -67,7 +68,14 @@ func (s *PostgresStore) Create(ctx context.Context, owner string, in Input) (Evi
 		return Evidence{}, err
 	}
 	defer tx.Rollback()
-	if err := lockOwnerInTx(ctx, tx, owner); err != nil {
+	if err := applications.LockOwner(ctx, tx, owner); err != nil {
+		return Evidence{}, err
+	}
+
+	// An expired capture waiting for the hourly cleanup must not swallow a new
+	// one: it can no longer be reviewed, so a repeat would never be accepted.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM public.intake_evidence
+		WHERE user_id = $1 AND dedupe_key = $2 AND retention_until <= now()`, owner, key); err != nil {
 		return Evidence{}, err
 	}
 

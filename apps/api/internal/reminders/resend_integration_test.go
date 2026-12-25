@@ -399,3 +399,203 @@ func TestWebhookEventsRespectOwner(t *testing.T) {
 		t.Fatalf("job = %+v, %v", job, err)
 	}
 }
+
+func TestAcceptedThenFailedWebhookResendsWithNewVersionAndExhaustsAtLimit(t *testing.T) {
+	store, db, owner := openStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	trueDeadline := time.Now().Add(48 * time.Hour)
+	taskID := seedInstantTask(ctx, t, db, owner, trueDeadline)
+	if err := store.Schedule(ctx, db, owner, taskID, trueDeadline); err != nil {
+		t.Fatal(err)
+	}
+	jobID := jobIDForTaskTiming(ctx, t, db, taskID, Timing2hBefore)
+	past := time.Now().Add(-time.Hour)
+	setJobDueAt(ctx, t, db, jobID, past)
+
+	sender := &captureSender{queue: []captureSenderEntry{
+		{result: resend.Result{Status: resend.StatusAccepted, MessageID: "email-v1-fail"}},
+		{result: resend.Result{Status: resend.StatusAccepted, MessageID: "email-v2-ok"}},
+	}}
+	dispatcher := NewResendDispatcher(store, sender, "hireloop@example.com",
+		func(_ context.Context, _ string) (string, error) { return "student@example.com", nil })
+	w := NewWorker(store, Config{Dispatcher: dispatcher, Scope: []string{owner}, BatchSize: 5})
+
+	// First send accepted at v1.
+	if _, err := w.poll(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+	job, err := store.Get(ctx, owner, jobID)
+	if err != nil || job.DeliveryState != StateAccepted || job.DeliveryVersion != 1 || job.ProviderEmailID != "email-v1-fail" {
+		t.Fatalf("after first dispatch = %+v, %v", job, err)
+	}
+
+	// Resend reports email.failed after acceptance: job must move to failed,
+	// bump delivery_version, clear live provider mapping, and schedule retry.
+	trFail, ok := TransitionForEvent(resend.EventFailed)
+	if !ok {
+		t.Fatal("missing failed transition")
+	}
+	applied, err := store.RecordWebhookEvent(ctx, "evt-af-1", "email-v1-fail", string(resend.EventFailed), trFail)
+	if err != nil || !applied {
+		t.Fatalf("email.failed after accepted = %v, %v", applied, err)
+	}
+	job, err = store.Get(ctx, owner, jobID)
+	if err != nil || job.DeliveryState != StateFailed || job.DeliveryVersion != 2 || job.ProviderEmailID != "" || job.RetryCount != 1 || job.RetryAt == nil {
+		t.Fatalf("after email.failed = %+v, %v", job, err)
+	}
+
+	// Duplicate or late webhooks for the failed v1 email must not disturb v2.
+	if applied, err := store.RecordWebhookEvent(ctx, "evt-af-1-dup", "email-v1-fail", string(resend.EventFailed), trFail); err != nil || applied {
+		t.Fatalf("duplicate v1 failed = %v, %v", applied, err)
+	}
+	if applied, err := store.RecordWebhookEvent(ctx, "evt-af-1-sent", "email-v1-fail", string(resend.EventSent), Transition{State: StateAccepted}); err != nil || applied {
+		t.Fatalf("late v1 sent = %v, %v", applied, err)
+	}
+
+	// Make retry due and poll again: must send with new idempotency key v2.
+	if _, err := db.ExecContext(ctx, `UPDATE reminder_jobs SET retry_at = $1 WHERE id = $2`, time.Now().Add(-time.Second), jobID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.poll(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+	if sender.calls() != 2 {
+		t.Fatalf("sender calls = %d, want 2", sender.calls())
+	}
+	if sender.keys[0] != fmt.Sprintf("job:%s:v1", jobID) || sender.keys[1] != fmt.Sprintf("job:%s:v2", jobID) {
+		t.Fatalf("idempotency keys = %v, want v1 then v2", sender.keys)
+	}
+	job, err = store.Get(ctx, owner, jobID)
+	if err != nil || job.DeliveryState != StateAccepted || job.DeliveryVersion != 2 || job.ProviderEmailID != "email-v2-ok" {
+		t.Fatalf("after v2 resend = %+v, %v", job, err)
+	}
+
+	// Confirm delivery on v2; a subsequent late failure must never overwrite delivered.
+	if applied, err := store.RecordWebhookEvent(ctx, "evt-af-2-del", "email-v2-ok", string(resend.EventDelivered), Transition{State: StateDelivered}); err != nil || !applied {
+		t.Fatalf("v2 delivered = %v, %v", applied, err)
+	}
+	if applied, err := store.RecordWebhookEvent(ctx, "evt-af-2-late-fail", "email-v2-ok", string(resend.EventFailed), trFail); err != nil || applied {
+		t.Fatalf("late fail after delivered = %v, %v", applied, err)
+	}
+	job, err = store.Get(ctx, owner, jobID)
+	if err != nil || job.DeliveryState != StateDelivered || job.DeliveryVersion != 2 {
+		t.Fatalf("after late fail on delivered = %+v, %v", job, err)
+	}
+
+	// Attempts exhausted on accepted -> email.failed transitions to exhausted (terminal).
+	task2 := seedInstantTask(ctx, t, db, owner, trueDeadline)
+	if err := store.Schedule(ctx, db, owner, task2, trueDeadline); err != nil {
+		t.Fatal(err)
+	}
+	jobID2 := jobIDForTaskTiming(ctx, t, db, task2, Timing2hBefore)
+	if err := store.SetProviderEmailID(ctx, jobID2, 1, "email-exhaust-limit"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE reminder_jobs SET delivery_state = 'accepted', retry_count = $1 WHERE id = $2`, 5, jobID2); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := store.RecordWebhookEvent(ctx, "evt-af-exhaust", "email-exhaust-limit", string(resend.EventFailed), trFail); err != nil || !applied {
+		t.Fatalf("failed at retry limit = %v, %v", applied, err)
+	}
+	job2, err := store.Get(ctx, owner, jobID2)
+	if err != nil || job2.DeliveryState != StateExhausted || job2.RetryAt != nil || job2.DeliveryVersion != 1 {
+		t.Fatalf("exhausted job = %+v, %v", job2, err)
+	}
+}
+
+func TestAcceptedThenSuppressedWebhookIsTerminal(t *testing.T) {
+	store, db, owner := openStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	trueDeadline := time.Now().Add(48 * time.Hour)
+	taskID := seedInstantTask(ctx, t, db, owner, trueDeadline)
+	if err := store.Schedule(ctx, db, owner, taskID, trueDeadline); err != nil {
+		t.Fatal(err)
+	}
+	jobID := jobIDForTaskTiming(ctx, t, db, taskID, Timing2hBefore)
+	if err := store.SetProviderEmailID(ctx, jobID, 1, "email-sup-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE reminder_jobs SET delivery_state = 'accepted' WHERE id = $1`, jobID); err != nil {
+		t.Fatal(err)
+	}
+
+	trSup, ok := TransitionForEvent(resend.EventSuppressed)
+	if !ok {
+		t.Fatal("missing suppressed transition")
+	}
+	if applied, err := store.RecordWebhookEvent(ctx, "evt-sup-1", "email-sup-1", string(resend.EventSuppressed), trSup); err != nil || !applied {
+		t.Fatalf("suppressed after accepted = %v, %v", applied, err)
+	}
+	job, err := store.Get(ctx, owner, jobID)
+	if err != nil || job.DeliveryState != StateSuppressed || job.ProviderEmailID != "" {
+		t.Fatalf("job after suppressed = %+v, %v", job, err)
+	}
+	// Late events cannot revive or overwrite a suppressed job.
+	if applied, err := store.RecordWebhookEvent(ctx, "evt-sup-2", "email-sup-1", string(resend.EventSent), Transition{State: StateAccepted}); err != nil || applied {
+		t.Fatalf("late sent after suppressed = %v, %v", applied, err)
+	}
+	if applied, err := store.RecordWebhookEvent(ctx, "evt-sup-3", "email-sup-1", string(resend.EventDelivered), Transition{State: StateDelivered}); err != nil || applied {
+		t.Fatalf("late delivered after suppressed = %v, %v", applied, err)
+	}
+}
+
+func TestWorkerHonorsRetryAfterMinimumDelayOn429(t *testing.T) {
+	store, db, owner := openStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	trueDeadline := now.Add(48 * time.Hour)
+	taskID := seedInstantTask(ctx, t, db, owner, trueDeadline)
+	if err := store.Schedule(ctx, db, owner, taskID, trueDeadline); err != nil {
+		t.Fatal(err)
+	}
+	jobID := jobIDForTaskTiming(ctx, t, db, taskID, Timing2hBefore)
+	setJobDueAt(ctx, t, db, jobID, now.Add(-time.Hour))
+
+	sender := &captureSender{queue: []captureSenderEntry{
+		{result: resend.Result{Status: resend.StatusRetryable, RetryAfter: 2 * time.Minute}},
+		{result: resend.Result{Status: resend.StatusRetryable, RetryAfter: 10 * time.Second}},
+	}}
+	dispatcher := NewResendDispatcher(store, sender, "hireloop@example.com",
+		func(_ context.Context, _ string) (string, error) { return "student@example.com", nil })
+	w := NewWorker(store, Config{
+		Dispatcher:  dispatcher,
+		Scope:       []string{owner},
+		BatchSize:   5,
+		BackoffBase: 30 * time.Second,
+		BackoffMax:  5 * time.Minute,
+		Now:         func() time.Time { return now },
+	})
+
+	// Retry-After (2m) > backoff (30s): must wait at least 2m.
+	if _, err := w.poll(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+	job, err := store.Get(ctx, owner, jobID)
+	if err != nil || job.DeliveryState != StateFailed || job.RetryAt == nil {
+		t.Fatalf("after 429 = %+v, %v", job, err)
+	}
+	if delay := job.RetryAt.Sub(now); delay < 2*time.Minute {
+		t.Fatalf("retry delay = %v, want >= 2m from Retry-After", delay)
+	}
+
+	// Retry-After (10s) < backoff (60s for attempt 2): keep larger backoff.
+	if _, err := db.ExecContext(ctx, `UPDATE reminder_jobs SET retry_at = $1 WHERE id = $2`, now.Add(-time.Second), jobID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.poll(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+	job, err = store.Get(ctx, owner, jobID)
+	if err != nil || job.DeliveryState != StateFailed || job.RetryAt == nil {
+		t.Fatalf("after second 429 = %+v, %v", job, err)
+	}
+	if delay := job.RetryAt.Sub(now); delay < time.Minute {
+		t.Fatalf("retry delay = %v, want >= 1m backoff when Retry-After is smaller", delay)
+	}
+}

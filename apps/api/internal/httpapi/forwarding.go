@@ -221,6 +221,8 @@ func (f *forwarding) alias(w http.ResponseWriter, r *http.Request, owner, action
 	if err != nil {
 		if errors.Is(err, intake.ErrAliasNotFound) {
 			http.Error(w, "alias not found", 404)
+		} else if errors.Is(err, intake.ErrAliasExists) {
+			http.Error(w, "a forwarding address already exists", http.StatusConflict)
 		} else {
 			http.Error(w, "forwarding unavailable", http.StatusServiceUnavailable)
 		}
@@ -273,10 +275,12 @@ func (f *forwarding) receive(w http.ResponseWriter, r *http.Request, store intak
 		http.Error(w, "invalid request", 400)
 		return
 	}
+	// 401 is only for a bad signature, which a corrected secret or clock can
+	// fix. A recipient that does not exist is a 404, so the mail can bounce.
 	parts := strings.Split(strings.ToLower(in.Recipient), "@")
 	if len(parts) != 2 || parts[1] != f.domain || !recipientPattern.MatchString(parts[0]) {
 		recordIntakeRejection("invalid_recipient")
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		http.Error(w, "unknown recipient", http.StatusNotFound)
 		return
 	}
 	hash := intake.HashAliasToken(parts[0])
@@ -284,7 +288,7 @@ func (f *forwarding) receive(w http.ResponseWriter, r *http.Request, store intak
 	if err != nil {
 		if errors.Is(err, intake.ErrAliasNotFound) {
 			recordIntakeRejection("unknown_alias")
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			http.Error(w, "unknown recipient", http.StatusNotFound)
 		} else {
 			recordIntakeRejection("alias_store_unavailable")
 			http.Error(w, "forwarding unavailable", http.StatusServiceUnavailable)
@@ -352,6 +356,17 @@ func (f *forwarding) receive(w http.ResponseWriter, r *http.Request, store intak
 		return
 	}
 	proposal, err := review.Propose(r.Context(), owner, evidence.ID)
+	if errors.Is(err, intake.ErrEvidenceReviewed) {
+		// The same email arrived again after its review. It is already handled,
+		// so the sender must not see a failure and retry or bounce it.
+		completed = true
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			EvidenceID string `json:"evidence_id"`
+			Status     string `json:"status"`
+		}{evidence.ID, "already_reviewed"})
+		return
+	}
 	if err != nil {
 		recordIntakeRejection("proposal_unavailable")
 		http.Error(w, "forwarding unavailable", http.StatusServiceUnavailable)

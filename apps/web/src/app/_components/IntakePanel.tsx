@@ -21,7 +21,7 @@ function EvidenceCard({ evidence }: { evidence: IntakeEvidence }) {
     <li className="intake-evidence">
       <p className="intake-evidence-meta">
         <strong>{evidence.subject || "No subject"}</strong>
-        <span>{evidence.source_type === "upload" ? "Uploaded file" : "Pasted text"}</span>
+        <span>{evidence.source_type === "upload" ? "Uploaded file" : evidence.source_type === "forwarded" ? "Forwarded email" : "Pasted text"}</span>
       </p>
       {(evidence.from_address || evidence.date_header || evidence.message_id) && (
         <p className="muted">

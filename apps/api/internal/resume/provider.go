@@ -151,10 +151,11 @@ func (MockProvider) output(req ProviderRequest) ([]byte, error) {
 		return nil, ErrInvalid
 	}
 	batch := SuggestionBatch{Suggestions: []Suggestion{}}
+	jobWords := joinedWords(data.Job)
 	for _, item := range data.Evidence {
 		source := strings.Join(append([]string{item.Title, item.Description, item.Dates}, item.Skills...), " ")
 		for _, candidate := range words(source) {
-			if !containsWords(data.Job, candidate) {
+			if !containsWords(jobWords, candidate) {
 				continue
 			}
 			spelling := candidate

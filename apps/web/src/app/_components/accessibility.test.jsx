@@ -606,6 +606,12 @@ test("Today distinguishes unavailable status from no scheduled reminders and exp
     reminderStatus: { t1: [{ timing: "2h_before", state: "suppressed", suppress_reason: "completed" }] },
   })} />);
   expect(container.querySelector('.task-row [role="status"]').textContent).toMatch(/not sent.*completed/i);
+
+  await render(<TodayPanel {...todayProps({
+    reminderStatusAvailable: true,
+    reminderStatus: { t1: [{ timing: "2h_before", state: "suppressed", suppress_reason: "deadline_passed" }] },
+  })} />);
+  expect(container.querySelector('.task-row [role="status"]').textContent).toMatch(/not sent.*deadline passed/i);
 });
 
 test("Today uses cautious labels for every reminder state", async () => {
@@ -832,4 +838,10 @@ test("the notification checkbox follows the confirmed value and reports changes"
 
   await act(async () => { checkbox.click(); });
   expect(changes).toEqual([true]);
+});
+
+test("the status filter offers every stage", async () => {
+  await render(<ApplicationFilterBar {...filterProps()} />);
+  const values = [...container.querySelectorAll("#filter-status option")].map((option) => option.value);
+  expect(values).toEqual(["", "saved", "applied", "interviewing", "offer", "accepted", "rejected", "withdrawn"]);
 });

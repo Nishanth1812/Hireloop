@@ -178,3 +178,19 @@ test("the disabled CSV import button explains why it cannot be used", async () =
   expect(describedBy).toBeTruthy();
   expect(document.getElementById(describedBy).textContent).toMatch(/close the current form/i);
 });
+
+test("an open panel can still be closed while another form is open", async () => {
+  await render({ editingApplication: { id: "a1" }, reviewOpen: true, reviewPanel: <p>Reviews</p> });
+  const review = container.querySelector(".review-cta");
+  expect(review.disabled).toBe(false);
+  expect(review.getAttribute("aria-expanded")).toBe("true");
+  expect(container.querySelector(".intake-cta").disabled).toBe(true);
+});
+
+test("later stages appear in the summary only when they have applications", async () => {
+  await render({ result: { items: [], total: 3, counts: { saved: 0, applied: 0, interviewing: 2, offer: 1, accepted: 0, rejected: 0, withdrawn: 0 }, next_cursor: null, page_size: 25 } });
+  const summary = container.querySelector(".summary").textContent;
+  expect(summary).toContain("2Interviewing");
+  expect(summary).toContain("1Offer");
+  expect(summary).not.toContain("Rejected");
+});

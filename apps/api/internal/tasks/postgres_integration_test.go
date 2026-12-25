@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"hireloop/api/db/migrations"
+	"hireloop/api/internal/applications"
 	"hireloop/api/internal/reminders"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -1053,5 +1054,98 @@ func TestPostgresTaskPatchJobsAreOwnerScoped(t *testing.T) {
 	jobAfter, err := jobForTask(ctx, t, store, db, ownerA, taskA.ID)
 	if err != nil || jobAfter.DeliveryState != reminders.StateScheduled || jobAfter.ID != jobA.ID {
 		t.Fatalf("A's job after B's attempts = %+v, %v", jobAfter, err)
+	}
+}
+
+// An approval or account deletion takes the owner lock and then the row. Patch
+// must use the same order, or the two deadlock.
+func TestTaskPatchTakesTheOwnerLockBeforeTheRow(t *testing.T) {
+	store, db, owner := openIntegrationStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	id := seedOpenTask(t, ctx, store, db, owner)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := applications.LockOwner(ctx, tx, owner); err != nil {
+		t.Fatal(err)
+	}
+	patched := make(chan error, 1)
+	go func() {
+		done := StatusDone
+		_, err := store.Patch(ctx, owner, id, PatchInput{Status: &done})
+		patched <- err
+	}()
+	// Wait until the patch is blocked on the owner lock.
+	for waiting := 0; waiting == 0; time.Sleep(20 * time.Millisecond) {
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM tasks WHERE id = $1 FOR UPDATE NOWAIT`, id); err != nil {
+		t.Fatalf("the waiting patch already holds the row: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-patched; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedOpenTask(t *testing.T, ctx context.Context, store PostgresStore, db *sql.DB, owner string) string {
+	t.Helper()
+	var applicationID string
+	if err := db.QueryRowContext(ctx, `INSERT INTO applications (user_id, company, role, status)
+		VALUES ($1, 'Acme', 'Engineer', 'applied') RETURNING id::text`, owner).Scan(&applicationID); err != nil {
+		t.Fatal(err)
+	}
+	task, err := store.Create(ctx, owner, Input{ApplicationID: applicationID, Title: "Interview",
+		DuePrecision: PrecisionInstant, DueLocal: "2126-12-01T10:00", TimeZone: "UTC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return task.ID
+}
+
+// Finishing a task suppresses its reminders; reopening it with the same
+// deadline must bring them back, and an ordinary edit must not reset them.
+func TestReopeningATaskSchedulesItsRemindersAgain(t *testing.T) {
+	store, db, owner := openIntegrationStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	id := seedOpenTask(t, ctx, store, db, owner)
+	jobs := func() (scheduled, version int) {
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE delivery_state = 'scheduled'), max(delivery_version)
+			FROM reminder_jobs WHERE user_id = $1 AND task_id = $2`, owner, id).Scan(&scheduled, &version); err != nil {
+			t.Fatal(err)
+		}
+		return scheduled, version
+	}
+	for _, closed := range []string{StatusDone, StatusCancelled} {
+		if _, err := store.Patch(ctx, owner, id, PatchInput{Status: &closed}); err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := jobs(); n != 0 {
+			t.Fatalf("%s task still has %d reminders", closed, n)
+		}
+		open := StatusOpen
+		if _, err := store.Patch(ctx, owner, id, PatchInput{Status: &open}); err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := jobs(); n != 2 {
+			t.Fatalf("reopened from %s: %d reminders, want 2", closed, n)
+		}
+	}
+	_, before := jobs()
+	title := "Interview with the team"
+	if _, err := store.Patch(ctx, owner, id, PatchInput{Title: &title}); err != nil {
+		t.Fatal(err)
+	}
+	if n, after := jobs(); n != 2 || after != before {
+		t.Fatalf("a title edit reset the reminders: %d jobs, version %d -> %d", n, before, after)
 	}
 }

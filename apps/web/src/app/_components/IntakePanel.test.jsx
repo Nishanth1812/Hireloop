@@ -104,3 +104,10 @@ test("a failed capture keeps the text so it can be retried", async () => {
   expect(container.querySelector('[role="alert"]').textContent).toMatch(/unavailable/i);
   expect(container.querySelector("#intake-content").value).toBe("Please confirm the interview.");
 });
+
+test("forwarded evidence is not labelled as pasted text", async () => {
+  list = async () => [{ ...evidence, source_type: "forwarded" }];
+  await render();
+  expect(container.textContent).toContain("Forwarded email");
+  expect(container.textContent).not.toContain("Pasted text");
+});

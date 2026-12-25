@@ -27,6 +27,9 @@ func ApplyTailoringSuggestions(master Sections, suggestions []DecidedSuggestion)
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return Sections{}, err
 	}
+	// Refs are index based, so reorders are collected against the master and
+	// applied after every edit, when no other ref can be shifted by them.
+	moves := map[listRef][]int{}
 	for _, choice := range suggestions {
 		if choice.Decision == "rejected" {
 			continue
@@ -47,10 +50,22 @@ func ApplyTailoringSuggestions(master Sections, suggestions []DecidedSuggestion)
 		}
 		suggestion := choice.Suggestion
 		suggestion.Proposed = proposed
+		if suggestion.Type == SuggestReorder {
+			if suggestion.Proposed != suggestion.Original {
+				return Sections{}, ErrInvalid
+			}
+			list, index, ok := findReorderTarget(&master, suggestion)
+			if !ok {
+				return Sections{}, ErrConflict
+			}
+			moves[list] = append(moves[list], index)
+			continue
+		}
 		if err := applyTailoringSuggestion(&result, suggestion); err != nil {
 			return Sections{}, err
 		}
 	}
+	applyMoves(&result, moves)
 	result = result.Normalize()
 	if err := result.Valid(); err != nil {
 		return Sections{}, err
@@ -70,16 +85,6 @@ func applyTailoringSuggestion(sections *Sections, suggestion Suggestion) error {
 				continue
 			}
 			if replaceMasterLocator(sections, ref, suggestion.Original, suggestion.Proposed) {
-				return nil
-			}
-		}
-		return ErrConflict
-	case SuggestReorder:
-		if suggestion.Proposed != suggestion.Original {
-			return ErrInvalid
-		}
-		for _, ref := range suggestion.EvidenceRefs {
-			if moveMasterLocatorToFront(sections, ref, suggestion.Section, suggestion.Original) {
 				return nil
 			}
 		}
@@ -152,54 +157,89 @@ func replaceMasterLocator(sections *Sections, ref, original, proposed string) bo
 	return true
 }
 
-func moveMasterLocatorToFront(sections *Sections, ref, section, original string) bool {
-	if simple := simpleLocatorPattern.FindStringSubmatch(ref); simple != nil {
-		if simple[1] != section {
-			return false
+// listRef names one reorderable list: a section, or one entry's details.
+type listRef struct {
+	section string
+	entry   int // -1 for the section itself
+}
+
+// findReorderTarget resolves a reorder suggestion to a list and an index in it.
+func findReorderTarget(sections *Sections, suggestion Suggestion) (listRef, int, bool) {
+	for _, ref := range suggestion.EvidenceRefs {
+		if simple := simpleLocatorPattern.FindStringSubmatch(ref); simple != nil {
+			values := sections.Skills
+			if simple[1] == "other" {
+				values = sections.Other
+			}
+			index, err := strconv.Atoi(simple[2])
+			if simple[1] == suggestion.Section && err == nil && index < len(values) && values[index] == suggestion.Original {
+				return listRef{simple[1], -1}, index, true
+			}
+			continue
 		}
-		index, err := strconv.Atoi(simple[2])
-		if err != nil {
-			return false
+		match := locatorPattern.FindStringSubmatch(ref)
+		if match == nil || match[1] != suggestion.Section {
+			continue
 		}
-		values := &sections.Skills
-		if simple[1] == "other" {
-			values = &sections.Other
+		entries := entrySection(sections, match[1])
+		index, err := strconv.Atoi(match[2])
+		if err != nil || index >= len(*entries) {
+			continue
 		}
-		if index >= len(*values) || (*values)[index] != original {
-			return false
+		entry := &(*entries)[index]
+		if match[4] != "" {
+			detail, err := strconv.Atoi(match[4])
+			if err == nil && detail < len(entry.Details) && entry.Details[detail] == suggestion.Original {
+				return listRef{match[1], index}, detail, true
+			}
+			continue
 		}
-		value := (*values)[index]
-		copy((*values)[1:index+1], (*values)[:index])
-		(*values)[0] = value
-		return true
-	}
-	match := locatorPattern.FindStringSubmatch(ref)
-	if match == nil || match[1] != section {
-		return false
-	}
-	entries := entrySection(sections, match[1])
-	index, err := strconv.Atoi(match[2])
-	if err != nil || index >= len(*entries) {
-		return false
-	}
-	entry := &(*entries)[index]
-	if match[3] == "details["+match[4]+"]" {
-		detail, err := strconv.Atoi(match[4])
-		if err != nil || detail >= len(entry.Details) || entry.Details[detail] != original {
-			return false
+		if strings.Contains(masterEntryField(entry, match[3]), suggestion.Original) {
+			return listRef{match[1], -1}, index, true
 		}
-		value := entry.Details[detail]
-		copy(entry.Details[1:detail+1], entry.Details[:detail])
-		entry.Details[0] = value
-		return true
 	}
-	if !strings.Contains(masterEntryField(entry, match[3]), original) {
-		return false
+	return listRef{}, 0, false
+}
+
+// applyMoves puts the chosen items first, the latest choice on top. Indexes
+// refer to the order before any move, and edits only ever append.
+func applyMoves(sections *Sections, moves map[listRef][]int) {
+	// Details first: they are addressed by their entry's original position.
+	for list, chosen := range moves {
+		if list.entry >= 0 {
+			entry := &(*entrySection(sections, list.section))[list.entry]
+			entry.Details = movedToFront(entry.Details, chosen)
+		}
 	}
-	value := (*entries)[index]
-	copy((*entries)[1:index+1], (*entries)[:index])
-	(*entries)[0] = value
-	return true
+	for list, chosen := range moves {
+		switch {
+		case list.entry >= 0:
+		case list.section == "skills":
+			sections.Skills = movedToFront(sections.Skills, chosen)
+		case list.section == "other":
+			sections.Other = movedToFront(sections.Other, chosen)
+		default:
+			entries := entrySection(sections, list.section)
+			*entries = movedToFront(*entries, chosen)
+		}
+	}
+}
+
+func movedToFront[T any](values []T, chosen []int) []T {
+	result := make([]T, 0, len(values))
+	used := make(map[int]bool, len(chosen))
+	for i := len(chosen) - 1; i >= 0; i-- {
+		if !used[chosen[i]] {
+			used[chosen[i]] = true
+			result = append(result, values[chosen[i]])
+		}
+	}
+	for i, value := range values {
+		if !used[i] {
+			result = append(result, value)
+		}
+	}
+	return result
 }
 
 func masterEntryField(entry *Entry, field string) string {

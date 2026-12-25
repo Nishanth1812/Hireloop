@@ -176,3 +176,8 @@ test("Today groups cover every task exactly once with honest labels", () => {
   assert.match(tasks.TODAY_GROUPS.find((group) => group.key === "upcoming").label, /7 days/i);
   assert.match(tasks.TODAY_GROUPS.find((group) => group.key === "other").hint, /no deadline/i);
 });
+
+test("an offset with seconds counts them as seconds, not minutes", () => {
+  // Before 1906 India used local mean time, UTC+05:53:28.
+  assert.equal(tasks.localDeadlineIssue("1800-06-01T12:00", "Asia/Kolkata"), null);
+});

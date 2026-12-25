@@ -31,6 +31,7 @@ function reminderDeliveryLabel(status: ReminderJobStatus): string {
         : reason === "cancelled" ? "cancelled"
           : reason === "deleted" ? "deleted"
             : reason === "rescheduled" ? "rescheduled"
+              : reason === "deadline_passed" ? "deadline passed"
               : reason === "disabled" ? "reminders disabled" : "no longer needed";
       return `not sent; ${reasonLabel}`;
     }

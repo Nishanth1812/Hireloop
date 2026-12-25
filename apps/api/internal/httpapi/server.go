@@ -49,6 +49,9 @@ type accountGate interface {
 	Gate(ctx context.Context, subject string) (state accounts.Status, owner string, bound bool, err error)
 }
 
+// ownerHandler serves a request whose owner is already verified.
+type ownerHandler func(http.ResponseWriter, *http.Request, user)
+
 type user struct {
 	ID string `json:"id"`
 	// Subject is the verified Clerk subject. It is the only owner id the
@@ -139,8 +142,12 @@ func New(d Deps) http.Handler {
 	// capture store keeps its old behavior; the review endpoints fail closed.
 	reviewStore, _ := intakeStore.(intakeReviewStore)
 	intakeLimiter := newIntakeLimiter(intakePolicy)
+	// Preparing a review has its own allowance: sharing the capture budget
+	// halved it, because every capture is followed by a review.
+	proposeLimiter := newScopedIntakeLimiter(intakePolicy, "prepare_review", nil)
 	if shared, ok := intakeStore.(intake.RequestRateStore); ok {
 		intakeLimiter.shared = shared
+		proposeLimiter.shared = shared
 	}
 	mux := http.NewServeMux()
 	tailoringStore, _ := resumeStore.(resume.TailoringStore)
@@ -229,21 +236,22 @@ func New(d Deps) http.Handler {
 		http.Error(w, "authentication unavailable", http.StatusServiceUnavailable)
 		return user{}, false
 	}
-	registerDiscoveryRoutes(mux, authenticate, discoveryStore)
-	registerContactRoutes(mux, authenticate, contactStore)
-	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	// private registers a route that only a verified owner can reach. Every
+	// route outside it is public on purpose and checks its own caller.
+	private := func(pattern string, handle ownerHandler) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if u, ok := authenticate(w, r); ok {
+				handle(w, r, u)
+			}
+		})
+	}
+	registerDiscoveryRoutes(private, discoveryStore)
+	registerContactRoutes(private, contactStore)
+	private("GET /api/me", func(w http.ResponseWriter, r *http.Request, u user) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(u)
 	})
-	mux.HandleFunc("GET /api/account/email-identities", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/account/email-identities", func(w http.ResponseWriter, r *http.Request, u user) {
 		if emailIdentities == nil {
 			http.Error(w, "email identity verification unavailable", http.StatusServiceUnavailable)
 			return
@@ -258,11 +266,7 @@ func New(d Deps) http.Handler {
 			Items []emailidentities.Identity `json:"items"`
 		}{Items: items})
 	})
-	mux.HandleFunc("POST /api/account/email-identities", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/account/email-identities", func(w http.ResponseWriter, r *http.Request, u user) {
 		if emailIdentities == nil {
 			http.Error(w, "email identity verification unavailable", http.StatusServiceUnavailable)
 			return
@@ -286,11 +290,7 @@ func New(d Deps) http.Handler {
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(identity)
 	})
-	mux.HandleFunc("POST /api/account/email-identities/{id}/resend", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/account/email-identities/{id}/resend", func(w http.ResponseWriter, r *http.Request, u user) {
 		if emailIdentities == nil {
 			http.Error(w, "email identity verification unavailable", http.StatusServiceUnavailable)
 			return
@@ -308,11 +308,7 @@ func New(d Deps) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(identity)
 	})
-	mux.HandleFunc("POST /api/account/email-identities/{id}/verify", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/account/email-identities/{id}/verify", func(w http.ResponseWriter, r *http.Request, u user) {
 		if emailIdentities == nil {
 			http.Error(w, "email identity verification unavailable", http.StatusServiceUnavailable)
 			return
@@ -331,7 +327,7 @@ func New(d Deps) http.Handler {
 			http.Error(w, "invalid verification code", http.StatusBadRequest)
 			return
 		}
-		identity, err := emailIdentities.Verify(r.Context(), u.ID, id, input.Code)
+		identity, err := emailIdentities.Verify(r.Context(), u.ID, id, strings.TrimSpace(input.Code))
 		if err != nil {
 			writeEmailIdentityError(w, err)
 			return
@@ -339,11 +335,7 @@ func New(d Deps) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(identity)
 	})
-	mux.HandleFunc("POST /api/applications", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/applications", func(w http.ResponseWriter, r *http.Request, u user) {
 		var input applications.Input
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 		decoder.DisallowUnknownFields()
@@ -370,24 +362,13 @@ func New(d Deps) http.Handler {
 	// the same file) as suggestions. Confirmation rechecks those matches inside
 	// the same transaction and owner lock as the batch creation. The owner is
 	// always the verified session identity, never a request field.
-	mux.HandleFunc("POST /api/applications/csv/headers", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := authenticate(w, r); !ok {
-			return
-		}
+	private("POST /api/applications/csv/headers", func(w http.ResponseWriter, r *http.Request, _ user) {
 		writeCSVHeaders(w, r)
 	})
-	mux.HandleFunc("POST /api/applications/csv/preview", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/applications/csv/preview", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeCSVPreview(w, r, csvStore, u.ID)
 	})
-	mux.HandleFunc("POST /api/applications/csv/confirm", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/applications/csv/confirm", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeCSVConfirm(w, r, csvStore, u.ID)
 	})
 
@@ -397,76 +378,41 @@ func New(d Deps) http.Handler {
 	for _, route := range []struct{ pattern, action string }{
 		{"GET /api/intake/alias", "get"}, {"POST /api/intake/alias", "create"}, {"POST /api/intake/alias/rotate", "rotate"}, {"POST /api/intake/alias/revoke", "revoke"},
 	} {
-		mux.HandleFunc(route.pattern, func(w http.ResponseWriter, r *http.Request) {
-			u, ok := authenticate(w, r)
-			if ok {
-				forward.alias(w, r, u.ID, route.action)
-			}
+		private(route.pattern, func(w http.ResponseWriter, r *http.Request, u user) {
+			forward.alias(w, r, u.ID, route.action)
 		})
 	}
 
 	// Manual paste/text intake. Capture stores evidence only; it never
 	// matches an application or commits an event, task or deadline. The owner
 	// is the verified session identity, never a body or query field.
-	mux.HandleFunc("POST /api/intake/evidence", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/intake/evidence", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeIntakeCapture(w, r, intakeStore, u.ID, intakePolicy, intakeLimiter)
 	})
-	mux.HandleFunc("GET /api/intake/evidence", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/intake/evidence", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeIntakeList(w, r, intakeStore, u.ID)
 	})
 
 	// Review inbox. Preparing a proposal only records a position; nothing is
 	// committed to an application until an explicit confirm is received. Every
 	// route derives the owner from the verified session and never from the body.
-	mux.HandleFunc("POST /api/intake/proposals", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
-		writePropose(w, r, reviewStore, u.ID, intakeLimiter)
+	private("POST /api/intake/proposals", func(w http.ResponseWriter, r *http.Request, u user) {
+		writePropose(w, r, reviewStore, u.ID, proposeLimiter)
 	})
-	mux.HandleFunc("GET /api/intake/proposals", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/intake/proposals", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeProposalList(w, r, reviewStore, u.ID)
 	})
-	mux.HandleFunc("PATCH /api/intake/proposals/{id}", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("PATCH /api/intake/proposals/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeProposalEdit(w, r, reviewStore, u.ID, r.PathValue("id"))
 	})
-	mux.HandleFunc("POST /api/intake/proposals/{id}/approve", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/intake/proposals/{id}/approve", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeDecision(w, r, reviewStore, u.ID, r.PathValue("id"), true)
 	})
-	mux.HandleFunc("POST /api/intake/proposals/{id}/dismiss", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/intake/proposals/{id}/dismiss", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeDecision(w, r, reviewStore, u.ID, r.PathValue("id"), false)
 	})
 
-	mux.HandleFunc("POST /api/resume/jobs/snapshot", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/resume/jobs/snapshot", func(w http.ResponseWriter, r *http.Request, u user) {
 		snapshots, _ := resumeStore.(snapshotStore)
 		var fetcher jobDescriptionFetcher
 		if jobFetcher != nil {
@@ -474,177 +420,82 @@ func New(d Deps) http.Handler {
 		}
 		writeJobSnapshotCreate(w, r, snapshots, store, fetcher, u.ID)
 	})
-	mux.HandleFunc("GET /api/resume/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/resume/jobs/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		snapshots, _ := resumeStore.(snapshotStore)
 		writeJobSnapshotGet(w, r, snapshots, u.ID, r.PathValue("id"))
 	})
-	mux.HandleFunc("GET /api/resume/providers", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/resume/providers", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeTailoringProviders(w, r, tailoringStore, provider, jobFetcher != nil && jobFetcher.Enabled(), u.ID)
 	})
-	mux.HandleFunc("PUT /api/resume/providers/{provider}/operations/{operation}/consent", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("PUT /api/resume/providers/{provider}/operations/{operation}/consent", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeProviderConsent(w, r, tailoringStore, provider, u.ID, r.PathValue("provider"), r.PathValue("operation"))
 	})
-	mux.HandleFunc("GET /api/resume/budget", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/resume/budget", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeAIBudgetGet(w, r, tailoringStore, u.ID)
 	})
-	mux.HandleFunc("PUT /api/resume/budget", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("PUT /api/resume/budget", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeAIBudgetSet(w, r, tailoringStore, u.ID)
 	})
-	mux.HandleFunc("POST /api/resume/tailoring/estimate", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/resume/tailoring/estimate", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeTailoringEstimate(w, r, tailoringStore, store, provider, u.ID)
 	})
-	mux.HandleFunc("POST /api/resume/tailoring/generate", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/resume/tailoring/generate", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeTailoringGenerate(w, r, tailoringStore, store, provider, u.ID)
 	})
-	mux.HandleFunc("GET /api/resume/tailoring/requests", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/resume/tailoring/requests", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeTailoringRequestList(w, r, tailoringStore, store, u.ID)
 	})
-	mux.HandleFunc("GET /api/resume/tailoring/requests/{id}", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/resume/tailoring/requests/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeTailoringRequestGet(w, r, tailoringStore, u.ID, r.PathValue("id"))
 	})
-	mux.HandleFunc("POST /api/resume/tailoring/suggestions/{id}/decision", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/resume/tailoring/suggestions/{id}/decision", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeSuggestionDecision(w, r, tailoringStore, u.ID, r.PathValue("id"))
 	})
-	mux.HandleFunc("POST /api/resume/tailoring/versions", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/resume/tailoring/versions", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeTailoredVersionCreate(w, r, tailoringStore, u.ID)
 	})
-	mux.HandleFunc("GET /api/resume/tailoring/versions", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/resume/tailoring/versions", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeTailoredVersionList(w, r, tailoringStore, store, u.ID)
 	})
-	mux.HandleFunc("GET /api/resume/tailoring/versions/{id}", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/resume/tailoring/versions/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeTailoredVersionGet(w, r, tailoringStore, u.ID, r.PathValue("id"))
 	})
-	mux.HandleFunc("GET /api/resume/tailoring/versions/{id}/markdown", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/resume/tailoring/versions/{id}/markdown", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeTailoredVersionMarkdown(w, r, tailoringStore, u.ID, r.PathValue("id"))
 	})
-	mux.HandleFunc("GET /api/resume/tailoring/versions/{id}/pdf", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/resume/tailoring/versions/{id}/pdf", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeTailoredVersionPDF(w, r, tailoringStore, u.ID, r.PathValue("id"))
 	})
 
 	// Phase 3 backend foundations. Extraction is offline and never persists.
 	// A master is saved only with explicit confirmation and the stamp from the
 	// preceding read; every route derives the owner from the verified session.
-	mux.HandleFunc("POST /api/resume/extract", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := authenticate(w, r); !ok {
-			return
-		}
+	private("POST /api/resume/extract", func(w http.ResponseWriter, r *http.Request, _ user) {
 		writeResumeExtract(w, r)
 	})
-	mux.HandleFunc("GET /api/resume/master", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/resume/master", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeResumeMasterGet(w, r, resumeStore, u.ID)
 	})
-	mux.HandleFunc("PUT /api/resume/master", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("PUT /api/resume/master", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeResumeMasterSave(w, r, resumeStore, u.ID)
 	})
-	mux.HandleFunc("POST /api/resume/evidence", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/resume/evidence", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeResumeEvidenceCreate(w, r, resumeStore, u.ID)
 	})
-	mux.HandleFunc("GET /api/resume/evidence", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/resume/evidence", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeResumeEvidenceList(w, r, resumeStore, u.ID)
 	})
-	mux.HandleFunc("GET /api/resume/evidence/{id}", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/resume/evidence/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeResumeEvidenceGet(w, r, resumeStore, u.ID, r.PathValue("id"))
 	})
-	mux.HandleFunc("PATCH /api/resume/evidence/{id}", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("PATCH /api/resume/evidence/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeResumeEvidencePatch(w, r, resumeStore, u.ID, r.PathValue("id"))
 	})
-	mux.HandleFunc("DELETE /api/resume/evidence/{id}", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("DELETE /api/resume/evidence/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		writeResumeEvidenceDelete(w, r, resumeStore, u.ID, r.PathValue("id"))
 	})
 
-	mux.HandleFunc("GET /api/applications", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/applications", func(w http.ResponseWriter, r *http.Request, u user) {
 		if store == nil {
 			http.Error(w, "applications unavailable", http.StatusServiceUnavailable)
 			return
@@ -684,11 +535,7 @@ func New(d Deps) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(page)
 	})
-	mux.HandleFunc("GET /api/applications/{id}", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/applications/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		id := r.PathValue("id")
 		if !applications.ValidID(id) {
 			http.Error(w, "invalid application ID", http.StatusBadRequest)
@@ -713,11 +560,7 @@ func New(d Deps) http.Handler {
 	// Owner-scoped stage history. The application id comes from the route and
 	// is checked against the verified owner inside the store query, so a
 	// guessed id cannot disclose another account's history.
-	mux.HandleFunc("GET /api/applications/{id}/events", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/applications/{id}/events", func(w http.ResponseWriter, r *http.Request, u user) {
 		id := r.PathValue("id")
 		if !applications.ValidID(id) {
 			http.Error(w, "invalid application ID", http.StatusBadRequest)
@@ -757,11 +600,7 @@ func New(d Deps) http.Handler {
 			NextCursor *string              `json:"next_cursor"`
 		}{Items: items, PageSize: result.PageSize, NextCursor: nextCursor})
 	})
-	mux.HandleFunc("PATCH /api/applications/{id}", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("PATCH /api/applications/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		id := r.PathValue("id")
 		if !applications.ValidID(id) {
 			http.Error(w, "invalid application ID", http.StatusBadRequest)
@@ -790,11 +629,7 @@ func New(d Deps) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(app)
 	})
-	mux.HandleFunc("DELETE /api/applications/{id}", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("DELETE /api/applications/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		id := r.PathValue("id")
 		if !applications.ValidID(id) {
 			http.Error(w, "invalid application ID", http.StatusBadRequest)
@@ -833,11 +668,7 @@ func New(d Deps) http.Handler {
 		}
 		http.Error(w, "tasks unavailable", http.StatusServiceUnavailable)
 	}
-	mux.HandleFunc("POST /api/tasks", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("POST /api/tasks", func(w http.ResponseWriter, r *http.Request, u user) {
 		var input tasks.Input
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 		decoder.DisallowUnknownFields()
@@ -858,11 +689,7 @@ func New(d Deps) http.Handler {
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(task)
 	})
-	mux.HandleFunc("GET /api/tasks", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/tasks", func(w http.ResponseWriter, r *http.Request, u user) {
 		if taskStore == nil {
 			http.Error(w, "tasks unavailable", http.StatusServiceUnavailable)
 			return
@@ -921,11 +748,7 @@ func New(d Deps) http.Handler {
 			ReminderStatus map[string][]reminders.TaskStatus `json:"reminder_status,omitempty"`
 		}{Items: items, PageSize: result.PageSize, Total: result.Total, NextCursor: nextCursor, GroupCounts: groupCounts, ReminderStatus: reminderStatus})
 	})
-	mux.HandleFunc("GET /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		id := r.PathValue("id")
 		if !tasks.ValidID(id) {
 			http.Error(w, "invalid task ID", http.StatusBadRequest)
@@ -943,11 +766,7 @@ func New(d Deps) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(task)
 	})
-	mux.HandleFunc("PATCH /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("PATCH /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		id := r.PathValue("id")
 		if !tasks.ValidID(id) {
 			http.Error(w, "invalid task ID", http.StatusBadRequest)
@@ -975,11 +794,7 @@ func New(d Deps) http.Handler {
 	// Per-task calendar export. The task read is owner-scoped, so a
 	// cross-owner id is a 404 and the export is generated from exactly the
 	// deadline shape stored on the task.
-	mux.HandleFunc("GET /api/tasks/{id}/ics", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/tasks/{id}/ics", func(w http.ResponseWriter, r *http.Request, u user) {
 		id := r.PathValue("id")
 		if !tasks.ValidID(id) {
 			http.Error(w, "invalid task ID", http.StatusBadRequest)
@@ -1011,11 +826,7 @@ func New(d Deps) http.Handler {
 			RemindersEnabled bool `json:"reminders_enabled"`
 		}{RemindersEnabled: enabled})
 	}
-	mux.HandleFunc("GET /api/notification-settings", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/notification-settings", func(w http.ResponseWriter, r *http.Request, u user) {
 		if reminderStore == nil {
 			http.Error(w, "notification settings unavailable", http.StatusServiceUnavailable)
 			return
@@ -1027,11 +838,7 @@ func New(d Deps) http.Handler {
 		}
 		notificationSettings(w, enabled)
 	})
-	mux.HandleFunc("PATCH /api/notification-settings", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("PATCH /api/notification-settings", func(w http.ResponseWriter, r *http.Request, u user) {
 		var input struct {
 			RemindersEnabled *bool `json:"reminders_enabled"`
 		}
@@ -1059,11 +866,7 @@ func New(d Deps) http.Handler {
 
 	// Account lifecycle. Both routes derive the owner exclusively from the
 	// verified session subject; no request field can name another owner.
-	mux.HandleFunc("GET /api/account/export", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("GET /api/account/export", func(w http.ResponseWriter, r *http.Request, u user) {
 		if accountStore == nil {
 			http.Error(w, "account export unavailable", http.StatusServiceUnavailable)
 			return
@@ -1082,11 +885,7 @@ func New(d Deps) http.Handler {
 		w.Header().Set("Content-Disposition", `attachment; filename="hireloop-account-export-`+time.Now().UTC().Format("2006-01-02")+`.json"`)
 		_ = json.NewEncoder(w).Encode(export)
 	})
-	mux.HandleFunc("DELETE /api/account", func(w http.ResponseWriter, r *http.Request) {
-		u, ok := authenticate(w, r)
-		if !ok {
-			return
-		}
+	private("DELETE /api/account", func(w http.ResponseWriter, r *http.Request, u user) {
 		if accountStore == nil {
 			http.Error(w, "account deletion unavailable", http.StatusServiceUnavailable)
 			return

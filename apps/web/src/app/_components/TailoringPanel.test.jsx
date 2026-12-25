@@ -124,3 +124,48 @@ test("evidence-library skills count toward the local keyword match", async () =>
   expect(match.textContent).toContain("Found: terraform");
   expect(match.textContent).toContain("Not found: kubernetes");
 });
+
+function suggestionRequest(decision) {
+  return {
+    id: "request-1", generated_at: "2026-12-01T00:00:00Z",
+    suggestions: [{ id: "s1", request_id: "request-1", decision: decision ? { decision } : undefined,
+      suggestion: { type: "rewrite", section: "summary", original: "a", proposed: "b", evidence_refs: [], matched_keywords: [], confidence: "high", reason: "r" } }],
+  };
+}
+
+async function renderWith(decision, versions = []) {
+  const base = globalThis.fetch;
+  globalThis.fetch = async (path, options = {}) => {
+    if (String(path).includes("/tailoring/requests")) { fetchCalls.push(String(path)); return Response.json({ items: [suggestionRequest(decision)] }); }
+    if (String(path).includes("/tailoring/versions")) { fetchCalls.push(String(path)); return Response.json({ items: versions }); }
+    if (String(path).includes("/decision")) { fetchCalls.push(String(path)); return Response.json({}); }
+    return base(path, options);
+  };
+  await act(async () => root.render(<TailoringPanel applicationId="application-1" getToken={getToken} />));
+}
+const getToken = async () => "token";
+const saveButton = () => [...container.querySelectorAll("button")].find((button) => button.textContent === "Save tailored version");
+
+test("offers to save a version only when something was accepted and it is not saved yet", async () => {
+  await renderWith("accepted");
+  expect(saveButton()).toBeTruthy();
+});
+
+test("offers no save when every suggestion was rejected", async () => {
+  await renderWith("rejected");
+  expect(saveButton()).toBeFalsy();
+});
+
+test("offers no save when that review was already saved", async () => {
+  await renderWith("accepted", [{ id: "v1", request_id: "request-1", created_at: "2026-12-01T00:00:00Z", sections: {} }]);
+  expect(saveButton()).toBeFalsy();
+});
+
+test("a decision reads back only the review list", async () => {
+  await renderWith(undefined);
+  fetchCalls.length = 0;
+  await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent === "Reject").click());
+  expect(fetchCalls.length).toBe(2);
+  expect(fetchCalls[0]).toContain("/decision");
+  expect(fetchCalls[1]).toContain("/tailoring/requests");
+});

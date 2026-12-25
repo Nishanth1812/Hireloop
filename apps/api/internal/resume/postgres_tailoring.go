@@ -181,6 +181,9 @@ func (s *PostgresStore) AIBudget(ctx context.Context, owner, month string) (AIBu
 	date, _ := time.Parse("2006-01", month)
 	budget := AIBudget{Month: month}
 	var updated time.Time
+	if err := expireStaleReservations(ctx, s.DB, owner); err != nil {
+		return AIBudget{}, err
+	}
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT to_char(month, 'YYYY-MM'), limit_units, spent_units, updated_at
 		FROM public.resume_ai_budgets WHERE user_id=$1 AND month=$2`, owner, date).Scan(&budget.Month, &budget.LimitUnits, &budget.SpentUnits, &updated)
@@ -192,6 +195,27 @@ func (s *PostgresStore) AIBudget(ctx context.Context, owner, month string) (AIBu
 	}
 	budget.UpdatedAt = formatStamp(updated)
 	return budget, nil
+}
+
+// staleReservationAge is far beyond any generation request, so a call still
+// pending after it lost its process and will never settle its reserved units.
+const staleReservationAge = "15 minutes"
+
+func expireStaleReservations(ctx context.Context, q interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, owner string) error {
+	_, err := q.ExecContext(ctx, `
+		WITH stale AS (
+			UPDATE public.resume_ai_calls
+			SET outcome='failed', actual_tokens_in=0, actual_tokens_out=0, actual_units=0
+			WHERE user_id=$1 AND outcome='pending' AND used_at < now() - $2::interval
+			RETURNING estimated_units, budget_month
+		), freed AS (
+			SELECT budget_month, sum(estimated_units)::bigint AS units FROM stale GROUP BY budget_month
+		)
+		UPDATE public.resume_ai_budgets b SET spent_units=GREATEST(0, b.spent_units-freed.units), updated_at=now()
+		FROM freed WHERE b.user_id=$1 AND b.month=freed.budget_month`, owner, staleReservationAge)
+	return err
 }
 
 func (s *PostgresStore) SetAIBudget(ctx context.Context, owner, month string, limit int64) (AIBudget, error) {
@@ -249,14 +273,6 @@ func (s *PostgresStore) CreateTailoringEstimate(ctx context.Context, owner strin
 		return TailoringEstimate{}, err
 	}
 	if inputs.Master.UpdatedAt != estimate.MasterUpdatedAt || inputs.Snapshot.ContentHash != estimate.SnapshotHash {
-		return TailoringEstimate{}, ErrConflict
-	}
-	req, _, err := buildTailoringPrompt(promptData{Job: inputs.Snapshot.Text, Master: inputs.Master.Sections, Evidence: inputs.Evidence}, estimate.Nonce)
-	if err != nil {
-		return TailoringEstimate{}, err
-	}
-	req.Model = estimate.Model
-	if hashProviderRequest(req) != estimate.PromptHash {
 		return TailoringEstimate{}, ErrConflict
 	}
 	created, expires := time.Time{}, time.Time{}
@@ -319,11 +335,11 @@ func (s *PostgresStore) BeginTailoringGeneration(ctx context.Context, owner, est
 	}
 	var enabled bool
 	err = tx.QueryRowContext(ctx, `SELECT enabled FROM public.resume_provider_consents WHERE user_id=$1 AND provider_id=$2 AND operation=$3`, owner, estimate.ProviderID, estimate.Operation).Scan(&enabled)
-	if errors.Is(err, sql.ErrNoRows) || !enabled {
-		return GenerationInput{}, ErrConsentRequired
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return GenerationInput{}, err
+	}
+	if !enabled {
+		return GenerationInput{}, ErrConsentRequired
 	}
 	inputs, err := loadTailoringInputs(ctx, tx, owner, estimate.ApplicationID, estimate.SnapshotID)
 	if err != nil {
@@ -339,6 +355,9 @@ func (s *PostgresStore) BeginTailoringGeneration(ctx context.Context, owner, est
 	prompt.Model = estimate.Model
 	if hashProviderRequest(prompt) != estimate.PromptHash {
 		return GenerationInput{}, ErrConflict
+	}
+	if err := expireStaleReservations(ctx, tx, owner); err != nil {
+		return GenerationInput{}, err
 	}
 	month := time.Now().UTC().Format("2006-01")
 	monthDate, _ := time.Parse("2006-01", month)
@@ -442,21 +461,9 @@ func (s *PostgresStore) FinishTailoringGeneration(ctx context.Context, owner str
 		request.ApplicationID, request.SnapshotID = generation.Estimate.ApplicationID, generation.Estimate.SnapshotID
 		request.MasterUpdatedAt, request.ProviderID, request.Model = generation.Estimate.MasterUpdatedAt, generation.Estimate.ProviderID, generation.Estimate.Model
 		request.GeneratedAt = formatStamp(generated)
-		for position, suggestion := range batch.Suggestions {
-			payload, err := json.Marshal(suggestion)
-			if err != nil {
-				return TailoringRequest{}, err
-			}
-			var record TailoringSuggestion
-			var created time.Time
-			if err := tx.QueryRowContext(ctx, `
-				INSERT INTO public.resume_suggestions (user_id, request_id, position, payload)
-				VALUES ($1,$2,$3,$4::jsonb) RETURNING id::text, created_at`, owner, request.ID, position, string(payload)).
-				Scan(&record.ID, &created); err != nil {
-				return TailoringRequest{}, err
-			}
-			record.RequestID, record.Suggestion, record.CreatedAt = request.ID, suggestion, formatStamp(created)
-			request.Suggestions = append(request.Suggestions, record)
+		request.Suggestions, err = insertTailoringSuggestions(ctx, tx, owner, request.ID, batch.Suggestions)
+		if err != nil {
+			return TailoringRequest{}, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -482,8 +489,12 @@ func (s *PostgresStore) GetTailoringRequest(ctx context.Context, owner, id strin
 	if err != nil {
 		return TailoringRequest{}, err
 	}
-	request.Suggestions, err = scanTailoringSuggestions(ctx, s.DB, owner, id)
-	return request, err
+	suggestions, err := scanTailoringSuggestions(ctx, s.DB, owner, []string{id})
+	if err != nil {
+		return TailoringRequest{}, err
+	}
+	request.Suggestions = append(request.Suggestions, suggestions[request.ID]...)
+	return request, nil
 }
 
 func (s *PostgresStore) ListTailoringRequests(ctx context.Context, owner, applicationID string) ([]TailoringRequest, error) {
@@ -502,18 +513,28 @@ func (s *PostgresStore) ListTailoringRequests(ctx context.Context, owner, applic
 	}
 	defer rows.Close()
 	requests := []TailoringRequest{}
+	ids := []string{}
 	for rows.Next() {
 		request, err := scanTailoringRequest(rows)
 		if err != nil {
 			return nil, err
 		}
-		request.Suggestions, err = scanTailoringSuggestions(ctx, s.DB, owner, request.ID)
-		if err != nil {
-			return nil, err
-		}
 		requests = append(requests, request)
+		ids = append(ids, request.ID)
 	}
-	return requests, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Free the connection before the next query takes one from the bounded pool.
+	rows.Close()
+	suggestions, err := scanTailoringSuggestions(ctx, s.DB, owner, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range requests {
+		requests[i].Suggestions = append(requests[i].Suggestions, suggestions[requests[i].ID]...)
+	}
+	return requests, nil
 }
 
 func scanTailoringRequest(row interface{ Scan(...any) error }) (TailoringRequest, error) {
@@ -531,18 +552,52 @@ func scanTailoringRequest(row interface{ Scan(...any) error }) (TailoringRequest
 	return request, nil
 }
 
-func scanTailoringSuggestions(ctx context.Context, q tailoringQueryer, owner, requestID string) ([]TailoringSuggestion, error) {
+// insertTailoringSuggestions writes a whole batch in one statement.
+func insertTailoringSuggestions(ctx context.Context, q tailoringQueryer, owner, requestID string, batch []Suggestion) ([]TailoringSuggestion, error) {
+	result := make([]TailoringSuggestion, len(batch))
+	payloads := make([]string, len(batch))
+	for i, suggestion := range batch {
+		payload, err := json.Marshal(suggestion)
+		if err != nil {
+			return nil, err
+		}
+		payloads[i] = string(payload)
+		result[i] = TailoringSuggestion{RequestID: requestID, Suggestion: suggestion}
+	}
+	rows, err := q.QueryContext(ctx, `
+		INSERT INTO public.resume_suggestions (user_id, request_id, position, payload)
+		SELECT $1, $2, t.ordinality-1, t.payload::jsonb
+		FROM unnest($3::text[]) WITH ORDINALITY AS t(payload, ordinality)
+		RETURNING id::text, position, created_at`, owner, requestID, pq.Array(payloads))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var position int
+		var created time.Time
+		if err := rows.Scan(&id, &position, &created); err != nil {
+			return nil, err
+		}
+		result[position].ID, result[position].CreatedAt = id, formatStamp(created)
+	}
+	return result, rows.Err()
+}
+
+// scanTailoringSuggestions reads the suggestions of several requests, keyed by request id.
+func scanTailoringSuggestions(ctx context.Context, q tailoringQueryer, owner string, requestIDs []string) (map[string][]TailoringSuggestion, error) {
 	rows, err := q.QueryContext(ctx, `
 		SELECT s.id::text, s.request_id::text, s.payload, s.created_at,
 		       d.decision, d.edited_proposed, d.created_at
 		FROM public.resume_suggestions s
 		LEFT JOIN public.resume_suggestion_decisions d ON d.suggestion_id=s.id AND d.user_id=s.user_id
-		WHERE s.user_id=$1 AND s.request_id=$2 ORDER BY s.position`, owner, requestID)
+		WHERE s.user_id=$1 AND s.request_id=ANY($2::uuid[]) ORDER BY s.request_id, s.position`, owner, pq.Array(requestIDs))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	result := []TailoringSuggestion{}
+	result := map[string][]TailoringSuggestion{}
 	for rows.Next() {
 		var item TailoringSuggestion
 		var payload []byte
@@ -562,7 +617,7 @@ func scanTailoringSuggestions(ctx context.Context, q tailoringQueryer, owner, re
 				item.Decision.EditedProposed = edited.String
 			}
 		}
-		result = append(result, item)
+		result[item.RequestID] = append(result[item.RequestID], item)
 	}
 	return result, rows.Err()
 }

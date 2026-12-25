@@ -43,6 +43,8 @@ mock.module("./_components/ApplicationDashboard", () => ({
       <input type="checkbox" data-testid="notifications-toggle" checked={notificationEnabled ?? false} onChange={(event) => onNotificationChange(event.target.checked)} />
       <button type="button" data-testid="open-csv-import" onClick={onOpenCsvImport}>Import CSV</button>
       {csvImportOpen && csvImportPanel}
+      {props.reviewOpen && props.reviewPanel}
+      {props.resumeOpen && props.resumePanel}
     </div>;
   },
 }));
@@ -52,6 +54,8 @@ mock.module("./_components/SignInPanel", () => ({
 
 const { createRoot } = await import("react-dom/client");
 const { default: ApplicationTracker } = await import("./ApplicationTracker");
+// The tracker loads closed panels on demand; load them up front so opening one renders at once.
+await Promise.all(["CSVImportReview", "ReviewInboxPanel", "MasterResumePanel"].map((name) => import(`./_components/${name}`)));
 const originalFetch = globalThis.fetch;
 let root, container;
 
@@ -1260,4 +1264,41 @@ test("switching accounts closes the CSV review and cannot show the previous acco
   expect(container.querySelector("#csv-file")).toBeNull();
   const reads = requests.filter((request) => request.url === "/api/applications" && !request.options.method);
   expect(reads.at(-1).options.headers.Authorization).toBe("Bearer b");
+});
+
+test("a parent re-render does not make open panels refetch", async () => {
+  session = account("a");
+  const reads = [];
+  globalThis.fetch = async (url) => {
+    reads.push(String(url));
+    if (url.startsWith("/api/tasks")) return taskResponse();
+    if (url === "/api/notification-settings") return Response.json({ reminders_enabled: true });
+    if (url.startsWith("/api/intake/proposals")) return Response.json({ items: [], page_size: 25, next_cursor: null });
+    if (url.startsWith("/api/intake")) return Response.json({ items: [] });
+    if (url.startsWith("/api/resume/master")) return new Response(null, { status: 404 });
+    return response();
+  };
+  await render();
+  await act(async () => { dashboardProps.onOpenReview(); dashboardProps.onOpenResume(); });
+  const panelReads = () => reads.filter((url) => url.startsWith("/api/intake") || url.startsWith("/api/resume")).length;
+  const before = panelReads();
+  expect(before).toBeGreaterThan(0);
+  await act(async () => { dashboardProps.onOpenCsvImport(); });
+  expect(panelReads()).toBe(before);
+});
+
+test("an open panel's button closes it again", async () => {
+  session = account("a");
+  globalThis.fetch = async (url) => (url.startsWith("/api/tasks") ? taskResponse() : response());
+  await render();
+  for (const name of ["Intake", "Review", "Resume", "Evidence", "Discovery"]) {
+    const open = () => dashboardProps[`${name.toLowerCase()}Open`];
+    const toggle = async () => act(async () => { dashboardProps[`onOpen${name}`](); });
+    expect(open()).toBe(false);
+    // Read the props without mounting the panel's own requests where the mock does not render it.
+    await toggle();
+    expect(open()).toBe(true);
+    await toggle();
+    expect(open()).toBe(false);
+  }
 });
