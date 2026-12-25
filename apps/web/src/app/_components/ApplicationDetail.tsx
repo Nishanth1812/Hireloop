@@ -22,15 +22,14 @@ function messageFrom(error: unknown) {
   return error instanceof Error ? error.message : "Something went wrong. Please try again.";
 }
 
-// formatOccurredAt renders the server's UTC instant in the en-GB style used
-// everywhere else; occurred_at is server-generated, so UTC is the honest
-// display and never invents a time the candidate chose.
+// formatOccurredAt renders the server's instant in the reader's own zone, in
+// the en-GB style used everywhere else, and names the zone.
 function formatOccurredAt(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleString("en-GB", {
     day: "numeric", month: "short", year: "numeric",
-    hour: "2-digit", minute: "2-digit", timeZone: "UTC",
+    hour: "2-digit", minute: "2-digit", timeZoneName: "short",
   });
 }
 
