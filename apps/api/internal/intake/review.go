@@ -99,6 +99,10 @@ type Proposal struct {
 	SupersedesEventID string `json:"supersedes_event_id,omitempty"`
 	CreatedAt         string `json:"created_at"`
 	DecidedAt         string `json:"decided_at,omitempty"`
+	// TaskTitle and TaskDue describe TaskID as it is now, so a reviewer can see
+	// what would change. They are read with the proposal and never stored.
+	TaskTitle string `json:"task_title,omitempty"`
+	TaskDue   string `json:"task_due,omitempty"`
 }
 
 // ReviewInput is an edit of a proposed review. Pointer fields make "missing"
@@ -241,10 +245,13 @@ const proposalColumns = `p.id::text, p.evidence_id::text, e.excerpt, e.subject, 
 	COALESCE(to_char(p.due_date, 'YYYY-MM-DD'), ''), COALESCE(p.due_local, ''),
 	COALESCE(p.time_zone, ''), COALESCE(p.reminder_zone, ''),
 	COALESCE(p.event_id::text, ''), COALESCE(p.task_id::text, ''),
-	COALESCE(p.supersedes_event_id::text, ''), p.created_at, p.decided_at`
+	COALESCE(p.supersedes_event_id::text, ''), p.created_at, p.decided_at,
+	COALESCE(t.title, ''), COALESCE(to_char(t.due_date, 'YYYY-MM-DD'),
+		to_char(t.due_at AT TIME ZONE t.time_zone, 'YYYY-MM-DD HH24:MI ') || t.time_zone, '')`
 
 const proposalFrom = ` FROM public.intake_proposals p
-	JOIN public.intake_evidence e ON e.id = p.evidence_id AND e.user_id = p.user_id`
+	JOIN public.intake_evidence e ON e.id = p.evidence_id AND e.user_id = p.user_id
+	LEFT JOIN public.tasks t ON t.id = p.task_id AND t.user_id = p.user_id AND t.application_id = p.application_id`
 
 type scanner interface {
 	Scan(dest ...any) error
@@ -263,7 +270,7 @@ func scanProposal(row scanner) (Proposal, time.Time, error) {
 		&p.Status, &p.Kind, &p.Confidence, &p.Reason, &p.EventType, &p.Title,
 		&p.ApplicationID, &p.NewCompany, &p.NewRole, &p.Deadline.Precision,
 		&p.Deadline.Date, &p.Deadline.Local, &p.Deadline.TimeZone, &p.Deadline.ReminderZone,
-		&p.EventID, &p.TaskID, &p.SupersedesEventID, &created, &decided)
+		&p.EventID, &p.TaskID, &p.SupersedesEventID, &created, &decided, &p.TaskTitle, &p.TaskDue)
 	if err != nil {
 		return Proposal{}, time.Time{}, err
 	}
@@ -407,7 +414,6 @@ func (s *PostgresStore) Propose(ctx context.Context, owner, evidenceID string) (
 			return Proposal{}, err
 		}
 		supersedesEventID, targetTaskID = prior.EventID, prior.TaskID
-		draft.Reason = truncateBytes(prior.appendReason(draft), 1000)
 	}
 	var proposalID string
 	var created time.Time
@@ -471,13 +477,12 @@ func nullableText(value string) any {
 	return value
 }
 
-// priorUpdate is the existing, owner-scoped task deadline a reschedule or
-// cancellation would replace. EventID is empty when no confirmed event owns
-// that task; the task can still change, but no event chain is recorded.
+// priorUpdate is the existing, owner-scoped task a reschedule or cancellation
+// would change. EventID is empty when no confirmed event owns that task; the
+// task can still change, but no event chain is recorded.
 type priorUpdate struct {
-	EventID  string
-	TaskID   string
-	Deadline string
+	EventID string
+	TaskID  string
 }
 
 // changesTask reports whether approving this event changes an existing task.
@@ -485,51 +490,39 @@ func changesTask(eventType string) bool {
 	return eventType == EventReschedule || eventType == EventCancellation
 }
 
-// findPriorUpdate describes the task a reschedule or cancellation would change:
-// the named task, or with no taskID the newest open task with a deadline. Both
-// the task and its latest confirmed event are read only within one owned
-// application, so a wrong or guessed id can never enter a proposal.
+// findPriorUpdate returns the named task, or with no taskID the only task the
+// update can mean: the one open dated task that a confirmed update created or
+// changed, else the only open dated task. With several candidates it returns
+// nothing, so the reviewer chooses. Task and event are read only within one
+// owned application, so a wrong or guessed id can never enter a proposal.
 func findPriorUpdate(ctx context.Context, tx *sql.Tx, owner, applicationID, taskID string) (priorUpdate, error) {
-	var result priorUpdate
-	err := tx.QueryRowContext(ctx, `SELECT t.id::text,
-		COALESCE(to_char(t.due_date, 'YYYY-MM-DD'),
-			to_char(t.due_at AT TIME ZONE COALESCE(t.time_zone, 'UTC'), 'YYYY-MM-DD"T"HH24:MI'), ''),
+	rows, err := tx.QueryContext(ctx, `SELECT id, event_id FROM (SELECT t.id::text AS id, t.created_at,
 		COALESCE((SELECT e.id::text FROM public.application_events e
 			WHERE e.user_id = t.user_id AND e.application_id = t.application_id AND e.task_id = t.id
-			ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1), '')
+			ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1), '') AS event_id
 		FROM public.tasks t WHERE t.user_id = $1 AND t.application_id = $2
 		  AND CASE WHEN $3::uuid IS NOT NULL THEN t.id = $3::uuid
-			ELSE t.status = '`+tasks.StatusOpen+`' AND t.due_precision <> '`+tasks.PrecisionNone+`' END
-		ORDER BY t.created_at DESC, t.id DESC LIMIT 1`, owner, applicationID, nullableText(taskID)).
-		Scan(&result.TaskID, &result.Deadline, &result.EventID)
-	if errors.Is(err, sql.ErrNoRows) {
+			ELSE t.status = '`+tasks.StatusOpen+`' AND t.due_precision <> '`+tasks.PrecisionNone+`' END) candidates
+		ORDER BY event_id = '', created_at DESC, id DESC LIMIT 2`, owner, applicationID, nullableText(taskID))
+	if err != nil {
+		return priorUpdate{}, err
+	}
+	defer rows.Close()
+	var found []priorUpdate
+	for rows.Next() {
+		var prior priorUpdate
+		if err := rows.Scan(&prior.TaskID, &prior.EventID); err != nil {
+			return priorUpdate{}, err
+		}
+		found = append(found, prior)
+	}
+	if err := rows.Err(); err != nil {
+		return priorUpdate{}, err
+	}
+	if len(found) == 0 || len(found) == 2 && (found[0].EventID == "") == (found[1].EventID == "") {
 		return priorUpdate{}, nil
 	}
-	return result, err
-}
-
-// appendReason names the stored deadline and the proposed action using only
-// facts already recorded. It never fills in a missing date or time.
-func (p priorUpdate) appendReason(draft Draft) string {
-	if draft.EventType == EventCancellation {
-		if p.Deadline == "" {
-			return draft.Reason + " No open task with a deadline was found for this application; a cancellation needs an existing task."
-		}
-		return draft.Reason + " The open task with deadline " + p.Deadline +
-			" would be marked CANCELLED and its unsent reminders suppressed; no new deadline would be created."
-	}
-	if draft.EventType != EventReschedule {
-		return draft.Reason
-	}
-	if p.Deadline == "" {
-		return draft.Reason + " No open task with a deadline was found for this application; approval would create a new task."
-	}
-	target := "the deadline you choose explicitly"
-	if draft.Deadline.Precision == "date" {
-		target = draft.Deadline.Date + " (explicit date in this update)"
-	}
-	return draft.Reason + " The existing deadline is " + p.Deadline + "; a confirmed approval would move the task to " +
-		target + " and supersede the prior event without rewriting it."
+	return found[0], nil
 }
 
 // loadCandidates walks the owner's applications with a keyset, so a large
@@ -825,6 +818,9 @@ func (s *PostgresStore) EditProposal(ctx context.Context, owner, id string, in R
 			return Proposal{}, ErrInvalidReview
 		}
 		proposal.TaskID, proposal.SupersedesEventID = prior.TaskID, prior.EventID
+	}
+	if proposal.TaskID != before.TaskID {
+		proposal.TaskTitle, proposal.TaskDue = "", ""
 	}
 	if err := writeProposal(ctx, tx, owner, proposal); err != nil {
 		return Proposal{}, err
@@ -1122,8 +1118,7 @@ func ExportProposals(ctx context.Context, tx *sql.Tx, owners []string) ([]Propos
 	if len(owners) == 0 {
 		return []Proposal{}, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+proposalColumns+` FROM public.intake_proposals p
-		JOIN public.intake_evidence e ON e.id = p.evidence_id AND e.user_id = p.user_id
+	rows, err := tx.QueryContext(ctx, `SELECT `+proposalColumns+proposalFrom+`
 		WHERE p.user_id = ANY($1::text[]) AND e.retention_until > now() ORDER BY p.created_at, p.id`, owners)
 	if err != nil {
 		return nil, err
@@ -1135,6 +1130,8 @@ func ExportProposals(ctx context.Context, tx *sql.Tx, owners []string) ([]Propos
 			rows.Close()
 			return nil, err
 		}
+		// Tasks are exported on their own; this view is not repeated here.
+		proposal.TaskTitle, proposal.TaskDue = "", ""
 		result = append(result, proposal)
 	}
 	err = rows.Err()

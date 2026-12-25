@@ -181,9 +181,10 @@ func TestCSVPreviewRequiresAuth(t *testing.T) {
 }
 
 type previewRow struct {
-	RawRowNumber int               `json:"raw_row_number"`
-	Application  map[string]string `json:"application"`
-	Valid        bool              `json:"valid"`
+	RawRowNumber  int               `json:"raw_row_number"`
+	Application   map[string]string `json:"application"`
+	Valid         bool              `json:"valid"`
+	InvalidFields []string          `json:"invalid_fields"`
 }
 
 type previewResponse struct {
@@ -248,6 +249,12 @@ func TestCSVPreviewIncludesInvalidRowsWithRawValues(t *testing.T) {
 	}
 	if invalid.Application["status"] != "invalid-status" || invalid.Application["role"] != "NoRole" {
 		t.Fatalf("invalid row values were not preserved: %+v", invalid.Application)
+	}
+	if got := strings.Join(invalid.InvalidFields, ","); got != "company,status" {
+		t.Fatalf("invalid fields = %q, want company,status", got)
+	}
+	if len(parsed.Rows[0].InvalidFields) != 0 {
+		t.Fatalf("valid row names fields: %v", parsed.Rows[0].InvalidFields)
 	}
 	if parsed.ValidCount != 2 || parsed.InvalidCount != 1 {
 		t.Fatalf("counts = %d valid / %d invalid, want 2/1", parsed.ValidCount, parsed.InvalidCount)
@@ -320,6 +327,19 @@ func TestCSVPreviewAllDelimiters(t *testing.T) {
 				t.Fatalf("unexpected preview: %+v", parsed.Rows)
 			}
 		})
+	}
+}
+
+func TestCSVParseErrorsNameTheLine(t *testing.T) {
+	handler, _, token := clerkHandler(t, "subject-a", "owner-a")
+	body := csvJSON(t, map[string]any{
+		"delimiter":     ",",
+		"content":       "company,role\nAcme,Engineer\nGlobex",
+		"field_mapping": map[string]int{"company": 0, "role": 1},
+	})
+	res := requireAuth(t, handler, http.MethodPost, previewPath, token, body)
+	if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "line 3") {
+		t.Fatalf("response = %d %q, want 400 naming line 3", res.Code, res.Body.String())
 	}
 }
 

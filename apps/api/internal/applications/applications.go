@@ -128,6 +128,12 @@ type PatchInput struct {
 }
 
 func (i *Input) Valid() bool {
+	return len(i.InvalidFields()) == 0
+}
+
+// InvalidFields trims the values in place and names, by JSON field, the ones
+// Valid rejects.
+func (i *Input) InvalidFields() []string {
 	i.Company = strings.TrimSpace(i.Company)
 	i.Role = strings.TrimSpace(i.Role)
 	i.Source = strings.TrimSpace(i.Source)
@@ -138,10 +144,22 @@ func (i *Input) Valid() bool {
 	i.AppliedOn = strings.TrimSpace(i.AppliedOn)
 	i.ApplicationEmail = strings.TrimSpace(i.ApplicationEmail)
 	i.Notes = strings.TrimSpace(i.Notes)
-	return validText(i.Company) && validText(i.Role) && validStatus(i.Status) &&
-		validOptionalText(i.Source) && validOptionalText(i.Address) &&
-		validURL(i.URL) && validChannel(i.Channel) && validOptionalText(i.JobID) &&
-		validDate(i.AppliedOn) && validApplicationEmail(i.ApplicationEmail) && validNotes(i.Notes)
+	var invalid []string
+	for _, field := range []struct {
+		name string
+		ok   bool
+	}{
+		{"company", validText(i.Company)}, {"role", validText(i.Role)}, {"status", validStatus(i.Status)},
+		{"source", validOptionalText(i.Source)}, {"address", validOptionalText(i.Address)},
+		{"url", validURL(i.URL)}, {"channel", validChannel(i.Channel)}, {"job_id", validOptionalText(i.JobID)},
+		{"applied_on", validDate(i.AppliedOn)}, {"application_email", validApplicationEmail(i.ApplicationEmail)},
+		{"notes", validNotes(i.Notes)},
+	} {
+		if !field.ok {
+			invalid = append(invalid, field.name)
+		}
+	}
+	return invalid
 }
 
 func (i *PatchInput) Valid() bool {

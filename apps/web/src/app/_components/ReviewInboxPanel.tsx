@@ -19,6 +19,8 @@ export interface ReviewInboxProps {
   onEdit: (id: string, patch: ReviewProposalPatch) => Promise<ReviewProposal>;
   onApprove: (id: string) => Promise<ReviewProposal>;
   onDismiss: (id: string) => Promise<ReviewProposal>;
+  /** Changes when something new was captured, so the inbox reads again. */
+  refreshKey?: number;
   /** Reload applications and Today after a committed decision. */
   onCommitted: () => void;
 }
@@ -84,15 +86,17 @@ function deadlineLabel(deadline: ReviewDeadline): string {
 // the full plain-language source is in the proposal reason.
 function updateContext(proposal: ReviewProposal): string | null {
   const linked = proposal.task_id || proposal.supersedes_event_id;
+  const task = proposal.task_title
+    ? `“${proposal.task_title}”${proposal.task_due ? ` (now due ${proposal.task_due})` : ""}` : "the existing task";
   if (proposal.event_type === "reschedule") {
     return linked
-      ? `Reschedule: approval moves the existing task to the stated deadline${proposal.supersedes_event_id ? " and marks the earlier event superseded" : ""}. No stage is changed. Edit to see or change the task.`
-      : "Reschedule: no task to move was found, so approval would create a new task from the stated deadline. Edit to choose an existing task.";
+      ? `Reschedule: approval moves ${task} to the stated deadline${proposal.supersedes_event_id ? " and marks the earlier event superseded" : ""}. No stage is changed. Edit to change the task.`
+      : "Reschedule: no task was chosen, so approval would create a new task from the stated deadline. Edit to choose an existing task.";
   }
   if (proposal.event_type === "cancellation") {
     return linked
-      ? "Cancellation: approval marks the linked task CANCELLED and suppresses its unsent reminders. No new deadline is created. Edit to see or change the task."
-      : "Cancellation: no task to cancel was found, so this cannot be approved yet. Edit to choose the task, or dismiss this proposal.";
+      ? `Cancellation: approval marks ${task} CANCELLED and suppresses its unsent reminders. No new deadline is created. Edit to change the task.`
+      : "Cancellation: no task was chosen, so this cannot be approved yet. Edit to choose the task, or dismiss this proposal.";
   }
   return null;
 }
@@ -130,7 +134,7 @@ function TaskChoice({ id, applicationID, eventType, value, automatic, onListTask
       <label htmlFor={id}>Task to change</label>
       <select id={id} value={value ?? "auto"}
         onChange={(event) => onChange(event.target.value === "auto" ? null : event.target.value)}>
-        {automatic && <option value="auto">Newest open task with a deadline</option>}
+        {automatic && <option value="auto">Pick automatically if only one fits</option>}
         <option value="">{eventType === "cancellation" ? "No task chosen" : "Create a new task"}</option>
         {value && !tasks?.some((task) => task.id === value) && <option value={value}>Existing task</option>}
         {tasks?.map((task) => (
@@ -158,7 +162,7 @@ function TaskChoice({ id, applicationID, eventType, value, automatic, onListTask
  * dismissal need a second, explicit click before a request is sent.
  */
 export function ReviewInboxPanel({
-  applications, onListApplications, onListTasks, onListEvidence, onListProposals, onPrepare, onEdit, onApprove, onDismiss, onCommitted,
+  applications, onListApplications, onListTasks, onListEvidence, onListProposals, onPrepare, onEdit, onApprove, onDismiss, onCommitted, refreshKey,
 }: ReviewInboxProps) {
   const [allApplications, setAllApplications] = useState<Application[] | null>(null);
   const [applicationsError, setApplicationsError] = useState("");
@@ -202,7 +206,7 @@ export function ReviewInboxPanel({
       }
     })();
     return () => { cancelled = true; };
-  }, [cursor, pageIndex, reloadKey, onListProposals, onListEvidence]);
+  }, [cursor, pageIndex, reloadKey, refreshKey, onListProposals, onListEvidence]);
 
   useEffect(() => {
     if (!onListApplications) return;
@@ -290,6 +294,12 @@ export function ReviewInboxPanel({
     setNotice("");
     try {
       if (approve) {
+        // A date-only deadline needs a zone to be reminded in; without an edit
+        // none was saved, so send the browser's first.
+        const zone = browserTimeZone();
+        if (proposal.deadline.due_precision === "date" && !proposal.deadline.reminder_zone && zone) {
+          await onEdit(proposal.id, { reminder_zone: zone });
+        }
         await onApprove(proposal.id);
         setNotice("Approved. The event and action were saved together.");
         onCommitted();
@@ -375,6 +385,7 @@ export function ReviewInboxPanel({
         {page.items.map((proposal) => {
           const context = updateContext(proposal);
           const pending = confirming?.id === proposal.id ? confirming : null;
+          const nothingToCancel = proposal.event_type === "cancellation" && !proposal.task_id && !proposal.supersedes_event_id;
           return (
           <li key={proposal.id} className="review-card">
             <p className="review-card-meta">
@@ -521,7 +532,7 @@ export function ReviewInboxPanel({
                 <button className="button primary" type="button" disabled={busyID !== ""}
                   onClick={() => void decide(proposal, true)}>Confirm approval</button>
               ) : (
-                <button className="button primary" type="button" disabled={busyID !== "" || editingID === proposal.id}
+                <button className="button primary" type="button" disabled={busyID !== "" || editingID === proposal.id || nothingToCancel}
                   onClick={() => { setError(""); setConfirming({ id: proposal.id, approve: true }); }}>Approve</button>
               )}
               {pending && !pending.approve ? (

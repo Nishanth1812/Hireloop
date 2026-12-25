@@ -372,6 +372,11 @@ func eraseOwner(ctx context.Context, tx *sql.Tx, subject, supabaseID string) err
 		  WHERE job_id IN (SELECT id FROM reminder_jobs WHERE user_id = ANY($1::text[]))`, []any{owners}},
 		{`DELETE FROM reminder_provider_emails WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM reminder_jobs WHERE user_id = ANY($1::text[])`, []any{owners}},
+		// Review proposals and their candidate signals are owner-scoped and
+		// may hold a user's explicit decision. Matches cascade with proposals.
+		// They go before events: erasing an event clears a proposal's
+		// supersedes link, and the deletion guard rejects that update.
+		{`DELETE FROM intake_proposals WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM application_events WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM tasks WHERE user_id = ANY($1::text[])`, []any{owners}},
 		{`DELETE FROM application_email_identity_sends WHERE user_id = ANY($1::text[])`, []any{owners}},
@@ -400,9 +405,6 @@ func eraseOwner(ctx context.Context, tx *sql.Tx, subject, supabaseID string) err
 		// of the applications. They are owner-scoped and must be erased with
 		// the rest of the account, on both Delete and Reconcile.
 		{`DELETE FROM csv_import_operations WHERE user_id = ANY($1::text[])`, []any{owners}},
-		// Review proposals and their candidate signals are owner-scoped and
-		// may hold a user's explicit decision. Matches cascade with proposals.
-		{`DELETE FROM intake_proposals WHERE user_id = ANY($1::text[])`, []any{owners}},
 		// Manual intake evidence is owner-scoped and holds a bounded excerpt;
 		// it must be erased on both Delete and Reconcile like all other data.
 		{`DELETE FROM intake_evidence WHERE user_id = ANY($1::text[])`, []any{owners}},

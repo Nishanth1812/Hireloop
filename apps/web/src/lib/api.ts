@@ -226,7 +226,7 @@ async function authenticatedResponse(path: string, token: string, init: RequestI
 }
 
 function throwRequestError(response: Response): void {
-  if (response.status === 400) throw new Error("The API rejected these values. Check the highlighted fields and try again.");
+  if (response.status === 400) throw new Error("The API rejected these values. Check what you entered and try again.");
   if (response.status === 401) throw new Error("Your session has expired. Sign out and sign in again.");
   if (response.status === 503) throw new Error("The API or database is unavailable. Check that the API is running and configured.");
   if (!response.ok) throw new Error(`Could not complete the request (${response.status}).`);
@@ -236,6 +236,15 @@ async function request<T>(path: string, token: string, init: RequestInit = {}): 
   const response = await authenticatedResponse(path, token, init);
   throwRequestError(response);
   if (response.status === 204) return undefined as T;
+  return response.json();
+}
+
+// A rejected CSV names the line or mapping at fault in the caller's own file,
+// so that answer is shown instead of the general one.
+async function csvRequest<T>(path: string, token: string, init: RequestInit): Promise<T> {
+  const response = await authenticatedResponse(path, token, init);
+  if (response.status === 400) throw new Error(`The file was rejected: ${(await response.text()).trim()}`);
+  throwRequestError(response);
   return response.json();
 }
 
@@ -399,6 +408,8 @@ export type CSVPreviewRow = {
   valid: boolean;
   possible_matches: CSVPossibleMatch[];
   match_key: string;
+  /** Which values the API rejects, by field name. */
+  invalid_fields?: string[];
 };
 export type CSVPreviewResponse = {
   rows: CSVPreviewRow[];
@@ -506,7 +517,7 @@ async function csvFileContent(file: File): Promise<string> {
 
 export async function csvHeaders(token: string, file: File, delimiter: string): Promise<CSVHeadersResponse> {
   const content = await csvFileContent(file);
-  return request("/api/applications/csv/headers", token, {
+  return csvRequest("/api/applications/csv/headers", token, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ delimiter, content }),
@@ -520,7 +531,7 @@ export async function csvPreview(
   mapping: Record<string, number>,
 ): Promise<CSVPreviewResponse> {
   const content = await csvFileContent(file);
-  return request("/api/applications/csv/preview", token, {
+  return csvRequest("/api/applications/csv/preview", token, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ delimiter, content, field_mapping: mapping }),
@@ -882,6 +893,9 @@ export type ReviewProposal = {
   event_id?: string;
   /** Before a decision, the task a reschedule or cancellation would change. */
   task_id?: string;
+  /** That task as it is now: its title and current deadline. */
+  task_title?: string;
+  task_due?: string;
   /** Existing event this proposal would supersede, when one was identified. */
   supersedes_event_id?: string;
   created_at: string;

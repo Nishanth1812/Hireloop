@@ -128,6 +128,9 @@ test("reschedule and cancellation proposals explain what approval will change", 
     id: "p2",
     event_type: "reschedule",
     supersedes_event_id: "ev-1",
+    task_id: "t1",
+    task_title: "Phone screen",
+    task_due: "2026-12-01",
     reason: "Move from 2026-12-01 (existing deadline) to 2026-12-15 (this update).",
   };
   const cancellation = {
@@ -143,8 +146,8 @@ test("reschedule and cancellation proposals explain what approval will change", 
   });
   const text = container.textContent;
   expect(text).toContain("Move from 2026-12-01");
-  expect(text).toContain("Reschedule: approval moves the existing task");
-  expect(text).toContain("Cancellation: approval marks the linked task CANCELLED");
+  expect(text).toContain("Reschedule: approval moves “Phone screen” (now due 2026-12-01)");
+  expect(text).toContain("Cancellation: approval marks the existing task CANCELLED");
   expect(text).toContain("No new deadline is created");
 });
 
@@ -160,6 +163,7 @@ test("a cancellation without a task says so and lets the reviewer choose one", a
     onListTasks: async (id) => { asked.push(id); return [task("t1", "Phone screen"), task("t2", "Old call", "done")]; },
   });
   expect(container.textContent).toContain("cannot be approved yet");
+  expect(button("Approve").disabled).toBe(true);
   await click("Edit");
   expect(asked).toEqual(["a1"]);
   const options = [...container.querySelectorAll("#review-task-p1 option")].map((option) => option.textContent);
@@ -279,6 +283,31 @@ test("a date deadline sends the browser zone, but keeps a stored one", async () 
   expect(calls.edit[1][1]).toEqual({ due_date: "2026-12-11" });
 });
 
+test("approving a date-only deadline saves the browser zone first, so it is reminded", async () => {
+  const order = [];
+  const dated = { ...proposal, deadline: { due_precision: "date", due_date: "2026-12-10", due_local: "", time_zone: "", reminder_zone: "" } };
+  await render({
+    onListProposals: async () => ({ items: [dated], page_size: 25, next_cursor: null }),
+    onEdit: async (id, patch) => { order.push(patch); return { ...dated, id }; },
+    onApprove: async () => { order.push("approve"); return dated; },
+  });
+  await click("Approve");
+  await click("Confirm approval");
+  expect(order).toEqual([{ reminder_zone: Intl.DateTimeFormat().resolvedOptions().timeZone }, "approve"]);
+});
+
+test("a failed zone save stops the approval", async () => {
+  const dated = { ...proposal, deadline: { due_precision: "date", due_date: "2026-12-10", due_local: "", time_zone: "", reminder_zone: "" } };
+  await render({
+    onListProposals: async () => ({ items: [dated], page_size: 25, next_cursor: null }),
+    onEdit: async () => { throw new Error("Zone not saved."); },
+  });
+  await click("Approve");
+  await click("Confirm approval");
+  expect(calls.approve).toEqual([]);
+  expect(container.textContent).toContain("Zone not saved.");
+});
+
 test("only the chosen decision asks for confirmation", async () => {
   await render();
   await click("Approve");
@@ -314,4 +343,13 @@ test("a failed application read is announced, can be retried and keeps the curre
   await click("Retry");
   expect(container.querySelector('[role="alert"]')).toBeNull();
   expect(container.querySelector("#review-app-p1").textContent).toContain("Engineer at Acme");
+});
+
+test("a new capture makes the open inbox read again", async () => {
+  let reads = 0;
+  const onListProposals = async () => { reads += 1; return { items: [], page_size: 25, next_cursor: null }; };
+  const onListEvidence = async () => [];
+  await render({ onListProposals, onListEvidence, refreshKey: 0 });
+  await render({ onListProposals, onListEvidence, refreshKey: 1 });
+  expect(reads).toBe(2);
 });

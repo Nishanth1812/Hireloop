@@ -146,7 +146,7 @@ export function DiscoveryPanel({ load, savePreferences, saveListing, onSaved }: 
         </ul>
       )}
 
-      {error && !conflict && <p className="message error-message" role="alert">{error}</p>}
+      {error && !conflict && !unavailable && <p className="message error-message" role="alert">{error}</p>}
       {notice && <p className="message success-message" role="status">{notice}</p>}
     </section>
   );

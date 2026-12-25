@@ -3,7 +3,7 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import type { Application, Task, TaskPrecision } from "@/lib/api";
-import { zoneChoices } from "@/lib/tasks";
+import { browserTimeZone, zoneChoices } from "@/lib/tasks";
 
 export function TaskForm({ application, task, applications, saving, onSave, onCancel, autoFocus = true }: {
   application: Application;
@@ -15,7 +15,8 @@ export function TaskForm({ application, task, applications, saving, onSave, onCa
   autoFocus?: boolean;
 }) {
   const [precision, setPrecision] = useState<TaskPrecision>(task?.due_precision ?? "none");
-  const zones = zoneChoices(task?.time_zone);
+  const [defaultZone] = useState(() => task?.time_zone || browserTimeZone());
+  const zones = zoneChoices(defaultZone);
   const options = applications.some((item) => item.id === application.id)
     ? applications
     : [application, ...applications];
@@ -67,7 +68,7 @@ export function TaskForm({ application, task, applications, saving, onSave, onCa
             <label htmlFor="task-due-local">Local date and time</label>
             <input id="task-due-local" name="due_local" type="datetime-local" defaultValue={task?.due_local} required />
             <label htmlFor="task-time-zone">Time zone of that local time</label>
-            <select id="task-time-zone" name="time_zone" defaultValue={task?.time_zone ?? ""} required>
+            <select id="task-time-zone" name="time_zone" defaultValue={defaultZone} required>
               <option value="">Choose a time zone</option>
               {zones.map((zone) => <option key={zone} value={zone}>{zone}</option>)}
             </select>

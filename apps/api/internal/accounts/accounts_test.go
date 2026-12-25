@@ -983,6 +983,33 @@ func TestDeleteAccountRemovesAllOwnerDataAndPreservesControlOwner(t *testing.T) 
 	}
 }
 
+// Erasing an event clears links that point at it. Those updates must not trip
+// the deletion guard, or the account can never be deleted.
+func TestDeleteErasesSupersededUpdates(t *testing.T) {
+	db := testDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	f := seedOwner(t, ctx, db, "superseded", false)
+
+	var replaced string
+	if err := db.QueryRowContext(ctx, `SELECT id FROM application_events WHERE user_id = $1 AND application_id = $2`, f.subject, f.appID).Scan(&replaced); err != nil {
+		t.Fatalf("find seeded event: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO application_events (user_id, application_id, event_type, to_status, supersedes_event_id)
+		VALUES ($1, $2, 'created', 'saved', $3)`, f.subject, f.appID, replaced); err != nil {
+		t.Fatalf("seed superseding event: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO intake_proposals (user_id, evidence_id, kind, confidence, event_type, title, reason, supersedes_event_id)
+		SELECT $1, id, 'match', 'high', 'reschedule', 'Moved', '', $2 FROM intake_evidence WHERE user_id = $1`, f.subject, replaced); err != nil {
+		t.Fatalf("seed superseding proposal: %v", err)
+	}
+
+	if _, err := (&Store{DB: db}).Delete(ctx, f.subject); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	requireZero(t, "superseded updates", countRows(t, ctx, db, f))
+}
+
 func TestConcurrentOwnerWriteCannotOutliveDeletion(t *testing.T) {
 	db := testDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

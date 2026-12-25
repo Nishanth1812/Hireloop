@@ -128,9 +128,9 @@ export function browserTimeZone(): string {
   }
 }
 
-// A short, explicit list keeps the form small. An existing task's zone is
-// prepended so editing never silently changes it to one of these choices.
-export const TIME_ZONE_CHOICES = [
+// Common zones first, then every other zone the browser knows. An existing
+// task's zone is prepended so editing never silently changes it.
+const COMMON_ZONES = [
   "Asia/Kolkata",
   "UTC",
   "Europe/London",
@@ -140,6 +140,11 @@ export const TIME_ZONE_CHOICES = [
   "Asia/Singapore",
   "Asia/Tokyo",
   "Australia/Sydney",
+];
+
+export const TIME_ZONE_CHOICES = [
+  ...COMMON_ZONES,
+  ...Intl.supportedValuesOf("timeZone").filter((zone) => !COMMON_ZONES.includes(zone)),
 ];
 
 export function zoneChoices(current?: string): string[] {

@@ -84,7 +84,7 @@ export class DiscoveryHTTPError extends Error {
 }
 
 function messageForStatus(status: number): string {
-  if (status === 400) return "The API rejected these values. Check the highlighted fields and try again.";
+  if (status === 400) return "The API rejected these values. Check what you entered and try again.";
   if (status === 401) return "Your session has expired. Sign out and sign in again.";
   if (status === 404) return "That listing is no longer available.";
   if (status === 409) return "These preferences changed in another window. Reload them, then save again.";

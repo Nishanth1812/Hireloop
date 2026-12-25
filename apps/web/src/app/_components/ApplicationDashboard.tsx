@@ -76,6 +76,7 @@ type Props = {
   onCancelTaskEdit: () => void;
   onCompleteTask: (task: Task) => void;
   onCancelTask: (task: Task) => void;
+  onReopenTask: (task: Task) => void;
   onExport: (task: Task) => void;
   csvImportOpen: boolean;
   onOpenCsvImport: () => void;
@@ -103,7 +104,7 @@ export function ApplicationDashboard({
   notificationEnabled, notificationLoading, notificationSaving, notificationError, notificationNotice, onNotificationChange,
   accountGetToken, onAccountDeletionAccepted,
   onCreate, onStatusChange, onEdit, onCancelEdit, onSaveEdit, onRemove, onAddTask, onApplyFilters, onClearFilters,
-  onPrevious, onNext, onToggleFinished, onTaskGroupChange, onTaskPrevious, onTaskNext, onRetryApplications, onRetryTasks, onEditTask, onSaveTask, onCancelTaskEdit, onCompleteTask, onCancelTask, onExport,
+  onPrevious, onNext, onToggleFinished, onTaskGroupChange, onTaskPrevious, onTaskNext, onRetryApplications, onRetryTasks, onEditTask, onSaveTask, onCancelTaskEdit, onCompleteTask, onCancelTask, onReopenTask, onExport,
   csvImportOpen, onOpenCsvImport, csvImportPanel,
   intakeOpen, onOpenIntake, intakePanel,
   reviewOpen, onOpenReview, reviewPanel,
@@ -170,7 +171,7 @@ export function ApplicationDashboard({
         <button
           className="button quiet csv-import-cta"
           type="button"
-          disabled={captureUnavailable}
+          disabled={captureUnavailable && !csvImportOpen}
           aria-expanded={csvImportOpen}
           aria-controls="csv-import-panel"
           aria-describedby={captureUnavailable ? "csv-import-disabled" : undefined}
@@ -305,6 +306,7 @@ export function ApplicationDashboard({
         onEdit={onEditTask}
         onComplete={onCompleteTask}
         onCancel={onCancelTask}
+        onReopen={onReopenTask}
         onExport={onExport}
         onRetry={onRetryTasks}
       />

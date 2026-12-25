@@ -318,7 +318,20 @@ func RenderTailoredMarkdown(sections Sections) (string, error) {
 	if err := sections.Valid(); err != nil {
 		return "", err
 	}
+	// "Other" starts with whatever stood above the first section, normally the
+	// name and contact details, so it goes back to the top of the résumé.
+	header := 0
+	for header < len(sections.Other) && !unknownHeading(sections.Other[header]) && !otherHeading(sections.Other[header]) {
+		header++
+	}
 	parts := []string{"# Résumé"}
+	if header > 0 {
+		parts = []string{"# " + sections.Other[0]}
+		if header > 1 {
+			parts = append(parts, strings.Join(sections.Other[1:header], "  \n"))
+		}
+		sections.Other = sections.Other[header:]
+	}
 	if sections.Summary != "" {
 		parts = append(parts, "## Summary\n"+sections.Summary)
 	}

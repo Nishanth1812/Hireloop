@@ -46,7 +46,7 @@ function applicationEmailStatus(application: Application, identities: EmailIdent
   return verified ? "verified; never used for notifications" : "unverified; never used for notifications";
 }
 
-function TaskCard({ task, application, emailIdentities, busy, reminderStatusAvailable, reminderStatuses, onEdit, onComplete, onCancel, onExport }: {
+function TaskCard({ task, application, emailIdentities, busy, reminderStatusAvailable, reminderStatuses, onEdit, onComplete, onCancel, onReopen, onExport }: {
   task: Task;
   application?: Application;
   emailIdentities: EmailIdentity[] | null | undefined;
@@ -56,6 +56,7 @@ function TaskCard({ task, application, emailIdentities, busy, reminderStatusAvai
   onEdit: (task: Task, application?: Application) => void;
   onComplete: (task: Task) => void;
   onCancel: (task: Task) => void;
+  onReopen: (task: Task) => void;
   onExport: (task: Task) => void;
 }) {
   const deadline = deadlineText(task);
@@ -88,6 +89,12 @@ function TaskCard({ task, application, emailIdentities, busy, reminderStatusAvai
           onClick={() => onExport(task)} aria-label={`Export ${task.title} calendar entry`}>Export ICS</button>
         {task.status !== "open" && <span className="task-status">Status: {task.status}</span>}
       </div>
+      {task.status !== "open" && (
+        <div className="task-actions">
+          <button className="button quiet" type="button" disabled={busy}
+            onClick={() => onReopen(task)} aria-label={`Reopen ${task.title}`}>Reopen</button>
+        </div>
+      )}
       {task.status === "open" && (
         <div className="task-actions">
           <button className="button quiet" type="button" disabled={busy}
@@ -102,7 +109,7 @@ function TaskCard({ task, application, emailIdentities, busy, reminderStatusAvai
   );
 }
 
-export function TodayPanel({ tasks, applications, emailIdentities, total, page, hasPrevious, hasNext, loading, loadError, showAll, group, groupCounts, busyId, reminderStatus, reminderStatusAvailable, onToggleFinished, onGroupChange, onPrevious, onNext, onEdit, onComplete, onCancel, onExport, onRetry }: {
+export function TodayPanel({ tasks, applications, emailIdentities, total, page, hasPrevious, hasNext, loading, loadError, showAll, group, groupCounts, busyId, reminderStatus, reminderStatusAvailable, onToggleFinished, onGroupChange, onPrevious, onNext, onEdit, onComplete, onCancel, onReopen, onExport, onRetry }: {
   tasks: Task[];
   applications: Application[];
   emailIdentities: EmailIdentity[] | null | undefined;
@@ -125,6 +132,7 @@ export function TodayPanel({ tasks, applications, emailIdentities, total, page, 
   onEdit: (task: Task, application?: Application) => void;
   onComplete: (task: Task) => void;
   onCancel: (task: Task) => void;
+  onReopen: (task: Task) => void;
   onExport: (task: Task) => void;
   onRetry: () => void;
 }) {
@@ -205,7 +213,7 @@ export function TodayPanel({ tasks, applications, emailIdentities, total, page, 
             {group.tasks.map((task) => (
               <TaskCard key={task.id} task={task} application={applicationsByID.get(task.application_id)} emailIdentities={emailIdentities}
                 reminderStatusAvailable={reminderStatusAvailable} reminderStatuses={reminderStatus?.[task.id]}
-                busy={busyId === task.id} onEdit={onEdit} onComplete={onComplete} onCancel={onCancel} onExport={onExport} />
+                busy={busyId === task.id} onEdit={onEdit} onComplete={onComplete} onCancel={onCancel} onReopen={onReopen} onExport={onExport} />
             ))}
           </ul>
         </section>
@@ -220,7 +228,7 @@ export function TodayPanel({ tasks, applications, emailIdentities, total, page, 
               {finished.map((task) => (
                 <TaskCard key={task.id} task={task} application={applicationsByID.get(task.application_id)} emailIdentities={emailIdentities}
                   reminderStatusAvailable={reminderStatusAvailable} reminderStatuses={reminderStatus?.[task.id]}
-                  busy={busyId === task.id} onEdit={onEdit} onComplete={onComplete} onCancel={onCancel} onExport={onExport} />
+                  busy={busyId === task.id} onEdit={onEdit} onComplete={onComplete} onCancel={onCancel} onReopen={onReopen} onExport={onExport} />
               ))}
             </ul>
           )}

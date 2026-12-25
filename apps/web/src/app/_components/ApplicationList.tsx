@@ -50,7 +50,8 @@ export function ApplicationList({ result, filters, page, hasPrevious, hasNext, l
               ? hasFilters ? "No applications match these filters." : "No applications yet."
               : `Showing ${applications.length} on this page · ${result.total} total`}
       </p>
-      {loading ? (
+      {/* Rows stay during a reload so focus and position are not lost. */}
+      {loading && applications.length === 0 ? (
         <p className="loading">Loading applications…</p>
       ) : result.total === 0 && !loadError ? (
         <div className="empty-state" role="status">

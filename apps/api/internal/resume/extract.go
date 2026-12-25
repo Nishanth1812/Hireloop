@@ -12,8 +12,8 @@ import (
 // line is ever reworded, attributed or dated. Text the extractor cannot place
 // is preserved verbatim for the user. Nothing is persisted here.
 //
-// Unknown headings are ordinary text and stay in "other". A line that looks
-// like a section but is not in the closed heading set is not guessed at.
+// Markdown headings and a few common headings with no section of their own go
+// to "other". Any other line is content; nothing is guessed at.
 func Extract(in ExtractInput) (Sections, error) {
 	if err := validExtractFileName(in.FileName); err != nil {
 		return Sections{}, err
@@ -42,7 +42,7 @@ func Extract(in ExtractInput) (Sections, error) {
 			current = key
 			continue
 		}
-		if unknownHeading(line) {
+		if unknownHeading(line) || otherHeading(line) {
 			// An unrecognised heading is not content of the previous section.
 			// Keep the line verbatim and place everything after it in other.
 			current = ""
@@ -124,6 +124,21 @@ func sectionHeading(line string) (string, bool) {
 	value = strings.TrimSpace(strings.TrimSuffix(value, ":"))
 	key, ok := sectionAliases[strings.ToLower(value)]
 	return key, ok
+}
+
+// otherHeadings start a part of a résumé that has no section here, so what
+// follows must not be filed under the section above it. Words that also appear
+// as sub-headings inside a job, such as "achievements", are left out.
+var otherHeadings = map[string]bool{
+	"hobbies": true, "interests": true, "hobbies and interests": true, "hobbies & interests": true,
+	"references": true, "awards": true, "publications": true, "volunteering": true,
+	"volunteer experience": true, "extracurricular activities": true,
+	"extra-curricular activities": true, "positions of responsibility": true,
+	"personal details": true, "declaration": true,
+}
+
+func otherHeading(line string) bool {
+	return otherHeadings[strings.ToLower(strings.TrimSpace(strings.TrimSuffix(line, ":")))]
 }
 
 // unknownHeading identifies a markdown heading that is not in the closed

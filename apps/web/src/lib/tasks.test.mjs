@@ -117,7 +117,7 @@ test("valid wall times are not flagged, including non-hour zones and date-only d
 
 test("an edited task's zone stays available in the choice list", () => {
   assert.ok(tasks.TIME_ZONE_CHOICES.includes("Asia/Kolkata"));
-  assert.deepEqual(tasks.zoneChoices("Pacific/Fiji").slice(0, 1), ["Pacific/Fiji"]);
+  assert.deepEqual(tasks.zoneChoices("US/Pacific").slice(0, 1), ["US/Pacific"]);
   assert.deepEqual(tasks.zoneChoices("UTC"), tasks.TIME_ZONE_CHOICES);
 });
 
@@ -180,4 +180,11 @@ test("Today groups cover every task exactly once with honest labels", () => {
 test("an offset with seconds counts them as seconds, not minutes", () => {
   // Before 1906 India used local mean time, UTC+05:53:28.
   assert.equal(tasks.localDeadlineIssue("1800-06-01T12:00", "Asia/Kolkata"), null);
+});
+
+test("every browser zone is offered once, common ones first", () => {
+  assert.equal(tasks.TIME_ZONE_CHOICES[0], "Asia/Kolkata");
+  assert.ok(tasks.TIME_ZONE_CHOICES.includes("America/Chicago"));
+  assert.ok(tasks.TIME_ZONE_CHOICES.includes("Asia/Dubai"));
+  assert.equal(new Set(tasks.TIME_ZONE_CHOICES).size, tasks.TIME_ZONE_CHOICES.length);
 });

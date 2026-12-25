@@ -40,3 +40,10 @@ test("switching to another task resets the deadline kind to that task's", async 
   await open(null);
   expect(container.querySelector("#task-title-input").value).toBe("");
 });
+
+test("an exact time starts on the browser's zone and keeps a stored one", async () => {
+  await open({ ...task("t3", "instant"), time_zone: "" });
+  expect(container.querySelector("#task-time-zone").value).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  await open({ ...task("t4", "instant"), time_zone: "America/Chicago" });
+  expect(container.querySelector("#task-time-zone").value).toBe("America/Chicago");
+});

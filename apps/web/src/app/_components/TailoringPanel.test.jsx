@@ -169,3 +169,39 @@ test("a decision reads back only the review list", async () => {
   expect(fetchCalls[0]).toContain("/decision");
   expect(fetchCalls[1]).toContain("/tailoring/requests");
 });
+
+test("ticking consent saves it as enabled even though the token arrives later", async () => {
+  const sent = [];
+  let enabled = false;
+  const base = globalThis.fetch;
+  globalThis.fetch = async (path, options = {}) => {
+    if (String(path).endsWith("/consent")) { sent.push(JSON.parse(options.body)); enabled = sent.at(-1).enabled; return Response.json({}); }
+    if (String(path).endsWith("/api/resume/providers")) return Response.json({ providers: [{ id: "mock", model: "mock-v1", available: true, operations: [{ operation: "tailor_resume", enabled }] }] });
+    return base(path, options);
+  };
+  const slowToken = () => new Promise((resolve) => setTimeout(() => resolve("token"), 5));
+  const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 40)));
+  await act(async () => root.render(<TailoringPanel applicationId="application-1" getToken={slowToken} />));
+  await settle();
+  const box = () => container.querySelector("input[type=checkbox]");
+  await act(async () => box().click());
+  await settle();
+  expect(sent).toEqual([{ enabled: true }]);
+  expect(box().checked).toBe(true);
+  await act(async () => box().click());
+  await settle();
+  expect(sent[1]).toEqual({ enabled: false });
+});
+
+test("a suggestion names its evidence by title, not by id", async () => {
+  const base = globalThis.fetch;
+  const request = suggestionRequest();
+  request.suggestions[0].suggestion.evidence_refs = ["e1", "unknown-ref"];
+  globalThis.fetch = async (path, options = {}) => {
+    if (String(path).startsWith("/api/resume/evidence")) return Response.json({ count: 1, items: [{ id: "e1", title: "Infra project", description: "", skills: [] }] });
+    if (String(path).includes("/tailoring/requests")) return Response.json({ items: [request] });
+    return base(path, options);
+  };
+  await act(async () => root.render(<TailoringPanel applicationId="application-1" getToken={getToken} />));
+  expect(container.textContent).toContain("Evidence: Infra project, unknown-ref");
+});

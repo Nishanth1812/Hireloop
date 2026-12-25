@@ -845,3 +845,9 @@ test("the status filter offers every stage", async () => {
   const values = [...container.querySelectorAll("#filter-status option")].map((option) => option.value);
   expect(values).toEqual(["", "saved", "applied", "interviewing", "offer", "accepted", "rejected", "withdrawn"]);
 });
+
+test("rows stay in place while the list reloads, so focus is not lost", async () => {
+  await render(<ApplicationList {...listProps({ loading: true })} />);
+  expect(container.querySelector("button.edit-button")).not.toBeNull();
+  expect(container.querySelector(".loading")).toBeNull();
+});
