@@ -257,3 +257,15 @@ func TestPreferencesValidationBoundsValues(t *testing.T) {
 		t.Fatalf("valid preferences rejected: %v", err)
 	}
 }
+
+func TestDeduplicateReplacesTheWholeListingWhenANewerOneWins(t *testing.T) {
+	old := Listing{ID: "1", ExternalID: "a", SourceID: "one", Title: "Engineer", Company: "Acme", ListingURL: "https://jobs.example.test/1", FreshnessAt: time.Unix(100, 0)}
+	newer := old
+	newer.ID, newer.ExternalID, newer.SourceID, newer.FreshnessAt = "2", "b", "two", time.Unix(200, 0)
+	for _, items := range [][]Listing{{old, newer}, {newer, old}} {
+		got := Deduplicate(items)
+		if len(got) != 1 || got[0].ID != "2" || got[0].ExternalID != "b" || got[0].SourceID != "two" || got[0].DuplicateCount != 2 {
+			t.Fatalf("deduplicated = %+v", got)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -119,6 +120,26 @@ func (s PostgresStore) SavePreferences(ctx context.Context, owner, expectedStamp
 	return result, nil
 }
 
+const listingRetentionDays = 30
+
+type listingRow struct {
+	ExternalID      string       `json:"external_id"`
+	Title           string       `json:"title"`
+	Company         string       `json:"company"`
+	Location        string       `json:"location"`
+	RemotePolicy    RemotePolicy `json:"remote_policy"`
+	SalaryMin       *int64       `json:"salary_min"`
+	SalaryMax       *int64       `json:"salary_max"`
+	SalaryCurrency  string       `json:"salary_currency"`
+	VisaSponsorship VisaPolicy   `json:"visa_sponsorship"`
+	PostedAt        *time.Time   `json:"posted_at"`
+	FetchedAt       time.Time    `json:"fetched_at"`
+	FreshnessAt     time.Time    `json:"freshness_at"`
+	ListingURL      string       `json:"listing_url"`
+	Keywords        []string     `json:"keywords"`
+	ContentHash     string       `json:"content_hash"`
+}
+
 func (s PostgresStore) Publish(ctx context.Context, source SourceConfig, items []Listing) error {
 	if s.DB == nil || validateSourceConfig(source) != nil {
 		return ErrSourceUnavailable
@@ -139,26 +160,50 @@ func (s PostgresStore) Publish(ctx context.Context, source SourceConfig, items [
 		freshness_sla_seconds=EXCLUDED.freshness_sla_seconds,cost_assessment_ref=EXCLUDED.cost_assessment_ref,
 		cost_per_fetch=EXCLUDED.cost_per_fetch,rate_limit=EXCLUDED.rate_limit,health_state='healthy',last_fetched_at=now(),last_error=NULL,updated_at=now()`,
 		source.ID, source.Name, source.AdapterID, source.Endpoint, hosts, source.Compliance.PermissionReference,
-		source.Compliance.TermsURL, source.Compliance.TermsCheckedAt, int64(source.Compliance.FreshnessSLA.Seconds()),
+		source.Compliance.TermsURL, source.Compliance.TermsCheckedAt, int64(math.Ceil(source.Compliance.FreshnessSLA.Seconds())),
 		source.Compliance.CostAssessmentRef, source.Compliance.CostPerFetch, source.Compliance.RateLimit); err != nil {
 		return err
 	}
+	rows := make([]listingRow, 0, len(items))
+	// One statement cannot update a row twice, so a repeated hash keeps the last.
+	byHash := map[string]int{}
 	for i := range items {
 		if err := validateListing(&items[i], source, items[i].FetchedAt); err != nil {
 			return err
 		}
-		keywords, _ := json.Marshal(items[i].Keywords)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO public.discovery_listings
-			(source_id,external_id,title,company,location,remote_policy,salary_min,salary_max,salary_currency,visa_sponsorship,
-			 posted_at,fetched_at,freshness_at,listing_url,keywords,content_hash)
-			VALUES ($1,NULLIF($2,''),$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16)
-			ON CONFLICT (source_id,content_hash) DO UPDATE SET fetched_at=EXCLUDED.fetched_at,
-			freshness_at=CASE WHEN public.discovery_listings.posted_at IS NULL THEN EXCLUDED.freshness_at ELSE public.discovery_listings.freshness_at END,
-			updated_at=now()`, source.ID, items[i].ExternalID, items[i].Title, items[i].Company, items[i].Location,
-			items[i].RemotePolicy, items[i].SalaryMin, items[i].SalaryMax, items[i].SalaryCurrency, items[i].VisaSponsorship,
-			items[i].PostedAt, items[i].FetchedAt, items[i].FreshnessAt, items[i].ListingURL, keywords, items[i].ContentHash); err != nil {
-			return err
+		item := items[i]
+		row := listingRow{item.ExternalID, item.Title, item.Company, item.Location, item.RemotePolicy, item.SalaryMin, item.SalaryMax,
+			item.SalaryCurrency, item.VisaSponsorship, item.PostedAt, item.FetchedAt, item.FreshnessAt, item.ListingURL, item.Keywords, item.ContentHash}
+		if at, seen := byHash[item.ContentHash]; seen {
+			rows[at] = row
+			continue
 		}
+		byHash[item.ContentHash] = len(rows)
+		rows = append(rows, row)
+	}
+	batch, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO public.discovery_listings
+		(source_id,external_id,title,company,location,remote_policy,salary_min,salary_max,salary_currency,visa_sponsorship,
+		 posted_at,fetched_at,freshness_at,listing_url,keywords,content_hash)
+		SELECT $1,NULLIF(external_id,''),title,company,location,remote_policy,salary_min,salary_max,salary_currency,visa_sponsorship,
+		 posted_at,fetched_at,freshness_at,listing_url,keywords,content_hash
+		FROM jsonb_to_recordset($2::jsonb) AS t(external_id text,title text,company text,location text,remote_policy text,
+		 salary_min bigint,salary_max bigint,salary_currency text,visa_sponsorship text,posted_at timestamptz,
+		 fetched_at timestamptz,freshness_at timestamptz,listing_url text,keywords jsonb,content_hash text)
+		ON CONFLICT (source_id,content_hash) DO UPDATE SET fetched_at=EXCLUDED.fetched_at,
+		freshness_at=CASE WHEN public.discovery_listings.posted_at IS NULL THEN EXCLUDED.freshness_at ELSE public.discovery_listings.freshness_at END,
+		updated_at=now()`, source.ID, string(batch)); err != nil {
+		return err
+	}
+	// fetched_at moves on every sighting, so this drops only listings the source
+	// stopped returning. Saved ones stay.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM public.discovery_listings l
+		WHERE l.source_id=$1 AND l.fetched_at < now() - make_interval(days => $2)
+		AND NOT EXISTS (SELECT 1 FROM public.discovery_saved_listings s WHERE s.listing_id=l.id)`, source.ID, listingRetentionDays); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -219,7 +264,8 @@ func (s PostgresStore) List(ctx context.Context, owner string, now time.Time) (L
 		l.listing_url,l.keywords,l.content_hash,s.freshness_sla_seconds
 		FROM public.discovery_listings l JOIN public.discovery_sources s ON s.id=l.source_id
 		WHERE s.enabled AND s.health_state='healthy' AND NOT (l.source_id = ANY($1::text[]))
-		ORDER BY l.freshness_at DESC,l.id LIMIT 500`, hiddenSources(prefs))
+		AND (NOT $2 OR l.visa_sponsorship='yes')
+		ORDER BY l.freshness_at DESC,l.id LIMIT 500`, hiddenSources(prefs), prefs.VisaRequired)
 	if err != nil {
 		return ListResult{}, err
 	}
@@ -278,8 +324,13 @@ func (s PostgresStore) SaveToTracker(ctx context.Context, owner, listingID strin
 		return SaveResult{}, err
 	}
 	var appID string
-	err = tx.QueryRowContext(ctx, `SELECT application_id::text FROM public.discovery_saved_listings WHERE user_id=$1 AND listing_id=$2`, owner, listingID).Scan(&appID)
+	var saved []byte
+	err = tx.QueryRowContext(ctx, `SELECT application_id::text, attribution_snapshot FROM public.discovery_saved_listings WHERE user_id=$1 AND listing_id=$2`, owner, listingID).Scan(&appID, &saved)
 	if err == nil {
+		var attribution []Attribution
+		if err := json.Unmarshal(saved, &attribution); err != nil {
+			return SaveResult{}, err
+		}
 		app, err := applications.GetInTx(ctx, tx, owner, appID)
 		if err != nil {
 			return SaveResult{}, err
@@ -287,7 +338,7 @@ func (s PostgresStore) SaveToTracker(ctx context.Context, owner, listingID strin
 		if err := tx.Commit(); err != nil {
 			return SaveResult{}, err
 		}
-		return SaveResult{Application: app, AlreadySaved: true}, nil
+		return SaveResult{Application: app, Attribution: attribution, AlreadySaved: true}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return SaveResult{}, err
