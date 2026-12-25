@@ -221,6 +221,8 @@ func (f *forwarding) alias(w http.ResponseWriter, r *http.Request, owner, action
 	if err != nil {
 		if errors.Is(err, intake.ErrAliasNotFound) {
 			http.Error(w, "alias not found", 404)
+		} else if errors.Is(err, intake.ErrAliasExists) {
+			http.Error(w, "a forwarding address already exists", http.StatusConflict)
 		} else {
 			http.Error(w, "forwarding unavailable", http.StatusServiceUnavailable)
 		}
@@ -352,6 +354,17 @@ func (f *forwarding) receive(w http.ResponseWriter, r *http.Request, store intak
 		return
 	}
 	proposal, err := review.Propose(r.Context(), owner, evidence.ID)
+	if errors.Is(err, intake.ErrEvidenceReviewed) {
+		// The same email arrived again after its review. It is already handled,
+		// so the sender must not see a failure and retry or bounce it.
+		completed = true
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			EvidenceID string `json:"evidence_id"`
+			Status     string `json:"status"`
+		}{evidence.ID, "already_reviewed"})
+		return
+	}
 	if err != nil {
 		recordIntakeRejection("proposal_unavailable")
 		http.Error(w, "forwarding unavailable", http.StatusServiceUnavailable)

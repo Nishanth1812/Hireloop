@@ -139,8 +139,12 @@ func New(d Deps) http.Handler {
 	// capture store keeps its old behavior; the review endpoints fail closed.
 	reviewStore, _ := intakeStore.(intakeReviewStore)
 	intakeLimiter := newIntakeLimiter(intakePolicy)
+	// Preparing a review has its own allowance: sharing the capture budget
+	// halved it, because every capture is followed by a review.
+	proposeLimiter := newScopedIntakeLimiter(intakePolicy, "prepare_review", nil)
 	if shared, ok := intakeStore.(intake.RequestRateStore); ok {
 		intakeLimiter.shared = shared
+		proposeLimiter.shared = shared
 	}
 	mux := http.NewServeMux()
 	tailoringStore, _ := resumeStore.(resume.TailoringStore)
@@ -331,7 +335,7 @@ func New(d Deps) http.Handler {
 			http.Error(w, "invalid verification code", http.StatusBadRequest)
 			return
 		}
-		identity, err := emailIdentities.Verify(r.Context(), u.ID, id, input.Code)
+		identity, err := emailIdentities.Verify(r.Context(), u.ID, id, strings.TrimSpace(input.Code))
 		if err != nil {
 			writeEmailIdentityError(w, err)
 			return
@@ -431,7 +435,7 @@ func New(d Deps) http.Handler {
 		if !ok {
 			return
 		}
-		writePropose(w, r, reviewStore, u.ID, intakeLimiter)
+		writePropose(w, r, reviewStore, u.ID, proposeLimiter)
 	})
 	mux.HandleFunc("GET /api/intake/proposals", func(w http.ResponseWriter, r *http.Request) {
 		u, ok := authenticate(w, r)
