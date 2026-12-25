@@ -9,6 +9,8 @@ import { browserTimeZone, localDeadlineIssue } from "@/lib/tasks";
 
 export interface ReviewInboxProps {
   applications: Application[];
+  /** Whole-account read, so a review can be linked to an application on any page. */
+  onListApplications?: () => Promise<Application[]>;
   onListEvidence: () => Promise<IntakeEvidence[]>;
   onListProposals: (cursor: string | null) => Promise<ReviewProposalPage>;
   onPrepare: (evidenceID: string) => Promise<ReviewProposal>;
@@ -45,7 +47,7 @@ function editorFrom(proposal: ReviewProposal): Editor {
     duePrecision: proposal.deadline.due_precision,
     dueDate: proposal.deadline.due_date,
     dueLocal: proposal.deadline.due_local,
-    timeZone: proposal.deadline.time_zone,
+    timeZone: proposal.deadline.time_zone || browserTimeZone(),
     newCompany: proposal.new_company,
     newRole: proposal.new_role,
   };
@@ -85,8 +87,11 @@ function updateContext(proposal: ReviewProposal): string | null {
  * dismissal need a second, explicit click before a request is sent.
  */
 export function ReviewInboxPanel({
-  applications, onListEvidence, onListProposals, onPrepare, onEdit, onApprove, onDismiss, onCommitted,
+  applications, onListApplications, onListEvidence, onListProposals, onPrepare, onEdit, onApprove, onDismiss, onCommitted,
 }: ReviewInboxProps) {
+  const [allApplications, setAllApplications] = useState<Application[] | null>(null);
+  const [applicationsError, setApplicationsError] = useState("");
+  const [applicationsKey, setApplicationsKey] = useState(0);
   const [history, setHistory] = useState<Array<string | null>>([null]);
   const [pageIndex, setPageIndex] = useState(0);
   const [page, setPage] = useState<ReviewProposalPage>({ items: [], page_size: 25, next_cursor: null });
@@ -96,7 +101,7 @@ export function ReviewInboxPanel({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busyID, setBusyID] = useState("");
-  const [confirmingID, setConfirmingID] = useState("");
+  const [confirming, setConfirming] = useState<{ id: string; approve: boolean } | null>(null);
   const [editingID, setEditingID] = useState("");
   const [editor, setEditor] = useState<Editor | null>(null);
 
@@ -128,6 +133,23 @@ export function ReviewInboxPanel({
     return () => { cancelled = true; };
   }, [cursor, pageIndex, reloadKey, onListProposals, onListEvidence]);
 
+  useEffect(() => {
+    if (!onListApplications) return;
+    let cancelled = false;
+    void (async () => {
+      setApplicationsError("");
+      try {
+        const all = await onListApplications();
+        if (!cancelled) setAllApplications(all);
+      } catch (caught) {
+        if (!cancelled) setApplicationsError(messageOf(caught, "Your applications could not be loaded."));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [onListApplications, reloadKey, applicationsKey]);
+
+  const choices = allApplications ?? applications;
+
   function reload() {
     setReloadKey((key) => key + 1);
   }
@@ -135,7 +157,7 @@ export function ReviewInboxPanel({
   function openEditor(proposal: ReviewProposal) {
     setError("");
     setNotice("");
-    setConfirmingID("");
+    setConfirming(null);
     setEditingID(proposal.id);
     setEditor(editorFrom(proposal));
   }
@@ -151,8 +173,13 @@ export function ReviewInboxPanel({
     if (editor.duePrecision !== proposal.deadline.due_precision) patch.due_precision = editor.duePrecision;
     if (editor.dueDate !== proposal.deadline.due_date) patch.due_date = editor.dueDate;
     if (editor.dueLocal !== proposal.deadline.due_local) patch.due_local = editor.dueLocal;
-    if (editor.timeZone !== proposal.deadline.time_zone) patch.time_zone = editor.timeZone;
+    if (editor.duePrecision === "date") {
+      // Same rule as a task edit: keep the stored zone, else use the browser's.
+      const zone = proposal.deadline.reminder_zone || browserTimeZone();
+      if (zone && zone !== proposal.deadline.reminder_zone) patch.reminder_zone = zone;
+    }
     if (editor.duePrecision === "instant") {
+      if (editor.timeZone !== proposal.deadline.time_zone) patch.time_zone = editor.timeZone;
       const issue = localDeadlineIssue(editor.dueLocal, editor.timeZone);
       if (issue) {
         setError(issue === "gap"
@@ -197,7 +224,7 @@ export function ReviewInboxPanel({
         await onDismiss(proposal.id);
         setNotice("Dismissed. No application, event or deadline was changed.");
       }
-      setConfirmingID("");
+      setConfirming(null);
       setEditingID("");
       setEditor(null);
       reload();
@@ -231,7 +258,7 @@ export function ReviewInboxPanel({
     item.review_status === "CAPTURED" && !proposedEvidence.has(item.id));
 
   function appLabel(id: string): string {
-    const found = applications.find((app) => app.id === id);
+    const found = choices.find((app) => app.id === id);
     return found ? `${found.role} at ${found.company}` : "Existing application";
   }
 
@@ -274,6 +301,7 @@ export function ReviewInboxPanel({
       <ul className="review-list">
         {page.items.map((proposal) => {
           const context = updateContext(proposal);
+          const pending = confirming?.id === proposal.id ? confirming : null;
           return (
           <li key={proposal.id} className="review-card">
             <p className="review-card-meta">
@@ -304,10 +332,22 @@ export function ReviewInboxPanel({
                   onChange={(event) => setEditor({ ...editor, applicationID: event.target.value })}
                 >
                   <option value="">Create a new saved application</option>
-                  {applications.map((app) => (
+                  {editor.applicationID && !choices.some((app) => app.id === editor.applicationID) && (
+                    <option value={editor.applicationID}>Existing application</option>
+                  )}
+                  {choices.map((app) => (
                     <option key={app.id} value={app.id}>{app.role} at {app.company}</option>
                   ))}
                 </select>
+                {onListApplications && !allApplications && !applicationsError && (
+                  <p className="muted" role="status">Loading all applications…</p>
+                )}
+                {applicationsError && (
+                  <p className="message error-message" role="alert">
+                    Only some applications are listed. {applicationsError}{" "}
+                    <button className="button quiet" type="button" onClick={() => setApplicationsKey((key) => key + 1)}>Retry</button>
+                  </p>
+                )}
                 {!editor.applicationID && (
                   <>
                     <label htmlFor={`review-company-${proposal.id}`}>Company</label>
@@ -371,7 +411,7 @@ export function ReviewInboxPanel({
                     <label htmlFor={`review-zone-${proposal.id}`}>Time zone (IANA)</label>
                     <input
                       id={`review-zone-${proposal.id}`}
-                      value={editor.timeZone || browserTimeZone()}
+                      value={editor.timeZone}
                       onChange={(event) => setEditor({ ...editor, timeZone: event.target.value })}
                     />
                   </>
@@ -386,23 +426,23 @@ export function ReviewInboxPanel({
                 onClick={() => openEditor(proposal)}>
                 Edit
               </button>
-              {confirmingID === proposal.id ? (
-                <>
-                  <button className="button primary" type="button" disabled={busyID !== ""}
-                    onClick={() => void decide(proposal, true)}>Confirm approval</button>
-                  <button className="button quiet" type="button" disabled={busyID !== ""}
-                    onClick={() => setConfirmingID("")}>Keep reviewing</button>
-                </>
+              {pending?.approve ? (
+                <button className="button primary" type="button" disabled={busyID !== ""}
+                  onClick={() => void decide(proposal, true)}>Confirm approval</button>
               ) : (
                 <button className="button primary" type="button" disabled={busyID !== "" || editingID === proposal.id}
-                  onClick={() => { setError(""); setConfirmingID(proposal.id); }}>Approve</button>
+                  onClick={() => { setError(""); setConfirming({ id: proposal.id, approve: true }); }}>Approve</button>
               )}
-              {confirmingID === proposal.id ? (
+              {pending && !pending.approve ? (
                 <button className="button quiet" type="button" disabled={busyID !== ""}
                   onClick={() => void decide(proposal, false)}>Confirm dismissal</button>
               ) : (
                 <button className="button quiet" type="button" disabled={busyID !== "" || editingID === proposal.id}
-                  onClick={() => { setError(""); setConfirmingID(proposal.id); }}>Dismiss</button>
+                  onClick={() => { setError(""); setConfirming({ id: proposal.id, approve: false }); }}>Dismiss</button>
+              )}
+              {pending && (
+                <button className="button quiet" type="button" disabled={busyID !== ""}
+                  onClick={() => setConfirming(null)}>Keep reviewing</button>
               )}
             </div>
           </li>

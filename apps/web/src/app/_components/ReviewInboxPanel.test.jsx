@@ -188,3 +188,72 @@ test("editing sends only the fields the reviewer changed", async () => {
   expect(calls.edit[0][1]).toEqual({ title: "Confirm the REQ-1 interview", application_id: "a2" });
   expect(calls.approve.length).toBe(0);
 });
+
+async function saveForm() {
+  await act(async () => container.querySelector("form button[type=submit]").click());
+}
+
+test("an exact time saves the time zone the field shows", async () => {
+  await render();
+  await click("Edit");
+  await setSelect("#review-precision-p1", "instant");
+  await setInput("#review-local-p1", "2026-12-10T10:00");
+  const shown = container.querySelector("#review-zone-p1").value;
+  expect(shown).not.toBe("");
+  await saveForm();
+  expect(calls.edit[0][1]).toEqual({ due_precision: "instant", due_local: "2026-12-10T10:00", time_zone: shown });
+});
+
+test("a date deadline sends the browser zone, but keeps a stored one", async () => {
+  await render();
+  await click("Edit");
+  await setSelect("#review-precision-p1", "date");
+  await setInput("#review-date-p1", "2026-12-10");
+  await saveForm();
+  expect(calls.edit[0][1].reminder_zone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  expect(calls.edit[0][1].time_zone).toBeUndefined();
+
+  const stored = { ...proposal, deadline: { due_precision: "date", due_date: "2026-12-10", due_local: "", time_zone: "", reminder_zone: "Pacific/Auckland" } };
+  await render({ onListProposals: async () => ({ items: [stored], page_size: 25, next_cursor: null }) });
+  await click("Edit");
+  await setInput("#review-date-p1", "2026-12-11");
+  await saveForm();
+  expect(calls.edit[1][1]).toEqual({ due_date: "2026-12-11" });
+});
+
+test("only the chosen decision asks for confirmation", async () => {
+  await render();
+  await click("Approve");
+  expect(button("Confirm approval")).toBeTruthy();
+  expect(button("Confirm dismissal")).toBeFalsy();
+  await click("Dismiss");
+  expect(button("Confirm approval")).toBeFalsy();
+  expect(button("Confirm dismissal")).toBeTruthy();
+  await click("Keep reviewing");
+  expect(button("Confirm dismissal")).toBeFalsy();
+});
+
+test("a review can be linked to an application outside the current page", async () => {
+  await render({ onListApplications: async () => [...applications, { id: "a9", company: "Far", role: "Analyst" }] });
+  await click("Edit");
+  await setSelect("#review-app-p1", "a9");
+  await saveForm();
+  expect(calls.edit[0][1]).toEqual({ application_id: "a9" });
+});
+
+test("a failed application read is announced, can be retried and keeps the current match", async () => {
+  let attempts = 0;
+  await render({
+    applications: [],
+    onListApplications: async () => {
+      if (attempts++ === 0) throw new Error("The API or database is unavailable.");
+      return applications;
+    },
+  });
+  await click("Edit");
+  expect(container.querySelector('[role="alert"]').textContent).toContain("Only some applications are listed");
+  expect(container.querySelector("#review-app-p1").value).toBe("a1");
+  await click("Retry");
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.querySelector("#review-app-p1").textContent).toContain("Engineer at Acme");
+});
