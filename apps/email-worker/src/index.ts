@@ -6,6 +6,22 @@ import PostalMime from "postal-mime";
 const MAX_RAW_BYTES = 5 * 1024 * 1024;
 const MAX_CONTENT_BYTES = 100 * 1024;
 const RECIPIENT = /^f1-[a-z2-7]{52}@[a-z0-9.-]+$/i;
+const API_TIMEOUT_MS = 30_000;
+
+// A failure that no retry can fix. Its message is shown to the sender, so it
+// stays generic. Anything else thrown here is temporary or our own fault.
+class PermanentError extends Error {}
+
+// Header lines are built from decoded sender text, which must not add lines.
+function headerValue(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim();
+}
+
+function truncateUTF8(bytes: Uint8Array, limit: number): string {
+  let end = limit;
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
+  return new TextDecoder().decode(bytes.subarray(0, end));
+}
 
 export interface Env {
   HIRELOOP_API_URL: string;
@@ -38,7 +54,7 @@ async function readBounded(stream: ReadableStream<Uint8Array>): Promise<Uint8Arr
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_RAW_BYTES) throw new Error("Email exceeds the 5 MiB limit.");
+      if (size > MAX_RAW_BYTES) throw new PermanentError("Email exceeds the 5 MiB limit.");
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
@@ -80,39 +96,48 @@ async function sign(key: CryptoKey, timestamp: string, body: Uint8Array): Promis
 
 export async function forwardEmail(message: EmailMessage, env: Env, fetcher: typeof fetch = fetch): Promise<void> {
   try {
-    const domain = env.HIRELOOP_FORWARDING_DOMAIN.toLowerCase();
-    if (!RECIPIENT.test(message.to) || message.to.toLowerCase().split("@")[1] !== domain) throw new Error("Invalid forwarding recipient.");
+    const domain = env.HIRELOOP_FORWARDING_DOMAIN?.toLowerCase();
+    if (!domain) throw new Error("Forwarding domain is not configured.");
     const apiURL = new URL(env.HIRELOOP_API_URL);
     if (apiURL.protocol !== "https:") throw new Error("Hireloop API URL must use HTTPS.");
-    const raw = await readBounded(message.raw);
-    const parsed = await new PostalMime().parse(raw);
-    if ((parsed.attachments?.length ?? 0) > 64) throw new Error("Email exceeds the MIME part limit.");
-    const bodyText = parsed.text?.trim() || (parsed.html ? plainFromHTML(parsed.html) : "");
-    if (!bodyText) throw new Error("Email has no supported text body.");
-    const headers = [
-      parsed.subject && `Subject: ${parsed.subject}`,
-      parsed.from?.address && `From: ${parsed.from.address}`,
-      parsed.date && `Date: ${parsed.date}`,
-      parsed.messageId && `Message-ID: ${parsed.messageId}`,
-    ].filter(Boolean).join("\n");
-    const content = `${headers}${headers ? "\n\n" : ""}${bodyText}`;
-    const encoder = new TextEncoder();
-    const contentBytes = encoder.encode(content);
-    if (contentBytes.byteLength > MAX_CONTENT_BYTES) throw new Error("Email text exceeds the 100 KiB limit.");
-    const body = encoder.encode(JSON.stringify({ recipient: message.to, content, provider_message_id: parsed.messageId || "" }));
     const secret = decodeSecret(env.HIRELOOP_FORWARDING_SECRET);
     if (secret.byteLength < 32) throw new Error("Forwarding secret must contain at least 32 bytes.");
+    if (!RECIPIENT.test(message.to) || message.to.toLowerCase().split("@")[1] !== domain) throw new PermanentError("Invalid forwarding recipient.");
+    const raw = await readBounded(message.raw);
+    const parsed = await new PostalMime().parse(raw).catch(() => { throw new PermanentError("Email could not be read."); });
+    if ((parsed.attachments?.length ?? 0) > 64) throw new PermanentError("Email exceeds the MIME part limit.");
+    const bodyText = parsed.text?.trim() || (parsed.html ? plainFromHTML(parsed.html) : "");
+    if (!bodyText) throw new PermanentError("Email has no supported text body.");
+    const headers = ([
+      ["Subject", parsed.subject],
+      ["From", parsed.from?.address],
+      ["Date", parsed.date],
+      ["Message-ID", parsed.messageId],
+    ] as const).flatMap(([name, value]) => (value ? [`${name}: ${headerValue(value)}`] : [])).join("\n");
+    const encoder = new TextEncoder();
+    let content = `${headers}${headers ? "\n\n" : ""}${bodyText}`;
+    const contentBytes = encoder.encode(content);
+    if (contentBytes.byteLength > MAX_CONTENT_BYTES) content = truncateUTF8(contentBytes, MAX_CONTENT_BYTES);
+    const body = encoder.encode(JSON.stringify({ recipient: message.to, content, provider_message_id: headerValue(parsed.messageId || "") }));
     const timestamp = Math.floor(Date.now() / 1000).toString();
     const response = await fetcher(new URL("/internal/intake/email", apiURL), {
       method: "POST",
       redirect: "error",
+      signal: AbortSignal.timeout(API_TIMEOUT_MS),
       headers: { "Content-Type": "application/json", "X-Hireloop-Timestamp": timestamp, "X-Hireloop-Signature": await sign(await signingKey(env.HIRELOOP_FORWARDING_SECRET, secret), timestamp, body) },
       body,
     });
-    if (!response.ok) throw new Error(`Hireloop rejected forwarded email (${response.status}).`);
+    // 409 means the API already has this delivery.
+    if (response.ok || response.status === 409) return;
+    if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+      throw new PermanentError("Forwarded email could not be accepted.");
+    }
+    throw new Error(`Hireloop API answered ${response.status}.`);
   } catch (error) {
-    message.setReject(error instanceof Error ? error.message : "Forwarded email could not be accepted.");
-    throw error;
+    // setReject is a permanent 5xx. Letting anything else propagate gives the
+    // sending server a temporary failure, so it retries.
+    if (!(error instanceof PermanentError)) throw error;
+    message.setReject(error.message);
   }
 }
 
