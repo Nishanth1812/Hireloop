@@ -48,7 +48,7 @@ test("rejects permanent failures with a generic reason and no retry", async () =
   const empty = email("From: test@example.test\r\nContent-Type: text/plain\r\n\r\n");
   await forwardEmail(empty.message, env, answer(201));
   expect(empty.rejected()).toMatch(/no supported text/);
-  for (const status of [400, 401, 413]) {
+  for (const status of [400, 404, 413]) {
     const refused = email(plain);
     await forwardEmail(refused.message, env, answer(status));
     expect(refused.rejected()).toBe("Forwarded email could not be accepted.");
@@ -57,7 +57,7 @@ test("rejects permanent failures with a generic reason and no retry", async () =
 
 test("leaves temporary failures for the sender to retry", async () => {
   const failures: Array<typeof fetch> = [
-    answer(408), answer(429), answer(500), answer(503),
+    answer(401), answer(408), answer(429), answer(500), answer(503),
     async () => { throw new TypeError("network"); },
     async () => { throw new DOMException("timed out", "TimeoutError"); },
   ] as Array<typeof fetch>;

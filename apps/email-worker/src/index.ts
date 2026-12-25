@@ -129,7 +129,9 @@ export async function forwardEmail(message: EmailMessage, env: Env, fetcher: typ
     });
     // 409 means the API already has this delivery.
     if (response.ok || response.status === 409) return;
-    if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+    // 401 means our signature was refused: a wrong secret or clock, not a bad
+    // email. An unknown recipient is a 404.
+    if (response.status >= 400 && response.status < 500 && ![401, 408, 429].includes(response.status)) {
       throw new PermanentError("Forwarded email could not be accepted.");
     }
     throw new Error(`Hireloop API answered ${response.status}.`);

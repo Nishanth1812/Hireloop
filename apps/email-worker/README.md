@@ -10,7 +10,7 @@ Copy `wrangler.toml.example` to `wrangler.toml`, set the API URL and forwarding 
 wrangler secret put HIRELOOP_FORWARDING_SECRET
 ```
 
-Configure Cloudflare Email Routing to deliver the intake domain to this Worker. Do not deploy or provision DNS as part of this repository change. Mail that can never be accepted (wrong recipient, over 5 MiB, no text, or an API 4xx other than 408, 409 and 429) is rejected with a short generic reason. Every other failure, including a misconfigured Worker, is thrown, which gives the sending server a temporary SMTP error so it retries. A 409 means the delivery was already received and counts as success.
+Configure Cloudflare Email Routing to deliver the intake domain to this Worker. Do not deploy or provision DNS as part of this repository change. Mail that can never be accepted (wrong recipient, over 5 MiB, no text, or an API 4xx other than 401, 408, 409 and 429) is rejected with a short generic reason. Every other failure, including a misconfigured Worker or a refused signature (401), is thrown, which gives the sending server a temporary SMTP error so it retries. A 409 means the delivery was already received and counts as success.
 
 ## Checks
 
