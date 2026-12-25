@@ -13,8 +13,23 @@ func TestDeliveryCallbacksPreserveConfirmedEvidence(t *testing.T) {
 	if transitionAllowed(StateDelivered, StatePermanentFailed) {
 		t.Fatal("late bounce must not overwrite confirmed delivery")
 	}
+	if transitionAllowed(StateDelivered, StateFailed) {
+		t.Fatal("late failure must not overwrite confirmed delivery")
+	}
 	if !transitionAllowed(StateExhausted, StateDelivered) {
 		t.Fatal("late delivery confirmation should upgrade exhausted")
+	}
+	if !transitionAllowed(StateAccepted, StateFailed) {
+		t.Fatal("provider failure after acceptance must be allowed")
+	}
+	if !transitionAllowed(StateAccepted, StateSuppressed) {
+		t.Fatal("provider suppression after acceptance must be allowed")
+	}
+	if transitionAllowed(StateSuppressed, StateAccepted) || transitionAllowed(StateSuppressed, StateFailed) || transitionAllowed(StateSuppressed, StateDelivered) {
+		t.Fatal("suppressed must remain terminal against later callbacks")
+	}
+	if transitionAllowed(StateAccepted, StateAccepted) {
+		t.Fatal("duplicate acceptance must not re-apply")
 	}
 }
 

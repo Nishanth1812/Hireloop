@@ -88,25 +88,29 @@ const (
 	StatePermanentFailed = "permanent_failed"
 )
 
+const defaultMaxRetries = 5
+
 // stateRank orders the states by the strength of the outcome they record.
 // Transitions are monotonic when the target rank is strictly greater than
-// the current rank: a recorded outcome never weakens.
+// the current rank, with one explicit exception: a provider-reported failure
+// after acceptance moves the job back to failed (with a new delivery_version)
+// so it can be re-sent safely within attempt limits.
 func stateRank(state string) int {
 	switch state {
 	case StateScheduled:
 		return 0
 	case StateLeased:
 		return 1
-	case StateAccepted:
-		return 6
 	case StateFailed:
 		return 2
 	case StateUncertain:
 		return 3
-	case StateExhausted:
+	case StateAccepted:
 		return 4
-	case StateSuppressed:
+	case StateExhausted:
 		return 5
+	case StateSuppressed:
+		return 6
 	case StatePermanentFailed:
 		return 7
 	case StateDelivered:
@@ -124,12 +128,18 @@ func isTerminal(state string) bool {
 }
 
 // transitionAllowed reports whether applying target after current preserves
-// monotonic delivery evidence. 'leased' is the transient claim a worker
-// takes on a due job, so it may follow any non-terminal state; every other
-// transition must be strictly stronger than the current state.
+// delivery evidence. 'leased' is the transient claim a worker takes on a due
+// job; 'accepted' may transition to 'failed' (retry with new version) or
+// 'suppressed' (terminal); 'suppressed' and 'delivered' are terminal.
 func transitionAllowed(current, target string) bool {
 	if target == StateLeased {
 		return current != StateDelivered && !isTerminal(current)
+	}
+	if current == StateSuppressed {
+		return false
+	}
+	if current == StateAccepted && target == StateFailed {
+		return true
 	}
 	return stateRank(target) > stateRank(current)
 }
@@ -139,8 +149,8 @@ func transitionAllowed(current, target string) bool {
 // equal-rank transition to overwrite a terminal permanent failure.
 const stateRankSQL = `CASE delivery_state
 	WHEN 'scheduled' THEN 0 WHEN 'leased' THEN 1 WHEN 'failed' THEN 2
-	WHEN 'uncertain' THEN 3 WHEN 'exhausted' THEN 4 WHEN 'suppressed' THEN 5
-	WHEN 'accepted' THEN 6 WHEN 'permanent_failed' THEN 7
+	WHEN 'uncertain' THEN 3 WHEN 'accepted' THEN 4 WHEN 'exhausted' THEN 5
+	WHEN 'suppressed' THEN 6 WHEN 'permanent_failed' THEN 7
 	WHEN 'delivered' THEN 8 ELSE -1 END`
 
 // providerRetryBackoff is the bounded delay used when a provider event
@@ -725,36 +735,54 @@ func applyCallback(ctx context.Context, q Executor, jobID, eventEmailID string, 
 // passes the state it already read while correlating the event, avoiding a
 // second round trip inside the transaction.
 func applyCallbackWithState(ctx context.Context, q Executor, jobID, eventEmailID string, tr Transition, current callbackState) (bool, error) {
-	target := stateRank(tr.State)
-	if target < 0 || strings.TrimSpace(tr.State) == "" {
+	targetState := strings.TrimSpace(tr.State)
+	if stateRank(targetState) < 0 || targetState == "" {
 		return false, errors.New("callback transition state required")
 	}
 	if current.providerEmailID.String != eventEmailID {
 		return false, nil
 	}
-	if !transitionAllowed(current.state, tr.State) {
-		return false, nil
-	}
 	retryCount := tr.RetryCount
 	var retryAt any
+	note := tr.Note
 	if tr.ScheduleRetry {
 		retryCount = current.retryCount + 1
-		at := time.Now().Add(providerRetryBackoff(retryCount))
-		retryAt = at
+		if retryCount > defaultMaxRetries {
+			targetState = StateExhausted
+			note = strings.TrimSpace(note + "; retry limit reached")
+		} else {
+			at := time.Now().Add(providerRetryBackoff(retryCount))
+			retryAt = at
+		}
 	} else if tr.RetryAt != nil {
 		retryAt = *tr.RetryAt
 	}
+	if !transitionAllowed(current.state, targetState) {
+		return false, nil
+	}
+	target := stateRank(targetState)
 	var reason any
 	if tr.Reason != "" {
 		reason = tr.Reason
 	}
+	// A provider email that failed after acceptance already consumed its
+	// version's idempotency key (retained 24h) and history slot, so a retry
+	// must advance delivery_version and detach the failed email id.
+	bumpVersion := targetState == StateFailed && current.providerEmailID.Valid && current.providerEmailID.String != ""
+	clearProvider := bumpVersion || targetState == StateSuppressed
 	res, err := q.ExecContext(ctx, `UPDATE reminder_jobs
 		SET delivery_state = $2, delivery_note = $3, retry_count = $4, retry_at = $5,
 			suppress_reason = $6, callback_key = $7, lease_token = NULL, lease_until = NULL,
+			delivery_version = CASE WHEN $10 THEN delivery_version + 1 ELSE delivery_version END,
+			provider_email_id = CASE WHEN $11 THEN NULL ELSE provider_email_id END,
+			provider_version = CASE WHEN $11 THEN NULL ELSE provider_version END,
 			updated_at = now()
 		WHERE id = $1 AND COALESCE(provider_email_id, '') = $8
-			AND `+stateRankSQL+` < $9`,
-		jobID, tr.State, tr.Note, retryCount, retryAt, reason, eventEmailID, eventEmailID, target)
+			AND (
+				(delivery_state <> 'suppressed' AND `+stateRankSQL+` < $9)
+				OR (delivery_state = 'accepted' AND $2 = 'failed')
+			)`,
+		jobID, targetState, note, retryCount, retryAt, reason, eventEmailID, eventEmailID, target, bumpVersion, clearProvider)
 	if err != nil {
 		return false, err
 	}
@@ -959,7 +987,8 @@ func reconcilePendingEvents(ctx context.Context, tx *sql.Tx, emailID string) err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT provider_event_id, target_state
 		FROM reminder_email_events
-		WHERE provider_email_id = $1 AND resolution = 'pending'`, emailID)
+		WHERE provider_email_id = $1 AND resolution = 'pending'
+		ORDER BY CASE target_state WHEN 'delivered' THEN 0 ELSE 1 END, received_at ASC, provider_event_id ASC`, emailID)
 	if err != nil {
 		return err
 	}

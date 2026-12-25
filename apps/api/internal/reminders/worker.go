@@ -123,7 +123,7 @@ func (c *Config) normalize() {
 	if c.MaxRetries < 0 {
 		c.MaxRetries = 0
 	} else if c.MaxRetries == 0 {
-		c.MaxRetries = 5
+		c.MaxRetries = defaultMaxRetries
 	}
 	if c.BackoffBase <= 0 {
 		c.BackoffBase = 30 * time.Second
