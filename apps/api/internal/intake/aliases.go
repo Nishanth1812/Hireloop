@@ -10,9 +10,14 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"hireloop/api/internal/applications"
 )
 
-var ErrAliasNotFound = errors.New("intake: alias not found")
+var (
+	ErrAliasNotFound = errors.New("intake: alias not found")
+	ErrAliasExists   = errors.New("intake: an active alias already exists")
+)
 
 type Alias struct {
 	ID        string     `json:"id"`
@@ -97,7 +102,7 @@ func (s *PostgresAliasStore) create(ctx context.Context, owner string, rotate bo
 		return Alias{}, "", err
 	}
 	defer tx.Rollback()
-	if err = lockOwnerInTx(ctx, tx, owner); err != nil {
+	if err = applications.LockOwner(ctx, tx, owner); err != nil {
 		return Alias{}, "", err
 	}
 	if rotate {
@@ -111,6 +116,14 @@ func (s *PostgresAliasStore) create(ctx context.Context, owner string, rotate bo
 		}
 		if n == 0 {
 			return Alias{}, "", ErrAliasNotFound
+		}
+	} else {
+		var active bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM public.intake_aliases WHERE user_id = $1 AND status = 'active')`, owner).Scan(&active); err != nil {
+			return Alias{}, "", err
+		}
+		if active {
+			return Alias{}, "", ErrAliasExists
 		}
 	}
 	for {
@@ -141,7 +154,7 @@ func (s *PostgresAliasStore) Revoke(ctx context.Context, owner string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err = lockOwnerInTx(ctx, tx, owner); err != nil {
+	if err = applications.LockOwner(ctx, tx, owner); err != nil {
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE public.intake_aliases SET status = 'revoked', retired_at = now() WHERE user_id = $1 AND status = 'active'`, owner)

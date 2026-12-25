@@ -53,10 +53,18 @@ func writePropose(w http.ResponseWriter, r *http.Request, store intakeReviewStor
 		http.Error(w, "review unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if limiter != nil && !limiter.allow(owner) {
-		w.Header().Set("Retry-After", strconv.Itoa(int(limiter.window.Seconds())))
-		http.Error(w, "too many intake requests; try again later", http.StatusTooManyRequests)
-		return
+	if limiter != nil {
+		allowed, err := limiter.allowRequest(r.Context(), owner, nil)
+		if err != nil {
+			recordIntakeRejection("rate_limit_unavailable")
+			http.Error(w, "review unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(int(limiter.window.Seconds())))
+			http.Error(w, "too many intake requests; try again later", http.StatusTooManyRequests)
+			return
+		}
 	}
 	var in struct {
 		EvidenceID string `json:"evidence_id"`
@@ -118,7 +126,7 @@ func writeProposalEdit(w http.ResponseWriter, r *http.Request, store intakeRevie
 	if !decodeReviewRequest(w, r, &in) {
 		return
 	}
-	if in.ApplicationID == nil && in.EventType == nil && in.Title == nil && in.DuePrecision == nil &&
+	if in.ApplicationID == nil && in.TaskID == nil && in.EventType == nil && in.Title == nil && in.DuePrecision == nil &&
 		in.DueDate == nil && in.DueLocal == nil && in.TimeZone == nil && in.ReminderZone == nil &&
 		in.NewCompany == nil && in.NewRole == nil {
 		http.Error(w, "no review fields to change", http.StatusBadRequest)
