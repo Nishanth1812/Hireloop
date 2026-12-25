@@ -650,6 +650,15 @@ type PostgresStore struct {
 	Jobs *reminders.Store
 }
 
+// LockOwner takes the per-owner advisory lock for the rest of the transaction.
+// The account_deletion_guard trigger takes the same lock on every owner-table
+// write, so a transaction that locks a row first and writes later can deadlock
+// with one that starts here. Take it before any row lock.
+func LockOwner(ctx context.Context, tx *sql.Tx, owner string) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, owner)
+	return err
+}
+
 // applicationColumns is the read projection used by every returning query. New
 // columns read with COALESCE(..., ”) so a row written before migrations 005 or
 // 020 still decodes as "not recorded" instead of failing a scan.
@@ -657,7 +666,7 @@ const applicationColumns = `id, company, role, status,
 	COALESCE(source, ''), COALESCE(address, ''), COALESCE(url, ''),
 	COALESCE(channel, ''), COALESCE(job_id, ''), COALESCE(applied_on::text, ''),
 	COALESCE(application_email, ''), COALESCE(notes, ''),
-	EXISTS (SELECT 1 FROM public.application_email_identities i
+	COALESCE(application_email, '') <> '' AND EXISTS (SELECT 1 FROM public.application_email_identities i
 		WHERE i.user_id = applications.user_id AND i.verified_at IS NOT NULL
 		AND lower(btrim(i.email_address)) = lower(btrim(COALESCE(applications.application_email, ''))))`
 
@@ -862,7 +871,10 @@ func (s PostgresStore) Patch(ctx context.Context, userID, id string, input Patch
 	}
 	defer tx.Rollback()
 
-	// Lock the row first. Concurrent stage updates then serialize: each one
+	if err := LockOwner(ctx, tx, userID); err != nil {
+		return a, err
+	}
+	// Then lock the row. Concurrent stage updates then serialize: each one
 	// sees the status committed by the previous one, so the ledger records a
 	// real chain of changes rather than two events from the same former stage.
 	var previous string
@@ -1036,6 +1048,9 @@ func (s PostgresStore) Delete(ctx context.Context, userID, id string) (bool, err
 		return false, err
 	}
 	defer tx.Rollback()
+	if err := LockOwner(ctx, tx, userID); err != nil {
+		return false, err
+	}
 	if s.Jobs != nil {
 		if err := s.Jobs.SuppressByApplication(ctx, tx, userID, id, reminders.SuppressDeleted); err != nil {
 			return false, err

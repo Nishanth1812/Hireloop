@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"hireloop/api/internal/applications"
 )
 
 const (
@@ -142,6 +144,9 @@ func (s PostgresStore) Create(ctx context.Context, owner, applicationID string, 
 		return Contact{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := applications.LockOwner(ctx, tx, owner); err != nil {
+		return Contact{}, err
+	}
 	// Lock the owned application row so concurrent creates cannot both pass
 	// the per-application limit, and so a foreign application reads as absent.
 	var locked string
@@ -236,6 +241,9 @@ func (s PostgresStore) Update(ctx context.Context, owner, id string, patch Patch
 		return Contact{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := applications.LockOwner(ctx, tx, owner); err != nil {
+		return Contact{}, err
+	}
 	current, err := scan(tx.QueryRowContext(ctx,
 		`SELECT `+columns+` FROM public.application_contacts WHERE id = $1::uuid AND user_id = $2 FOR UPDATE`,
 		id, owner))

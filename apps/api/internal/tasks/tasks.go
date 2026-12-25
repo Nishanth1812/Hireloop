@@ -635,7 +635,7 @@ const taskColumns = `id, application_id, title, status, COALESCE(category, ''), 
 	COALESCE(to_char(due_date, 'YYYY-MM-DD'), ''), due_at, COALESCE(time_zone, ''),
 	COALESCE(reminder_zone, ''), created_at,
 	EXISTS (SELECT 1 FROM public.applications a JOIN public.application_email_identities i ON i.user_id = a.user_id
-		WHERE a.id = tasks.application_id AND a.user_id = tasks.user_id AND i.verified_at IS NOT NULL
+		WHERE a.id = tasks.application_id AND a.user_id = tasks.user_id AND a.application_email <> '' AND i.verified_at IS NOT NULL
 		AND lower(btrim(i.email_address)) = lower(btrim(COALESCE(a.application_email, ''))))`
 
 // taskPageColumns adds the computed deadline day to the read projection. It is
@@ -799,7 +799,8 @@ func (s PostgresStore) applySchedule(ctx context.Context, tx *sql.Tx, userID, ta
 // syncReminderJobs maintains the durable-reminder invariants after a task
 // patch, inside the same transaction as the task update: a finished or
 // cancelled task suppresses unsent reminders, and any change to the deadline
-// (including its precision or the date-only reminder zone) replaces the jobs.
+// (including its precision or the date-only reminder zone) or a reopened task
+// replaces the jobs.
 func (s PostgresStore) syncReminderJobs(ctx context.Context, tx *sql.Tx, userID, taskID string, current Task, status string, deadline resolvedDeadline) error {
 	if s.Jobs == nil {
 		return nil
@@ -811,7 +812,9 @@ func (s PostgresStore) syncReminderJobs(ctx context.Context, tx *sql.Tx, userID,
 		}
 		return s.Jobs.Suppress(ctx, tx, userID, taskID, reason)
 	}
-	if sameSchedule(currentSchedule(current), resolvedSchedule(deadline)) {
+	// Finishing the task suppressed its jobs, so reopening must schedule again
+	// even when the deadline did not change.
+	if current.Status == StatusOpen && sameSchedule(currentSchedule(current), resolvedSchedule(deadline)) {
 		return nil
 	}
 	return s.applySchedule(ctx, tx, userID, taskID, deadline)
@@ -915,13 +918,6 @@ func (s PostgresStore) List(ctx context.Context, userID string, filter Filter) (
 		args = append(args, filter.ApplicationID)
 		where += fmt.Sprintf(` AND application_id = $%d`, len(args))
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM tasks WHERE `+where, args...).Scan(&result.Total); err != nil {
-		return ListResult{}, err
-	}
-	if result.Total == 0 {
-		return result, nil
-	}
-
 	// One UTC cutoff for the whole request so counts, the group filter and the
 	// page agree even if midnight passes mid-query. The CASE mirrors
 	// GroupForTask exactly: a hard instant wins, then explicit categories,
@@ -952,12 +948,16 @@ func (s PostgresStore) List(ctx context.Context, userID string, filter Filter) (
 			return ListResult{}, err
 		}
 		result.GroupCounts[group] = count
+		result.Total += count
 	}
 	if err := countRows.Err(); err != nil {
 		countRows.Close()
 		return ListResult{}, err
 	}
 	countRows.Close()
+	if result.Total == 0 {
+		return result, nil
+	}
 	// A grouped request reports the group's total, not the mixed view's, so
 	// "showing N of M" never claims the page is a slice of the wrong set.
 	if filter.Group != "" {
@@ -1055,6 +1055,9 @@ func (s PostgresStore) Patch(ctx context.Context, userID, id string, input Patch
 func (s PostgresStore) PatchInTx(ctx context.Context, tx *sql.Tx, userID, id string, input PatchInput) (Task, error) {
 	if tx == nil {
 		return Task{}, errors.New("tasks: transaction required")
+	}
+	if err := applications.LockOwner(ctx, tx, userID); err != nil {
+		return Task{}, err
 	}
 	current, err := scanTask(tx.QueryRowContext(ctx,
 		`SELECT `+taskColumns+` FROM tasks WHERE user_id = $1 AND id = $2 FOR UPDATE`, userID, id))
