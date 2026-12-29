@@ -3,610 +3,195 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Hireloop — Job application &amp; deadline dossier</title>
-<meta name="description" content="A modular monolith (Go 1.25 API, PostgreSQL, Next.js 16, Cloudflare Email Worker) for tracking job applications, exact IANA deadlines, durable reminders, and explicit-review intake.">
-<meta property="og:title" content="Hireloop — Job applications, exact deadlines, explicit review">
-<meta property="og:description" content="Go + PostgreSQL + Next.js job application tracker with strict IANA time zones, durable reminders, review-before-save intake, and tombstoned account erasure.">
+<title>Hireloop</title>
+<meta name="description" content="A job application and deadline tracker in Go, PostgreSQL, and Next.js. Working local prototype.">
+<meta property="og:title" content="Hireloop">
+<meta property="og:description" content="Job application and deadline tracker in Go, PostgreSQL, and Next.js.">
 <meta property="og:image" content="https://nishanth1812.github.io/Hireloop/social-preview.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="mark.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
 <style>
 :root {
   color-scheme: light dark;
   --bg: #f4f5f2;
-  --surface: #ffffff;
   --ink: #172722;
   --muted: #5d6c66;
-  --line: #dfe5e1;
-  --line-strong: #c3cdc7;
-  --accent: #bf5837;
-  --accent-dark: #98442b;
-  --soft-orange: #fff0e9;
-  --soft-green: #e8f1ea;
-  --teal: #227d68;
-  --success-ink: #27523d;
-  --serif: "Fraunces", Georgia, serif;
-  --sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+  --line: #d8dfdb;
+  --code-bg: #eaede9;
+  --accent: #98442b;
+  --sans: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #151b19;
-    --surface: #1e2724;
     --ink: #edf3ef;
-    --muted: #a5b2ab;
-    --line: #34413c;
-    --line-strong: #4a5a53;
+    --muted: #9fada6;
+    --line: #2e3a35;
+    --code-bg: #1e2724;
     --accent: #e28a68;
-    --accent-dark: #f0a083;
-    --soft-orange: #3b2a24;
-    --soft-green: #24392f;
-    --teal: #4bb896;
-    --success-ink: #b0e0c4;
   }
 }
-
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
 body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font: 16px/1.62 var(--sans);
-  overflow-x: clip;
-  -webkit-font-smoothing: antialiased;
+  font: 16px/1.66 var(--sans);
 }
-a { color: inherit; text-underline-offset: .2em; text-decoration-color: var(--line-strong); }
+a { color: inherit; text-underline-offset: .2em; text-decoration-color: var(--muted); }
 a:hover { text-decoration-color: var(--accent); }
-:focus-visible { outline: 3px solid var(--teal); outline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 code, pre { font-family: var(--mono); }
+code { font-size: .86em; }
+p code, li code { background: var(--code-bg); padding: .1em .32em; border-radius: 3px; }
 
-.wrap { max-width: 70rem; margin: 0 auto; padding: 0 1.5rem; }
-
-/* Topbar */
-.topbar { border-bottom: 1px solid var(--line); }
-.topbar-inner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  min-height: 4.5rem;
+.shell {
+  max-width: 62rem;
+  margin: 0 auto;
+  padding: 3rem 1.5rem 4rem;
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr);
+  gap: 3.5rem;
+  align-items: start;
+}
+aside {
+  position: sticky;
+  top: 2.5rem;
 }
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: .7rem;
+  gap: .6rem;
   text-decoration: none;
+  font-size: 1.2rem;
   font-weight: 700;
-  font-size: 1.15rem;
   letter-spacing: -.03em;
 }
-.status-chip {
-  font: 600 .72rem/1 var(--mono);
-  text-transform: uppercase;
-  letter-spacing: .06em;
-  padding: .3rem .55rem;
-  border-radius: 5px;
-  background: var(--soft-orange);
-  color: var(--accent-dark);
+aside p {
+  margin: .75rem 0 1.5rem;
+  font-size: .9rem;
+  color: var(--muted);
+  line-height: 1.5;
 }
-.nav { display: flex; align-items: center; gap: 1.4rem; font-size: .9rem; }
-.nav a { text-decoration: none; color: var(--muted); }
-.nav a:hover { color: var(--ink); }
-.nav .gh-link {
-  color: var(--bg);
-  background: var(--ink);
-  padding: .45rem .95rem;
-  border-radius: 6px;
+aside nav {
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+  font-size: .9rem;
+}
+aside nav a {
+  text-decoration: none;
+  color: var(--muted);
+}
+aside nav a:hover { color: var(--ink); text-decoration: underline; }
+aside nav .gh {
+  margin-top: .75rem;
+  padding-top: .75rem;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
   font-weight: 600;
 }
-.nav .gh-link:hover { opacity: .88; color: var(--bg); }
 
-/* Hero */
-.hero {
-  padding: 3.5rem 0 3.25rem;
-  border-bottom: 1px solid var(--line);
-}
-.hero-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr);
-  gap: 2.75rem;
-  align-items: start;
-}
-.hero-grid > * { min-width: 0; }
-.eyebrow {
-  margin: 0 0 .75rem;
-  font: 700 .74rem/1 var(--mono);
-  letter-spacing: .1em;
-  text-transform: uppercase;
-  color: var(--accent-dark);
-}
+article { min-width: 0; max-width: 42rem; }
 h1 {
   margin: 0 0 1rem;
-  font: 600 clamp(2.15rem, 4.3vw, 3.35rem)/1.08 var(--serif);
-  letter-spacing: -.03em;
+  font-size: clamp(1.85rem, 3.6vw, 2.45rem);
+  line-height: 1.15;
+  letter-spacing: -.035em;
 }
-.lead {
-  margin: 0 0 1.4rem;
-  color: var(--muted);
-  font-size: 1.02rem;
-  max-width: 48ch;
-}
-.stack-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .5rem;
-  margin: 0 0 1.5rem;
-  padding: 0;
-  list-style: none;
-}
-.stack-row li {
-  font: 500 .78rem/1 var(--mono);
-  padding: .4rem .65rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  color: var(--ink);
-}
-.proto-note {
-  margin: 0;
-  padding: .8rem 1rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--accent);
-  border-radius: 6px;
-  font-size: .88rem;
-  color: var(--muted);
-}
-
-/* Interactive Today Dossier Card */
-.dossier {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  overflow: hidden;
-}
-.dossier-head {
-  padding: 1.1rem 1.35rem .9rem;
-  border-bottom: 1px solid var(--line);
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: .5rem 1rem;
-}
-.dossier-head h2 {
-  margin: 0;
-  font: 600 1.08rem/1.2 var(--sans);
+h2 {
+  margin: 2.75rem 0 .65rem;
+  padding-top: 1.75rem;
+  border-top: 1px solid var(--line);
+  font-size: 1.2rem;
   letter-spacing: -.02em;
 }
-.dossier-head span {
-  font: 500 .74rem/1 var(--mono);
+p { margin: 0 0 1rem; }
+.note {
   color: var(--muted);
+  font-size: .94rem;
 }
-.tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .4rem;
-  padding: .85rem 1.35rem;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg);
-}
-.tab {
-  font: 600 .78rem/1 var(--sans);
-  padding: .45rem .72rem;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--ink);
-  cursor: pointer;
-}
-.tab[aria-pressed="true"] {
-  border-color: var(--accent-dark);
-  background: var(--soft-orange);
-  color: var(--accent-dark);
-}
-.task-list { list-style: none; margin: 0; padding: 0 1.35rem; }
-.task {
-  padding: 1rem 0;
-  border-bottom: 1px solid var(--line);
-  display: grid;
-  gap: .3rem;
-}
-.task:last-child { border-bottom: 0; }
-.task[hidden] { display: none; }
-.task-top {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: .35rem .75rem;
-}
-.task-title { font-weight: 700; font-size: .95rem; }
-.task-pill {
-  font: 600 .7rem/1 var(--mono);
-  text-transform: uppercase;
-  letter-spacing: .04em;
-  padding: .25rem .48rem;
-  border-radius: 4px;
-}
-.pill-hard { background: var(--soft-orange); color: var(--accent-dark); }
-.pill-review { background: var(--bg); color: var(--ink); border: 1px solid var(--line-strong); }
-.pill-approx { background: var(--soft-green); color: var(--success-ink); }
-.task-meta {
-  font: 500 .79rem/1.45 var(--mono);
-  color: var(--ink);
-}
-.task-sub {
-  font-size: .84rem;
-  color: var(--muted);
-}
+ul { margin: 0 0 1rem; padding-left: 1.2rem; }
+li { margin-bottom: .45rem; }
 
-/* Sections */
-section {
-  padding: 3.75rem 0;
-  border-bottom: 1px solid var(--line);
-}
-section:last-of-type { border-bottom: 0; }
-.sec-title {
-  margin: 0 0 .5rem;
-  font: 600 clamp(1.5rem, 2.8vw, 2.05rem)/1.15 var(--serif);
-  letter-spacing: -.025em;
-}
-.sec-sub {
-  margin: 0 0 2rem;
-  max-width: 62ch;
-  color: var(--muted);
-}
-
-/* Four engineering contracts (2x2 dossier ledger, hairline ruled) */
-.contracts {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.25rem;
-}
-.contracts > * { min-width: 0; }
-.contract {
-  padding: 1.45rem 1.5rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-}
-.contract .kicker {
-  margin: 0 0 .5rem;
-  font: 600 .72rem/1 var(--mono);
-  letter-spacing: .08em;
-  text-transform: uppercase;
-  color: var(--accent-dark);
-}
-.contract h3 {
-  margin: 0 0 .5rem;
-  font-size: 1.05rem;
-  letter-spacing: -.015em;
-}
-.contract p { margin: 0; font-size: .92rem; color: var(--muted); }
-
-/* Architecture schematic */
-.arch-box {
-  padding: 1.5rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 10px;
+pre {
+  margin: 1.1rem 0 1.4rem;
+  padding: .95rem 1.15rem;
+  background: var(--code-bg);
+  border-radius: 5px;
   overflow-x: auto;
+  font-size: .82rem;
+  line-height: 1.62;
 }
-.arch-svg { display: block; width: 100%; min-width: 660px; height: auto; }
+.dim { color: var(--muted); }
 
-/* API + Run locally */
-.two-col {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, .95fr);
-  gap: 2.5rem;
-  align-items: start;
-}
-.two-col > * { min-width: 0; }
-table.routes {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: .88rem;
-}
-table.routes th, table.routes td {
-  text-align: left;
-  padding: .62rem .8rem .62rem 0;
-  border-bottom: 1px solid var(--line);
-  vertical-align: top;
-}
-table.routes th {
-  font: 600 .72rem/1.3 var(--mono);
-  text-transform: uppercase;
-  letter-spacing: .06em;
-  color: var(--muted);
-  border-bottom: 1.5px solid var(--ink);
-}
-table.routes code { font-size: .8rem; }
-.code-card {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  overflow: hidden;
-}
-.code-card-head {
-  padding: .65rem 1rem;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg);
-  font: 600 .74rem/1 var(--mono);
-  text-transform: uppercase;
-  letter-spacing: .06em;
-  color: var(--muted);
-}
-.code-card pre {
-  margin: 0;
-  padding: 1rem 1.15rem;
-  overflow-x: auto;
-  font: .81rem/1.68 var(--mono);
-}
-.cm { color: var(--muted); }
-
-footer {
-  border-top: 1px solid var(--line);
-  padding: 2rem 0 3rem;
-  font-size: .86rem;
-  color: var(--muted);
-}
-.foot-inner {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: .75rem 2rem;
-}
-.foot-links { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
-
-@media (max-width: 58rem) {
-  .hero-grid, .contracts, .two-col { grid-template-columns: minmax(0, 1fr); }
-}
-@media (max-width: 36rem) {
-  .status-chip { display: none; }
-  .nav a:not(.gh-link) { display: none; }
+@media (max-width: 48rem) {
+  .shell { grid-template-columns: minmax(0, 1fr); gap: 2rem; padding-top: 2rem; }
+  aside { position: static; padding-bottom: 1.25rem; border-bottom: 1px solid var(--line); }
+  aside nav { flex-direction: row; flex-wrap: wrap; gap: .5rem 1.1rem; border-top: 0; padding-top: 0; }
+  aside nav .gh { margin-top: 0; padding-top: 0; border-top: 0; }
 }
 </style>
 </head>
 <body>
-<header class="topbar">
-  <div class="wrap topbar-inner">
-    <div style="display:flex;align-items:center;gap:.85rem">
-      <a class="brand" href="./">
-        <img src="mark.svg" alt="" width="32" height="32">
-        <span>Hireloop</span>
-      </a>
-      <span class="status-chip">Active prototype</span>
-    </div>
-    <nav class="nav" aria-label="Primary">
-      <a href="#contracts">Contracts</a>
-      <a href="#architecture">Architecture</a>
+<div class="shell">
+  <aside>
+    <a class="brand" href="./"><img src="mark.svg" alt="" width="28" height="28">Hireloop</a>
+    <p>Job application and deadline tracker. Go 1.25 API, PostgreSQL, Next.js 16, and a Cloudflare Email Worker.</p>
+    <nav aria-label="Sections">
+      <a href="#deadlines">Deadlines</a>
+      <a href="#reminders">Reminders</a>
+      <a href="#intake">Intake &amp; résumé</a>
+      <a href="#account">Account data</a>
       <a href="#run">Run locally</a>
-      <a class="gh-link" href="https://github.com/Nishanth1812/Hireloop">GitHub</a>
+      <a class="gh" href="https://github.com/Nishanth1812/Hireloop">Source on GitHub</a>
     </nav>
-  </div>
-</header>
+  </aside>
 
-<main>
-  <div class="hero">
-    <div class="wrap hero-grid">
-      <div>
-        <p class="eyebrow">Application &amp; Deadline Dossier</p>
-        <h1>Track every application and deadline — without invented dates.</h1>
-        <p class="lead">Hireloop is a modular monolith for organizing job applications, employer contacts, résumés, and hard deadlines. Every state change is owner-scoped, every forwarded email waits for explicit confirmation, and every account can be exported or erased cleanly.</p>
-        <ul class="stack-row">
-          <li>Go 1.25 API + Worker</li>
-          <li>PostgreSQL</li>
-          <li>Next.js 16</li>
-          <li>Cloudflare Email Worker</li>
-          <li>Clerk JWKS</li>
-        </ul>
-        <p class="proto-note"><strong>Prototype status:</strong> Hireloop is under active local development with a single-VPS Docker Compose stack, not a hosted public SaaS.</p>
-      </div>
+  <article>
+    <h1>Application tracking without guessed deadlines.</h1>
+    <p>Hireloop is a modular monolith under active local development for keeping job applications, employer contacts, résumés, and deadlines in one place. Clerk handles sign-in via JWKS verification, and every SQL query is scoped to the verified owner.</p>
+    <p class="note">This is a working prototype with a single-VPS Docker Compose setup, not a hosted public product.</p>
 
-      <aside class="dossier" aria-label="Today open actions preview">
-        <div class="dossier-head">
-          <h2>Today &mdash; Open Actions</h2>
-          <span>GET /api/tasks?group=...</span>
-        </div>
-        <div class="tabs" role="group" aria-label="Filter open actions by group">
-          <button type="button" class="tab" data-group="all" aria-pressed="true">All (4)</button>
-          <button type="button" class="tab" data-group="must" aria-pressed="false">Must-do (1)</button>
-          <button type="button" class="tab" data-group="review" aria-pressed="false">Review needed (1)</button>
-          <button type="button" class="tab" data-group="upcoming" aria-pressed="false">Upcoming 7d (1)</button>
-          <button type="button" class="tab" data-group="waiting" aria-pressed="false">Waiting (1)</button>
-        </div>
-        <ul class="task-list">
-          <li class="task" data-cat="must">
-            <div class="task-top">
-              <span class="task-title">Systems design interview &middot; Northstar Labs</span>
-              <span class="task-pill pill-hard">Exact instant</span>
-            </div>
-            <div class="task-meta">2027-01-04 14:00 America/New_York &rarr; 19:00 UTC</div>
-            <div class="task-sub">Pinned to Must-do. Durable Resend reminders at 24 h and 2 h; exports UTC <code>DUE</code> in <code>.ics</code>.</div>
-          </li>
-          <li class="task" data-cat="review">
-            <div class="task-top">
-              <span class="task-title">Reschedule proposal from forwarded mail &middot; Kestrel</span>
-              <span class="task-pill pill-review">Confirm required</span>
-            </div>
-            <div class="task-meta">Matched on requisition ID + company domain (high)</div>
-            <div class="task-sub">Requires <code>{"confirm": true}</code> before superseding the earlier event and moving linked reminders.</div>
-          </li>
-          <li class="task" data-cat="upcoming">
-            <div class="task-top">
-              <span class="task-title">Take-home assignment submission &middot; Meridian</span>
-              <span class="task-pill pill-approx">Date-only</span>
-            </div>
-            <div class="task-meta">2027-01-08 &middot; cutoff time unspecified</div>
-            <div class="task-sub">No invented clock time. Exports <code>DUE;VALUE=DATE</code>; approximate 18:00 / 09:00 local nudges clearly labelled.</div>
-          </li>
-          <li class="task" data-cat="waiting">
-            <div class="task-top">
-              <span class="task-title">Follow up with recruiter &middot; Solis Robotics</span>
-              <span class="task-pill pill-review">Waiting on employer</span>
-            </div>
-            <div class="task-meta">14 days since applied &middot; deterministic browser rule</div>
-            <div class="task-sub">Grouped on <code>/companies</code> alongside employer contacts and weekly application pace.</div>
-          </li>
-        </ul>
-      </aside>
-    </div>
-  </div>
+    <h2 id="deadlines">Deadlines and time zones</h2>
+    <p>Tasks belong to an application and appear on the Today view grouped into Must-do, Review needed, Upcoming (7 days), and Waiting on employer. Every deadline carries an explicit <code>due_precision</code>:</p>
+    <ul>
+      <li><code>instant</code> — a local wall time paired with a full IANA zone (such as <code>America/New_York</code>), resolved to UTC. Non-existent spring-forward times, ambiguous fall-back overlaps (including 30-minute shifts like <code>Australia/Lord_Howe</code>), and abbreviations like <code>IST</code> are rejected with HTTP 400.</li>
+      <li><code>date</code> — shown with "cutoff time unspecified" and never assigned an invented clock time.</li>
+      <li><code>none</code> — no deadline attached.</li>
+    </ul>
+    <p>Per-task calendar export (<code>GET /api/tasks/{id}/ics</code>) writes UTC <code>DUE</code> for exact instants, <code>DUE;VALUE=DATE</code> for date-only deadlines, and omits <code>DUE</code> when none is set.</p>
 
-  <section id="contracts">
-    <div class="wrap">
-      <p class="eyebrow">Engineering Contracts</p>
-      <h2 class="sec-title">Explicit rules where trackers usually guess</h2>
-      <p class="sec-sub">Most of the complexity in a job tracker is time zones, email reliability, and privacy boundaries. Hireloop encodes those boundaries in SQL constraints and typed Go domains.</p>
+    <h2 id="reminders">Durable reminders</h2>
+    <p>The background worker (<code>cmd/worker</code>) runs leased reminder jobs out of PostgreSQL (<code>reminder_jobs</code>). Exact deadlines schedule 24-hour and 2-hour advance emails; date-only deadlines with a captured browser zone schedule two clearly labelled approximate nudges.</p>
+    <p>On the first delivery attempt, the Resend adapter persists the exact recipient, subject, and body snapshot so retries reuse the same Resend idempotency key (<code>job:&lt;id&gt;:v&lt;version&gt;</code>) with identical bytes. Verified Svix webhooks commit to the event ledger in the same transaction as the job state transition.</p>
 
-      <div class="contracts">
-        <article class="contract">
-          <p class="kicker">01 &middot; Time &amp; Calendar</p>
-          <h3>Strict IANA deadlines, zero invented times</h3>
-          <p>Deadlines carry an explicit <code>due_precision</code>: <code>none</code>, <code>date</code>, or exact <code>instant</code> with a full IANA zone. Spring-forward gaps, fall-back overlaps (including 30-minute shifts like <code>Australia/Lord_Howe</code>), and abbreviations like <code>IST</code> are rejected with HTTP 400.</p>
-        </article>
-        <article class="contract">
-          <p class="kicker">02 &middot; Durable Reminders</p>
-          <h3>Leased PostgreSQL jobs &amp; Svix webhook ledger</h3>
-          <p>The reminder worker persists a byte-stable email snapshot on first attempt so Resend idempotency keys (<code>job:&lt;id&gt;:v&lt;n&gt;</code>) never drift across retries. Verified webhook callbacks commit in one transaction with the job transition.</p>
-        </article>
-        <article class="contract">
-          <p class="kicker">03 &middot; Explicit Review</p>
-          <h3>Proposal intake &amp; offline résumé extraction</h3>
-          <p>Forwarded mail arrives via an HMAC-SHA256 signed endpoint and produces a review proposal — never silent stage mutations. Master résumé extraction runs offline on exact headings and requires <code>confirm: true</code> plus <code>expected_updated_at</code>.</p>
-        </article>
-        <article class="contract">
-          <p class="kicker">04 &middot; Data Ownership</p>
-          <h3>Full JSON export &amp; tombstoned erasure</h3>
-          <p><code>GET /api/account/export</code> downloads a schema-versioned archive of every owner-scoped table. <code>DELETE /api/account</code> erases all rows, writes a durable tombstone blocking already-issued JWTs, deletes the Clerk user, and reconciles against database restores.</p>
-        </article>
-      </div>
-    </div>
-  </section>
+    <h2 id="intake">Forwarded mail and résumé review</h2>
+    <p>A Cloudflare Email Worker forwards mail to <code>POST /internal/intake/email</code> with an HMAC-SHA256 signature. Hireloop matches against the caller's existing applications using deterministic signals (requisition ID, URL, domain, role, dates) and creates a proposal rather than silently editing an application. Nothing changes until you send <code>{"confirm": true}</code>.</p>
+    <p>Master résumé extraction (<code>POST /api/resume/extract</code>) runs offline on exact known headings, leaves unplaced text visible in <code>other</code>, and saves only with explicit confirmation and the previous read's <code>updated_at</code> stamp.</p>
 
-  <section id="architecture">
-    <div class="wrap">
-      <p class="eyebrow">System Topology</p>
-      <h2 class="sec-title">One modular monolith, clear trust boundaries</h2>
-      <p class="sec-sub">All <code>/api/*</code> routes verify Clerk session JWTs against JWKS and scope every SQL query to the verified subject. PostgreSQL stays private to the Docker Compose network.</p>
+    <h2 id="account">Export and erasure</h2>
+    <p><code>GET /api/account/export</code> downloads a complete owner-scoped JSON archive (schema version 16). <code>DELETE /api/account</code> erases every Hireloop row, writes a durable tombstone blocking already-issued JWTs, deletes the Clerk user via Clerk's Backend API, and supports post-restore reconciliation so a database backup restore does not resurrect deleted accounts.</p>
 
-      <div class="arch-box">
-        <svg class="arch-svg" viewBox="0 0 920 260" role="img" aria-label="Hireloop architecture: Next.js web app and Cloudflare email worker connect to Go API and background worker backed by PostgreSQL, Clerk JWKS, and Resend">
-          <defs>
-            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M0 1 L9 5 L0 9 Z" fill="currentColor"/>
-            </marker>
-          </defs>
-          <g fill="none" stroke="currentColor" stroke-width="1.4" opacity=".65">
-            <line x1="215" y1="74" x2="328" y2="96" marker-end="url(#arr)"/>
-            <line x1="215" y1="186" x2="328" y2="146" marker-end="url(#arr)"/>
-            <line x1="560" y1="115" x2="668" y2="74" marker-end="url(#arr)"/>
-            <line x1="560" y1="138" x2="668" y2="186" marker-end="url(#arr)"/>
-            <line x1="785" y1="112" x2="785" y2="148" stroke-dasharray="4 4"/>
-          </g>
-          <!-- Left boxes -->
-          <g font-family="Plus Jakarta Sans, sans-serif">
-            <rect x="16" y="34" width="198" height="78" rx="8" fill="var(--bg)" stroke="var(--line-strong)"/>
-            <text x="32" y="62" font-size="14" font-weight="700" fill="var(--ink)">apps/web (Next.js 16)</text>
-            <text x="32" y="83" font-size="11.5" fill="var(--muted)">Dashboard, Today, Companies</text>
-            <text x="32" y="99" font-size="11" font-family="IBM Plex Mono, monospace" fill="var(--accent-dark)">Bearer Clerk JWT &rarr; /api/*</text>
-
-            <rect x="16" y="148" width="198" height="78" rx="8" fill="var(--bg)" stroke="var(--line-strong)"/>
-            <text x="32" y="176" font-size="14" font-weight="700" fill="var(--ink)">apps/email-worker</text>
-            <text x="32" y="197" font-size="11.5" fill="var(--muted)">Cloudflare Email Worker</text>
-            <text x="32" y="213" font-size="11" font-family="IBM Plex Mono, monospace" fill="var(--accent-dark)">HMAC-SHA256 &rarr; /internal</text>
-
-            <!-- Center Go monolith -->
-            <rect x="334" y="42" width="224" height="176" rx="8" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.6"/>
-            <text x="352" y="70" font-size="15" font-weight="700" fill="var(--ink)">apps/api (Go 1.25)</text>
-            <text x="352" y="94" font-size="12" font-family="IBM Plex Mono, monospace" fill="var(--muted)">cmd/api       HTTP + JWKS</text>
-            <text x="352" y="116" font-size="12" font-family="IBM Plex Mono, monospace" fill="var(--muted)">cmd/worker    Reminders/GC</text>
-            <text x="352" y="138" font-size="12" font-family="IBM Plex Mono, monospace" fill="var(--muted)">cmd/journal   Restore drill</text>
-            <line x1="352" y1="156" x2="540" y2="156" stroke="var(--line-strong)"/>
-            <text x="352" y="178" font-size="11.5" fill="var(--muted)">Embedded SQL migrations</text>
-            <text x="352" y="196" font-size="11.5" fill="var(--muted)">Keyset pages &middot; RLS guards</text>
-
-            <!-- Right infra -->
-            <rect x="674" y="34" width="228" height="78" rx="8" fill="var(--bg)" stroke="var(--line-strong)"/>
-            <text x="690" y="62" font-size="14" font-weight="700" fill="var(--ink)">PostgreSQL / Supabase</text>
-            <text x="690" y="83" font-size="11.5" fill="var(--muted)">Applications, tasks, reminder_jobs</text>
-            <text x="690" y="99" font-size="11" font-family="IBM Plex Mono, monospace" fill="var(--teal)">REPEATABLE READ snapshots</text>
-
-            <rect x="674" y="148" width="228" height="78" rx="8" fill="var(--bg)" stroke="var(--line-strong)"/>
-            <text x="690" y="176" font-size="14" font-weight="700" fill="var(--ink)">Clerk &amp; Resend</text>
-            <text x="690" y="197" font-size="11.5" fill="var(--muted)">JWKS verification, user deletion</text>
-            <text x="690" y="213" font-size="11" font-family="IBM Plex Mono, monospace" fill="var(--teal)">Svix webhook callbacks</text>
-          </g>
-        </svg>
-      </div>
-    </div>
-  </section>
-
-  <section id="run">
-    <div class="wrap two-col">
-      <div>
-        <p class="eyebrow">Core API Surface</p>
-        <h2 class="sec-title">Key endpoints</h2>
-        <table class="routes">
-          <thead><tr><th scope="col">Route</th><th scope="col">Purpose</th></tr></thead>
-          <tbody>
-            <tr><td><code>/api/applications[/{id}]</code></td><td>Keyset-paginated CRUD with 7-stage counts and stage history.</td></tr>
-            <tr><td><code>/api/tasks[/{id}/ics]</code></td><td>Group-filtered open actions and RFC-honest <code>.ics</code> export.</td></tr>
-            <tr><td><code>/api/intake/proposals</code></td><td>Deterministic match proposals with explicit confirm/dismiss.</td></tr>
-            <tr><td><code>/api/resume/extract</code></td><td>Offline deterministic résumé parser + guarded master save.</td></tr>
-            <tr><td><code>/api/account/export</code></td><td>Complete owner-scoped JSON archive (schema v16).</td></tr>
-            <tr><td><code>DELETE /api/account</code></td><td>Durable tombstone, full row erasure, and Clerk deletion.</td></tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div>
-        <p class="eyebrow">Development &amp; Deployment</p>
-        <h2 class="sec-title">Run it locally</h2>
-        <div class="code-card">
-          <div class="code-card-head">Requires Bun 1.4+ &amp; Go 1.25+</div>
-          <pre tabindex="0"><code><span class="cm"># Go API + unit tests (mocks need no DB)</span>
+    <h2 id="run">Run locally</h2>
+    <p>Requires Go 1.25+, Bun 1.4+, a Clerk instance for sign-in, and PostgreSQL for persistence. Unit tests use local mocks and need no database.</p>
+    <pre tabindex="0"><code><span class="dim"># Go API and tests</span>
 cd apps/api
 go test ./... &amp;&amp; go vet ./...
 bun run start
 
-<span class="cm"># Next.js 16 web app</span>
+<span class="dim"># Next.js 16 web app</span>
 cd apps/web
 bun install &amp;&amp; bun run test &amp;&amp; bun run dev
 
-<span class="cm"># Single-VPS stack (Postgres + API + Worker + Web + Caddy)</span>
+<span class="dim"># Single-VPS Compose stack (PostgreSQL, API, worker, web, Caddy)</span>
 cp .env.example .env
 docker compose up -d --build</code></pre>
-        </div>
-      </div>
-    </div>
-  </section>
-</main>
-
-<footer>
-  <div class="wrap foot-inner">
-    <div>Hireloop &middot; Modular monolith job application &amp; deadline tracker</div>
-    <div class="foot-links">
-      <a href="https://github.com/Nishanth1812/Hireloop">Repository</a>
-      <a href="https://github.com/Nishanth1812/Hireloop/blob/main/README.md">API Reference</a>
-      <a href="https://github.com/Nishanth1812/Hireloop/blob/main/assets/brand/README.md">Brand guide</a>
-    </div>
-  </div>
-</footer>
-
-<script>
-const tabs = [...document.querySelectorAll('.tab')];
-const tasks = [...document.querySelectorAll('.task')];
-function filterGroup(group) {
-  for (const t of tabs) t.setAttribute('aria-pressed', String(t.dataset.group === group));
-  for (const item of tasks) item.hidden = group !== 'all' && item.dataset.cat !== group;
-}
-for (const t of tabs) t.addEventListener('click', () => filterGroup(t.dataset.group));
-</script>
+    <p class="note">Full route contracts and environment variables are documented in the <a href="https://github.com/Nishanth1812/Hireloop/blob/main/README.md">repository README</a>.</p>
+  </article>
+</div>
 </body>
 </html>
