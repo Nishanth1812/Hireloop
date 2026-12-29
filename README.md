@@ -1,4 +1,10 @@
+<p align="center">
+  <img src="assets/brand/banner.png" width="100%" alt="Hireloop: job applications, exact IANA deadlines, and explicit review — nothing invented.">
+</p>
+
 # Hireloop
+
+[Website](https://nishanth1812.github.io/Hireloop/) &middot; [Brand guide](assets/brand/README.md)
 
 Hireloop is a job application and deadline tracker under active local development. It is a modular monolith with a Go API backed by PostgreSQL (Supabase) and a Next.js web app; Clerk provides sign-in. This is a working prototype, not a released product.
 
